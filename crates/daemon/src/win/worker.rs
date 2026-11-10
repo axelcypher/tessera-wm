@@ -18,6 +18,7 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use tessera_common::desktop::IconChanges;
 use tessera_core::WindowId;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetLayeredWindowAttributes, GetWindowLongPtrW, GetWindowPlacement, IsIconic, IsWindow,
     IsZoomed, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, LWA_COLORKEY, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT,
@@ -196,9 +197,11 @@ fn responsive(h: HWND) -> bool {
 }
 
 struct Worker<'a> {
-    /// Windows that only became layered because of Tessera. The style is set once and kept: a
-    /// layered window at full opacity looks and behaves like a normal one, and every further
-    /// style change would send messages (and repaint) again.
+    /// Windows that are layered only because Tessera made them translucent. The style is
+    /// removed again as soon as the window is opaque: a layered window does not behave like a
+    /// normal one at full opacity. Programs that draw with OpenGL, Vulkan or DirectX (the
+    /// settings app, games, many editors) present their frames through the layered window's
+    /// redirection surface then, and their window flickers with every frame.
     layered: HashSet<isize>,
     /// Windows whose title bar Tessera removed (only those get it back).
     captionless: HashSet<isize>,
@@ -213,10 +216,7 @@ impl Worker<'_> {
     fn execute(&mut self, cmd: StyleCmd) -> bool {
         match cmd {
             StyleCmd::Alpha { hwnd: raw, alpha } => set_alpha(&mut self.layered, raw, alpha),
-            StyleCmd::ResetAlpha { hwnd: raw } => {
-                reset_alpha(&mut self.layered, raw);
-                true
-            }
+            StyleCmd::ResetAlpha { hwnd: raw } => reset_alpha(&mut self.layered, raw),
             StyleCmd::Titlebar { hwnd: raw, visible: false } => match set_caption(raw, false) {
                 Some(changed) => {
                     if changed {
@@ -333,7 +333,7 @@ fn set_alpha(layered: &mut HashSet<isize>, raw: isize, alpha: Option<u8>) -> boo
             }
             None => {
                 if layered.contains(&raw) {
-                    let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+                    return make_opaque(layered, raw);
                 }
             }
         }
@@ -341,30 +341,71 @@ fn set_alpha(layered: &mut HashSet<isize>, raw: isize, alpha: Option<u8>) -> boo
     true
 }
 
-/// Makes a window that a crashed instance layered opaque again and adopts it (so that later
-/// opacity changes apply). Windows that use colour keys or per-pixel alpha
-/// (`UpdateLayeredWindow`, where the attributes cannot be read) are left alone.
-fn reset_alpha(layered: &mut HashSet<isize>, raw: isize) {
+/// Alpha of a window that should be opaque but does not answer yet: looks opaque, and its value
+/// below 255 still marks it as made translucent by Tessera (see [`make_opaque`]).
+const OPAQUE_WAITING: u8 = 254;
+
+/// Makes a window that Tessera made layered opaque and removes the layered style again (Windows'
+/// own advice for a layered window that is opaque again), once the window answers. Returns
+/// `false` if it does not: it gets [`OPAQUE_WAITING`] at once (an attribute change, no message)
+/// and the command waits. Never full opacity while still layered: if Tessera stops before the
+/// window answers, the next start must still tell it from a window that uses layering itself, and
+/// only an alpha below 255 does ([`reset_alpha`]).
+fn make_opaque(layered: &mut HashSet<isize>, raw: isize) -> bool {
     let h = hwnd(raw);
-    // SAFETY: style and attribute queries with valid out pointers; the window may be stale, the
-    // calls then fail harmlessly.
+    if !responsive(h) {
+        // SAFETY: attribute change on a window handle that may be stale (fails harmlessly then);
+        // sends the window no message.
+        let _ = unsafe { SetLayeredWindowAttributes(h, COLORREF(0), OPAQUE_WAITING, LWA_ALPHA) };
+        return false;
+    }
+    // SAFETY: style changes on a window handle that may be stale (the calls then fail
+    // harmlessly). SetWindowLongPtrW sends WM_STYLECHANGING/WM_STYLECHANGED and could block on a
+    // window that stops responding right after the check: that is why this runs on the worker
+    // thread. RedrawWindow only invalidates (no RDW_UPDATENOW/RDW_ERASENOW).
     unsafe {
-        if !IsWindow(Some(h)).as_bool() || GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED.0 == 0 {
-            return;
+        layered.remove(&raw);
+        if !IsWindow(Some(h)).as_bool() {
+            return true;
         }
-        let mut alpha = 255u8;
-        let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
-        if GetLayeredWindowAttributes(h, None, Some(&raw mut alpha), Some(&raw mut flags)).is_err()
-            || !flags.contains(LWA_ALPHA)
-            || flags.contains(LWA_COLORKEY)
-        {
-            return;
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        if ex as u32 & WS_EX_LAYERED.0 != 0 {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex & !(WS_EX_LAYERED.0 as isize));
+            // Without the layered window's surface the window paints itself anew.
+            let _ = RedrawWindow(Some(h), None, None, RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
         }
-        if alpha < 255 {
-            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+    }
+    true
+}
+
+/// Gives a window a crashed instance made translucent its normal look back: opaque and no longer
+/// layered (see [`make_opaque`]). Only a window still translucent (alpha below 255) counts as
+/// Tessera's: a layered window at full opacity may as well use layering itself, and windows with
+/// colour keys or per-pixel alpha (`UpdateLayeredWindow`, where the attributes cannot be read)
+/// are left alone. Returns `false` if the window does not respond (it is adopted and the command
+/// is retried).
+fn reset_alpha(layered: &mut HashSet<isize>, raw: isize) -> bool {
+    let h = hwnd(raw);
+    if !layered.contains(&raw) {
+        // SAFETY: style and attribute queries with valid out pointers; the window may be stale,
+        // the calls then fail harmlessly.
+        unsafe {
+            if !IsWindow(Some(h)).as_bool() || GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED.0 == 0 {
+                return true;
+            }
+            let mut alpha = 255u8;
+            let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+            if GetLayeredWindowAttributes(h, None, Some(&raw mut alpha), Some(&raw mut flags)).is_err()
+                || !flags.contains(LWA_ALPHA)
+                || flags.contains(LWA_COLORKEY)
+                || alpha == 255
+            {
+                return true;
+            }
         }
         layered.insert(raw);
     }
+    make_opaque(layered, raw)
 }
 
 /// Adds or removes `WS_CAPTION` and lets the window recalculate its frame (the outer size stays
@@ -443,4 +484,308 @@ fn restore_to_normal(raw: isize) -> bool {
 #[must_use]
 pub fn window_ids(raw: &[isize]) -> Vec<WindowId> {
     raw.iter().map(|r| super::info::window_id(hwnd(*r))).collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    };
+    use windows::core::w;
+
+    use super::*;
+
+    unsafe extern "system" fn proc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        // SAFETY: the default handling of a test window's messages.
+        unsafe { DefWindowProcW(window, msg, wparam, lparam) }
+    }
+
+    /// A hidden top level window of the test thread: the worker's messages to it (the ping, the
+    /// style change) run at once, without a message loop.
+    struct TestWindow(HWND);
+
+    impl TestWindow {
+        fn new(ex: WINDOW_EX_STYLE) -> Self {
+            // SAFETY: registration (repeated registrations fail harmlessly) and creation of a
+            // window of our own with static strings; it is destroyed on drop.
+            unsafe {
+                let instance = GetModuleHandleW(None).unwrap();
+                let class = WNDCLASSW {
+                    lpfnWndProc: Some(proc),
+                    hInstance: instance.into(),
+                    lpszClassName: w!("TesseraStyleWorkerTest"),
+                    ..Default::default()
+                };
+                RegisterClassW(&raw const class);
+                let h = CreateWindowExW(
+                    ex,
+                    w!("TesseraStyleWorkerTest"),
+                    w!("style worker test"),
+                    WS_OVERLAPPEDWINDOW,
+                    0,
+                    0,
+                    200,
+                    100,
+                    None,
+                    None,
+                    Some(instance.into()),
+                    None,
+                )
+                .unwrap();
+                Self(h)
+            }
+        }
+
+        /// A window that uses layering itself: layered with `alpha` (and a colour key).
+        fn self_layered(alpha: u8, colour_key: bool) -> Self {
+            let w = Self::new(WS_EX_LAYERED);
+            let flags = if colour_key { LWA_ALPHA | LWA_COLORKEY } else { LWA_ALPHA };
+            // SAFETY: attributes of our own window.
+            unsafe { SetLayeredWindowAttributes(w.0, COLORREF(0x00ff_00ff), alpha, flags) }.unwrap();
+            w
+        }
+
+        /// Left translucent by a crashed instance: layered with `alpha`, unknown to the worker.
+        fn left_translucent(alpha: u8) -> Self {
+            let w = Self::new(WINDOW_EX_STYLE(0));
+            // SAFETY: style and attributes of our own window.
+            unsafe {
+                let ex = GetWindowLongPtrW(w.0, GWL_EXSTYLE);
+                SetWindowLongPtrW(w.0, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
+                SetLayeredWindowAttributes(w.0, COLORREF(0), alpha, LWA_ALPHA).unwrap();
+            }
+            w
+        }
+
+        fn raw(&self) -> isize {
+            self.0.0 as isize
+        }
+
+        fn layered(&self) -> bool {
+            // SAFETY: a style query on our own window.
+            unsafe { GetWindowLongPtrW(self.0, GWL_EXSTYLE) as u32 & WS_EX_LAYERED.0 != 0 }
+        }
+
+        /// The layered alpha (`None` if the attributes cannot be read).
+        fn alpha(&self) -> Option<u8> {
+            let mut alpha = 0u8;
+            let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+            // SAFETY: valid out pointers; our own window.
+            unsafe { GetLayeredWindowAttributes(self.0, None, Some(&raw mut alpha), Some(&raw mut flags)) }
+                .ok()
+                .map(|()| alpha)
+        }
+    }
+
+    impl Drop for TestWindow {
+        fn drop(&mut self) {
+            // SAFETY: our own window, destroyed on the thread that created it.
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    /// The flicker of OpenGL windows (the settings app) with `[transparency]`: a window is only
+    /// layered while it is translucent. Focused again, it is opaque and no longer layered, and
+    /// it becomes translucent again the next time.
+    #[test]
+    fn a_window_is_layered_only_while_translucent() {
+        // The window tests change the process's USER object count, which leak tests count.
+        let _gui = crate::win::gdi_test_lock();
+        let w = TestWindow::new(WINDOW_EX_STYLE(0));
+        let mut layered = HashSet::new();
+        assert!(set_alpha(&mut layered, w.raw(), Some(110)));
+        assert!(w.layered());
+        assert_eq!(w.alpha(), Some(110));
+        assert!(layered.contains(&w.raw()));
+
+        assert!(set_alpha(&mut layered, w.raw(), None));
+        assert!(!w.layered(), "opaque windows are not layered");
+        assert!(!layered.contains(&w.raw()));
+        // Nothing to undo for a window that is opaque already.
+        assert!(set_alpha(&mut layered, w.raw(), None));
+        assert!(!w.layered());
+
+        assert!(set_alpha(&mut layered, w.raw(), Some(200)));
+        assert!(w.layered());
+        assert_eq!(w.alpha(), Some(200));
+        assert!(set_alpha(&mut layered, w.raw(), Some(90)), "a new alpha needs no new style");
+        assert_eq!(w.alpha(), Some(90));
+        assert!(set_alpha(&mut layered, w.raw(), None));
+        assert!(!w.layered());
+    }
+
+    /// Windows that use layering themselves are never changed: neither made translucent nor
+    /// stripped of their layering when they are focused.
+    #[test]
+    fn windows_that_use_layering_themselves_are_left_alone() {
+        // The window tests change the process's USER object count, which leak tests count.
+        let _gui = crate::win::gdi_test_lock();
+        let w = TestWindow::self_layered(255, false);
+        let mut layered = HashSet::new();
+        assert!(set_alpha(&mut layered, w.raw(), Some(110)));
+        assert_eq!(w.alpha(), Some(255));
+        assert!(set_alpha(&mut layered, w.raw(), None));
+        assert!(w.layered());
+        assert_eq!(w.alpha(), Some(255));
+        assert!(layered.is_empty());
+    }
+
+    /// Crash recovery: a window left translucent gets its normal look back (opaque, not layered);
+    /// a layered window at full opacity may use layering itself and is neither changed nor
+    /// adopted, nor is one with a colour key.
+    #[test]
+    fn crash_recovery_unlayers_only_translucent_windows() {
+        // The window tests change the process's USER object count, which leak tests count.
+        let _gui = crate::win::gdi_test_lock();
+        let mut layered = HashSet::new();
+        let left = TestWindow::left_translucent(110);
+        assert!(reset_alpha(&mut layered, left.raw()));
+        assert!(!left.layered());
+        assert!(layered.is_empty());
+
+        let own = TestWindow::self_layered(255, false);
+        assert!(reset_alpha(&mut layered, own.raw()));
+        assert!(own.layered());
+        assert!(layered.is_empty(), "not adopted: focusing it later must not remove its layering");
+        assert!(set_alpha(&mut layered, own.raw(), None));
+        assert!(own.layered());
+
+        let keyed = TestWindow::self_layered(110, true);
+        assert!(reset_alpha(&mut layered, keyed.raw()));
+        assert!(keyed.layered());
+        assert_eq!(keyed.alpha(), Some(110));
+
+        let plain = TestWindow::new(WINDOW_EX_STYLE(0));
+        assert!(reset_alpha(&mut layered, plain.raw()));
+        assert!(!plain.layered());
+        assert!(layered.is_empty());
+    }
+
+    /// P3v13-N1, P3v14-N1: a window that does not answer looks opaque at once but keeps an alpha
+    /// below 255, also over a stop: the next start still knows it as Tessera's by that, and once
+    /// it answers it is no longer layered.
+    #[test]
+    fn a_window_that_does_not_answer_is_unlayered_once_it_does() {
+        use std::sync::mpsc::channel;
+        use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
+
+        /// Handles the messages of the thread's windows until `stop` says so.
+        fn pump_until(stop: &std::sync::mpsc::Receiver<()>) {
+            while stop.try_recv().is_err() {
+                let mut msg = MSG::default();
+                // SAFETY: the message loop of this thread's own window.
+                unsafe {
+                    while PeekMessageW(&raw mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&raw const msg);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        let _gui = crate::win::gdi_test_lock();
+        let (window_tx, window_rx) = channel();
+        let (busy_tx, busy_rx) = channel::<()>();
+        let (busy_ack_tx, busy_ack_rx) = channel::<()>();
+        let (answer_tx, answer_rx) = channel::<()>();
+        let (done_tx, done_rx) = channel::<()>();
+        let owner = std::thread::spawn(move || {
+            let w = TestWindow::new(WINDOW_EX_STYLE(0));
+            window_tx.send(w.raw()).unwrap();
+            pump_until(&busy_rx);
+            // Busy: no messages until told to answer again.
+            busy_ack_tx.send(()).unwrap();
+            answer_rx.recv().unwrap();
+            pump_until(&done_rx);
+        });
+        let raw = window_rx.recv().unwrap();
+        let alpha = |raw: isize| {
+            let mut a = 0u8;
+            // SAFETY: attribute query with a valid out pointer.
+            unsafe { GetLayeredWindowAttributes(hwnd(raw), None, Some(&raw mut a), None) }.ok().map(|()| a)
+        };
+        // SAFETY: style query.
+        let layered_now =
+            |raw: isize| unsafe { GetWindowLongPtrW(hwnd(raw), GWL_EXSTYLE) } as u32 & WS_EX_LAYERED.0 != 0;
+
+        let mut layered = HashSet::new();
+        assert!(set_alpha(&mut layered, raw, Some(110)));
+        busy_tx.send(()).unwrap();
+        busy_ack_rx.recv().unwrap();
+        // Focused while busy (and Tessera stops): opaque to the eye, still layered and marked.
+        assert!(!set_alpha(&mut layered, raw, None));
+        assert_eq!(alpha(raw), Some(OPAQUE_WAITING));
+        assert!(layered_now(raw));
+        // The next start: alpha below 255, so Tessera's; adopted while the window is still busy.
+        let mut next = HashSet::new();
+        assert!(!reset_alpha(&mut next, raw));
+        assert!(next.contains(&raw));
+        assert_eq!(alpha(raw), Some(OPAQUE_WAITING));
+        // It answers again: the retry finishes the job.
+        answer_tx.send(()).unwrap();
+        assert!(reset_alpha(&mut next, raw));
+        assert!(!layered_now(raw));
+        assert!(next.is_empty());
+        done_tx.send(()).unwrap();
+        owner.join().unwrap();
+    }
+
+    /// Removing the layered style keeps every other extended style of the window (from review
+    /// phase 3, attempt 13).
+    #[test]
+    fn unlayering_keeps_the_other_extended_styles() {
+        use windows::Win32::UI::WindowsAndMessaging::{WS_EX_TOOLWINDOW, WS_EX_TOPMOST};
+        let _gui = crate::win::gdi_test_lock();
+        let w = TestWindow::new(WS_EX_TOOLWINDOW | WS_EX_TOPMOST);
+        // SAFETY: style query on our own window.
+        let before = unsafe { GetWindowLongPtrW(w.0, GWL_EXSTYLE) };
+        let mut layered = HashSet::new();
+        for i in 0..20u8 {
+            assert!(set_alpha(&mut layered, w.raw(), Some(100 + i)));
+            assert!(set_alpha(&mut layered, w.raw(), None));
+        }
+        // SAFETY: style query on our own window.
+        let after = unsafe { GetWindowLongPtrW(w.0, GWL_EXSTYLE) };
+        assert_eq!(before, after);
+        assert!(layered.is_empty());
+    }
+
+    /// A window a crashed instance left translucent that gets the focus before the reset ran:
+    /// `Alpha(None)` alone leaves it (not adopted), the queued `ResetAlpha` finishes the job; in
+    /// the other order it ends the same (from review phase 3, attempt 13).
+    #[test]
+    fn reset_and_focus_in_either_order() {
+        let _gui = crate::win::gdi_test_lock();
+        let a = TestWindow::left_translucent(110);
+        let mut layered = HashSet::new();
+        assert!(set_alpha(&mut layered, a.raw(), None));
+        assert!(a.layered(), "unknown windows are not touched");
+        assert!(reset_alpha(&mut layered, a.raw()));
+        assert!(!a.layered());
+        let b = TestWindow::left_translucent(110);
+        assert!(reset_alpha(&mut layered, b.raw()));
+        assert!(set_alpha(&mut layered, b.raw(), Some(90)));
+        assert_eq!(b.alpha(), Some(90));
+        assert!(set_alpha(&mut layered, b.raw(), None));
+        assert!(!b.layered());
+    }
+
+    /// A window that is gone: nothing waits for it.
+    #[test]
+    fn a_destroyed_window_completes_at_once() {
+        // The window tests change the process's USER object count, which leak tests count.
+        let _gui = crate::win::gdi_test_lock();
+        let mut layered = HashSet::new();
+        let raw = {
+            let w = TestWindow::new(WINDOW_EX_STYLE(0));
+            assert!(set_alpha(&mut layered, w.raw(), Some(110)));
+            w.raw()
+        };
+        assert!(set_alpha(&mut layered, raw, None));
+        assert!(reset_alpha(&mut layered, raw));
+        assert!(layered.is_empty());
+    }
 }

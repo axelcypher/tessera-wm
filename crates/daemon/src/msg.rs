@@ -64,6 +64,9 @@ pub enum TrayCommand {
     OpenSettings,
     /// Restart the bar and the FX service.
     RestartCompanions,
+    /// Ask whether to install the update offered (the menu entry or a click on its
+    /// notification).
+    InstallUpdate,
     /// Stop Tessera.
     Quit,
 }
@@ -112,6 +115,8 @@ pub enum Msg {
     /// The community rules compiled for the configuration, a new version of them, or what the
     /// configured rules override changed (from the updater thread).
     CommunityRules(std::sync::Arc<crate::community::Prepared>),
+    /// The update thread found a new version of Tessera, or none is offered any more.
+    Update(crate::updater::UpdateNotice),
     /// Activity over the desktop: the mouse moved over the visible desktop, or a key was typed
     /// while the desktop has the focus (reported at most once per second, and only while
     /// [`crate::platform::Platform::set_desktop_tracking`] asks for it).

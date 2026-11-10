@@ -136,6 +136,13 @@ around the focused window (any width, works on Windows 10, scales with the monit
 
 **Transparency** (`[transparency]`) makes unfocused windows translucent with layered window
 attributes. Windows that use layering themselves (colour keys, per-pixel alpha) are left alone.
+A window is layered only while it is translucent: when it gets the focus (or the transparency
+ends for it) it becomes opaque and loses the layered style as soon as it answers, as Windows
+advises for layered windows that are opaque again (a window that does not answer looks opaque
+at once and stays layered until it answers, also over a restart of Tessera). Programs that draw with OpenGL,
+Vulkan or DirectX (the settings app, games, many editors) flicker in a layered window, also at
+full opacity. After a crash, the next start gives windows left translucent their normal look
+back; a window left layered at full opacity is not touched, because it may use layering itself.
 
 **Hotkeys** are registered with `RegisterHotKey`. Bindings whose commands are all incremental
 (focus, move, resize, cycling, padding) repeat while the keys are held; everything else fires
@@ -154,27 +161,33 @@ desktop translucent, hides them on request (`hide-desktop-icons`, `toggle-deskto
 a hotkey) or fades them out while the desktop is not used (`auto_hide`). `tesserac desktop-icons`
 shows what Tessera does with them right now.
 
-**What Tessera changes.** Only one window: Explorer's icon view (`SysListView32` inside
-`SHELLDLL_DefView`, a child of `Progman` or of a `WorkerW`, depending on the Windows build). Nothing
-is loaded into Explorer — no injected code, no hooks. The opacity is the same technique as
-`[transparency]`: the view becomes a layered window (`WS_EX_LAYERED`, possible for child windows
-since Windows 8) with an alpha value. Hiding uses `ShowWindowAsync` on the view; Windows' own
-*Show desktop icons* setting is never changed (Tessera shows the view again only if that setting
-is on and the policy *Hide and disable all items on the desktop*, `NoDesktop`, does not apply).
-Only the icon view is changed, not `SHELLDLL_DefView` or the wallpaper windows (on the raised
-desktop of Windows 11 24H2 and later the live wallpaper is a child of `Progman` directly below
+**What Tessera changes.** Explorer's icon view (`SysListView32` inside `SHELLDLL_DefView`, a
+child of `Progman` or of a `WorkerW`, depending on the Windows build). Nothing is loaded into
+Explorer — no injected code, no hooks. The opacity is the same technique as `[transparency]`: the
+view becomes a layered window (`WS_EX_LAYERED`, possible for child windows since Windows 8) with
+an alpha value. On the raised desktop of Windows 11 24H2 and later the shell itself makes
+`SHELLDLL_DefView` a layered window whose surface carries the transparency between the icons;
+there Tessera gives that window the alpha value instead (only the value, the style stays the
+shell's, and Explorer gets no message). A layered icon view inside it would get a surface of its
+own that Windows draws opaque: its transparent background laid a dark film over the whole
+wallpaper, as dark as the icons were opaque, which came and went with every auto-hide fade
+(0.1.0). Hiding uses `ShowWindowAsync` on the view; Windows' own *Show desktop icons* setting is
+never changed (Tessera shows the view again only if that setting is on and the policy *Hide and
+disable all items on the desktop*, `NoDesktop`, does not apply). The wallpaper windows are never
+changed (on the raised desktop the live wallpaper is a child of `Progman` directly below
 `SHELLDLL_DefView`). Changes that make Windows send messages to Explorer (the layered style) run
 on the style worker after Explorer answered, like every other style change: a busy Explorer
 delays the icons, never window management, and while it does not respond only the latest look
 waits. Fades are ten alpha steps over `fade` seconds.
 
-**Not tried on Windows yet.** The opacity has so far only been checked through the window
-attributes Windows reports back, not on a real desktop: whether Windows 10, Windows 11 before
-24H2 (with and without a wallpaper program that split the desktop) and the raised desktop of
-24H2 draw the translucent icon view as intended (the wallpaper visible through it, clicks, drag
-and drop, the selection frame, renaming) is not known. Hiding does not use the layering. If the
-icons look wrong with an `opacity` below 100 (no change, a dark or filled area instead of the
-wallpaper, icons that do not repaint):
+**Tried on the raised desktop only.** On the raised desktop of Windows 11 24H2 with a live
+wallpaper the translucent icons were checked on a real desktop (10 November 2026): translucent,
+the wallpaper as bright as without icons, no drawing errors. Clicks, drag and drop, the selection
+frame and renaming were not checked yet, nor Windows 10 and Windows 11 before 24H2 (with and
+without a wallpaper program that split the desktop), where the view itself is layered; elsewhere
+the opacity has only been checked through the window attributes Windows reports back. Hiding
+does not use the layering. If the icons look wrong with an `opacity` below 100 (no change, a dark
+or filled area instead of the wallpaper, icons that do not repaint):
 
 * set `opacity = 100`: hiding and auto-hide work without the layering;
 * to get the icons back right away: `tesserac show-desktop-icons` (or the hotkey), or stop
@@ -346,6 +359,8 @@ operating system; it does not poll.
 | `%LOCALAPPDATA%\Tessera\recovery.json` | Windows currently hidden or made translucent by Tessera, and whether it changed the desktop icons (crash recovery). |
 | `%LOCALAPPDATA%\Tessera\quicksave.json` | `quick-save` / `quick-load`. |
 | `%LOCALAPPDATA%\Tessera\community-rules.json` | The last good download of komorebi's community application rules, with the time of the download and of the last check, the server's `ETag` and the source address (see `[community_rules]` in the configuration documentation). Deleting it makes Tessera download the file again. |
+| `%LOCALAPPDATA%\Tessera\update.json` | What the last check for a new version of Tessera found, the server's `ETag` and the last version announced (see `[update]` in the configuration documentation). |
+| `%LOCALAPPDATA%\Tessera\updates\` | The last installer the updater downloaded and verified, with the installer's log. |
 | `%LOCALAPPDATA%\Tessera\logs\` | Daily log files, kept for `[daemon] log_retention_days` (default 7). |
 
 `TESSERA_DATA_HOME` moves everything under `%LOCALAPPDATA%\Tessera`. `tesserac paths` prints the
@@ -359,8 +374,8 @@ the disk; the recovery list only matters until the next reboot and is not.
 
 ## Network
 
-Tessera itself makes one kind of outbound connection: the download of komorebi's community
-application rules (`[community_rules]`, see the
+Tessera itself makes two kinds of outbound connections: the check for a new version of Tessera
+(below) and the download of komorebi's community application rules (`[community_rules]`, see the
 [configuration documentation](configuration.md#community_rules)). A background thread sends an
 HTTPS GET request to `raw.githubusercontent.com` (or the configured `url`) shortly after the
 start when the cached copy is older than `interval_hours` (default 24), then every
@@ -372,7 +387,15 @@ bundled. Requests are conditional (`If-None-Match`), limited to 4 MiB and time o
 failures are retried after 2 minutes, doubling up to 6 hours, and never affect window
 management. Error messages name WinHTTP's text for the error code (e.g. "The operation timed
 out"). `[community_rules] enabled = false` — also from the machine policy —
-switches the download off. The bar's weather widget makes its own requests (see
+switches the download off.
+
+The updater (`[update]`, see the [configuration documentation](configuration.md#update)) asks
+`api.github.com` for the list of Tessera's releases a minute after the start and then every
+`interval_hours` (default 6), with the same WinHTTP client, conditional requests (an unchanged
+list is a "304 Not Modified") and the same retries. Only after you confirm an update it
+downloads the installer and `SHA256SUMS.txt` from the release on `github.com` (at most 512 MiB,
+15 minutes in all). `[update] enabled = false` switches the automatic checks off. The bar's
+weather widget makes its own requests (see
 [bar.md](bar.md)); the wallpaper/RGB service talks to devices on the local network.
 
 ## Resource use
@@ -380,8 +403,8 @@ switches the download off. The bar's weather widget makes its own requests (see
 Tessera does nothing while nothing happens on the desktop: it sleeps until a desktop
 notification, a hotkey or a command arrives. The only periodic work is a check once a minute for
 windows that vanished without a notification (and the community rules thread, which looks at
-the clock every 15 minutes and downloads at most once per `interval_hours`, see
-[Network](#network)). Auto-hiding desktop icons adds a timer on the UI thread four times per
+the clock every 15 minutes and downloads at most once per `interval_hours`, and the update
+thread, which does the same for `[update] interval_hours`, see [Network](#network)). Auto-hiding desktop icons adds a timer on the UI thread four times per
 second while auto-hide watches; each tick is one `GetLastInputInfo` call, and the cursor
 position and the window under it are only read after input (no raw input, so the report rate of
 the mouse does not matter), see [The desktop icons](#the-desktop-icons).

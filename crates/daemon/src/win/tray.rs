@@ -83,6 +83,10 @@ pub struct Tray {
     paused: bool,
     tooltip: String,
     added: bool,
+    /// The version an update is offered for (the menu gets an entry to install it).
+    update: Option<String>,
+    /// The notification shown last announces the update (a click on it asks to install it).
+    update_balloon: bool,
 }
 
 impl Tray {
@@ -95,6 +99,8 @@ impl Tray {
             paused: false,
             tooltip: format!("Tessera {}", env!("CARGO_PKG_VERSION")),
             added: false,
+            update: None,
+            update_balloon: false,
         };
         tray.add();
         tray
@@ -128,10 +134,14 @@ impl Tray {
         }
     }
 
-    /// Updates icon and tooltip.
-    pub fn set_status(&mut self, paused: bool, tooltip: &str) {
+    /// Updates icon, tooltip and the update offered.
+    pub fn set_status(&mut self, paused: bool, tooltip: &str, update: Option<String>) {
         self.paused = paused;
         tooltip.clone_into(&mut self.tooltip);
+        if update.is_none() {
+            self.update_balloon = false;
+        }
+        self.update = update;
         let nid = self.data();
         // SAFETY: valid NOTIFYICONDATAW.
         unsafe {
@@ -141,8 +151,9 @@ impl Tray {
         }
     }
 
-    /// Shows a balloon notification.
-    pub fn notify(&self, title: &str, body: &str, warning: bool) {
+    /// Shows a balloon notification (`update`: it announces the update offered).
+    pub fn notify(&mut self, title: &str, body: &str, warning: bool, update: bool) {
+        self.update_balloon = update;
         let mut nid = self.data();
         nid.uFlags |= NIF_INFO;
         nid.dwInfoFlags = if warning { NIIF_WARNING } else { NIIF_INFO };
@@ -154,11 +165,12 @@ impl Tray {
         }
     }
 
-    /// Shows the context menu at the cursor and returns the chosen command.
+    /// Shows the context menu at the cursor and returns the chosen command (`update`: the
+    /// version an update is offered for).
     ///
     /// Runs a modal loop: the caller must not hold any borrowed state.
     #[must_use]
-    pub fn menu(window: HWND, paused: bool) -> Option<TrayCommand> {
+    pub fn menu(window: HWND, paused: bool, update: Option<&str>) -> Option<TrayCommand> {
         const PAUSE: usize = 1;
         const RELOAD: usize = 2;
         const CONFIG: usize = 3;
@@ -166,6 +178,7 @@ impl Tray {
         const LOGS: usize = 5;
         const COMPANIONS: usize = 6;
         const QUIT: usize = 7;
+        const UPDATE: usize = 8;
         // SAFETY: the menu is created, shown and destroyed here; strings outlive the calls.
         unsafe {
             let menu = CreatePopupMenu().ok()?;
@@ -180,6 +193,10 @@ impl Tray {
                 (QUIT, "Quit Tessera"),
             ];
             let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(header.as_ptr()));
+            let update_label = update.map(|v| wide(&format!("Install update {v}\u{2026}")));
+            if let Some(label) = &update_label {
+                let _ = AppendMenuW(menu, MF_STRING, UPDATE, PCWSTR(label.as_ptr()));
+            }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let labels: Vec<Vec<u16>> = items.iter().map(|(_, l)| wide(l)).collect();
             for ((id, _), label) in items.iter().zip(&labels) {
@@ -205,6 +222,7 @@ impl Tray {
                 LOGS => Some(TrayCommand::OpenLogs),
                 COMPANIONS => Some(TrayCommand::RestartCompanions),
                 QUIT => Some(TrayCommand::Quit),
+                UPDATE => Some(TrayCommand::InstallUpdate),
                 _ => None,
             }
         }
@@ -214,6 +232,18 @@ impl Tray {
     #[must_use]
     pub const fn paused(&self) -> bool {
         self.paused
+    }
+
+    /// The version an update is offered for.
+    #[must_use]
+    pub fn update(&self) -> Option<String> {
+        self.update.clone()
+    }
+
+    /// Whether the notification shown last announces the update offered.
+    #[must_use]
+    pub const fn update_balloon(&self) -> bool {
+        self.update_balloon && self.update.is_some()
     }
 }
 

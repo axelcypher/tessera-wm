@@ -1,0 +1,260 @@
+//! The Updates section of the Daemon page: the version installed and the one available, a check
+//! on request, the installation after a confirmation (like the update dialog of arch-tools) and
+//! the `[update]` settings.
+//!
+//! The daemon does the work ([`tessera_ipc::Request::UpdateStatus`], `CheckForUpdate`,
+//! `InstallUpdate`); the section asks for its status every two seconds while it is shown
+//! ([`super::desktop_icons::StatusRefresh`]).
+
+use eframe::egui::{self, RichText, Ui};
+use tessera_config::community::{format_time, relative_time};
+use tessera_config::update::{ReleaseInfo, UpdateActivity, UpdateStatus};
+
+use super::widgets::{self, Action, Ctx};
+use crate::keypath::KeyPath;
+use crate::worker::Job;
+
+/// The keys of `[update]`, in the order shown.
+pub(crate) const KEYS: [&str; 3] = ["enabled", "channel", "interval_hours"];
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn mib(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / 1_048_576.0)
+}
+
+/// The line about the version available (or why none is shown).
+pub(crate) fn available_line(s: &UpdateStatus, now: u64) -> String {
+    match (&s.available, s.last_check) {
+        (Some(r), _) => {
+            let pre = if r.prerelease { " (prerelease)" } else { "" };
+            format!("Tessera {}{pre} is available.", r.version)
+        }
+        (None, Some(t)) => {
+            format!("Tessera is up to date (checked {}, {}).", format_time(t), relative_time(t, now))
+        }
+        (None, None) if s.activity == UpdateActivity::Checking => "Looking for a new version…".to_owned(),
+        (None, None) => "Not checked yet.".to_owned(),
+    }
+}
+
+/// What the updater is doing, if anything worth a line.
+pub(crate) fn activity_line(s: &UpdateStatus) -> Option<String> {
+    match s.activity {
+        UpdateActivity::Idle => None,
+        UpdateActivity::Checking => Some("Looking for a new version…".to_owned()),
+        UpdateActivity::Asking => Some("The update dialog of the tray is open.".to_owned()),
+        UpdateActivity::Downloading => Some(match s.total {
+            Some(total) => format!("Downloading… {} of {} MiB", mib(s.downloaded), mib(total)),
+            None => format!("Downloading… {} MiB", mib(s.downloaded)),
+        }),
+        UpdateActivity::Installing => {
+            Some("The installer runs; it closes Tessera and this window and starts Tessera again.".to_owned())
+        }
+    }
+}
+
+/// Whether this window runs elevated.
+fn own_elevation() -> bool {
+    #[cfg(windows)]
+    {
+        tessera_common::process::unelevated::current_process_elevated()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn open_page(ctx: &mut Ctx<'_>, url: &str) {
+    if let Err(e) = crate::platform::open_path(std::path::Path::new(url)) {
+        ctx.error(format!("Cannot open {url}: {e}"));
+    }
+}
+
+/// The Updates section.
+pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    let path = KeyPath::parse("update");
+    widgets::section_title_at(
+        ui,
+        Some((ctx, &path)),
+        "Updates",
+        Some(
+            "Tessera looks for a new version on GitHub shortly after it starts and then regularly, tells you in the \
+             tray when it found one and installs it only after you confirm.",
+        ),
+    );
+    let running = ctx.live.running();
+    let status = ctx.live.update.clone();
+    ui.group(|ui| {
+        let Some(s) = status.as_ref().filter(|_| running) else {
+            let text = if running {
+                ctx.live.update_error.clone().unwrap_or_else(|| "Asking Tessera…".to_owned())
+            } else {
+                "Start Tessera to look for updates.".to_owned()
+            };
+            ui.label(RichText::new(text).weak());
+            return;
+        };
+        ui.label(format!("Installed: Tessera {}", s.current));
+        let available = available_line(s, unix_now());
+        if s.available.is_some() {
+            ui.label(RichText::new(available).strong().color(widgets::ok()));
+        } else {
+            ui.label(available);
+        }
+        if let Some(line) = activity_line(s) {
+            ui.label(line);
+            if s.activity == UpdateActivity::Downloading
+                && let Some(total) = s.total.filter(|t| *t > 0)
+            {
+                ui.add(
+                    egui::ProgressBar::new((s.downloaded as f32 / total as f32).clamp(0.0, 1.0)).desired_width(320.0),
+                );
+            }
+        }
+        if let Some(e) = &s.last_error {
+            ui.label(RichText::new(format!("The last check failed: {e}")).color(widgets::warning()));
+            ui.horizontal(|ui| {
+                widgets::hint(ui, "A proxy or firewall may block it. The installers are also on the");
+                if ui.link("release page").clicked() {
+                    open_page(ctx, &s.releases_page);
+                }
+            });
+        }
+        if let Some(e) = &s.install_error {
+            ui.label(RichText::new(format!("The update was not installed: {e}")).color(widgets::warning()));
+        }
+        let idle = matches!(s.activity, UpdateActivity::Idle);
+        let refused = !s.enabled && s.locked;
+        // An elevated Tessera installs only for elevated clients; it starts this window with
+        // normal rights, so the tray has to do it.
+        let tray_only = s.elevated && !own_elevation();
+        ui.horizontal(|ui| {
+            let check = ui
+                .add_enabled(idle && !refused, egui::Button::new("Check now"))
+                .on_hover_text("Look for a new version now (also while the automatic checks are off).");
+            if check.clicked() {
+                ctx.act(Action::Job(Job::CheckForUpdate));
+            }
+            if let Some(r) = &s.available {
+                if s.installable {
+                    let install = ui
+                        .add_enabled(
+                            idle && !refused && !tray_only,
+                            egui::Button::new(format!("Install {}…", r.version)),
+                        )
+                        .on_disabled_hover_text(if tray_only {
+                            "Tessera runs elevated: install the update from its tray menu."
+                        } else {
+                            "Not now: an update is being checked or installed, or the policy switched updates off."
+                        });
+                    if install.clicked() {
+                        ctx.state.update_confirm = Some(r.version.clone());
+                    }
+                } else if ui
+                    .button("Open the release page")
+                    .on_hover_text("This copy was not installed with the installer and cannot update itself.")
+                    .clicked()
+                {
+                    open_page(ctx, &r.page);
+                }
+                if s.installable && ui.link("Release page").clicked() {
+                    open_page(ctx, &r.page);
+                }
+            }
+        });
+        if refused {
+            widgets::hint(ui, "The machine policy switched the updates off.");
+        } else if tray_only && s.available.is_some() && s.installable {
+            widgets::hint(ui, "Tessera runs elevated: install the update from its tray menu.");
+        }
+    });
+    super::generic::fields(ui, ctx, &path, &KEYS);
+    if let Some(version) = ctx.state.update_confirm.clone() {
+        let release = status.as_ref().and_then(|s| s.available.clone()).filter(|r| r.version == version);
+        match release {
+            Some(r) => confirm(ui, ctx, &r, status.as_ref().map_or("", |s| s.current.as_str())),
+            None => ctx.state.update_confirm = None,
+        }
+    }
+}
+
+/// The confirmation, like arch-tools' update dialog: the version, its notes, "Later" and
+/// "Install now".
+fn confirm(ui: &mut Ui, ctx: &mut Ctx<'_>, release: &ReleaseInfo, current: &str) {
+    let mut close = false;
+    egui::Modal::new(egui::Id::new("update-confirm")).show(ui.ctx(), |ui| {
+        ui.set_max_width(520.0);
+        ui.heading(format!("Install {}?", release.name));
+        ui.label(format!("Installed is Tessera {current}."));
+        if !release.notes.is_empty() {
+            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                ui.label(RichText::new(&release.notes).monospace());
+            });
+        }
+        ui.label(
+            "Tessera downloads the installer, checks it against the release's checksums and starts it. Windows asks \
+             for administrator rights; the installer closes Tessera, its bar, effects and this window, and starts \
+             Tessera again. Save your changes first.",
+        );
+        ui.horizontal(|ui| {
+            if ui.button("Install now").clicked() {
+                ctx.act(Action::Job(Job::InstallUpdate { version: release.version.clone() }));
+                close = true;
+            }
+            if ui.button("Later").clicked() {
+                close = true;
+            }
+        });
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+    });
+    if close {
+        ctx.state.update_confirm = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lines_say_what_is_known() {
+        let mut s = UpdateStatus { current: "0.2.0".into(), ..UpdateStatus::default() };
+        assert_eq!(available_line(&s, 100), "Not checked yet.");
+        s.activity = UpdateActivity::Checking;
+        assert_eq!(available_line(&s, 100), "Looking for a new version…");
+        s.last_check = Some(40);
+        assert!(available_line(&s, 100).starts_with("Tessera is up to date (checked "));
+        s.available = Some(ReleaseInfo { version: "0.3.0-rc.1".into(), prerelease: true, ..ReleaseInfo::default() });
+        assert_eq!(available_line(&s, 100), "Tessera 0.3.0-rc.1 (prerelease) is available.");
+        s.activity = UpdateActivity::Idle;
+        assert_eq!(activity_line(&s), None);
+        s.activity = UpdateActivity::Downloading;
+        s.downloaded = 1_048_576;
+        s.total = Some(4 * 1_048_576);
+        assert_eq!(activity_line(&s).as_deref(), Some("Downloading… 1.0 of 4.0 MiB"));
+        s.activity = UpdateActivity::Installing;
+        assert!(activity_line(&s).is_some_and(|l| l.contains("installer")));
+    }
+
+    /// Every key of `[update]` is shown.
+    #[test]
+    fn the_section_shows_every_key() {
+        let schema = crate::schema::Schema::new(crate::backend::config::schema_json());
+        let Some(crate::schema::Kind::Object { fields, .. }) =
+            schema.node_at(&KeyPath::parse("update"), None).map(|n| n.non_null().kind())
+        else {
+            panic!("[update] is a table");
+        };
+        let names: Vec<&str> = fields.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names.len(), KEYS.len(), "{names:?}");
+        for k in KEYS {
+            assert!(names.contains(&k), "update.{k}");
+        }
+    }
+}

@@ -31,6 +31,7 @@ use tessera_config::community::CommunityStatus;
 use tessera_config::migrate::{
     MigrationInput, ReportLevel, applications_paths, discover, discover_near, migrate, read_custom_layouts,
 };
+use tessera_config::update::{UpdateActivity, UpdateStatus};
 use tessera_config::{Config, ConfigError, DEFAULT_CONFIG_TEMPLATE, LoadOptions, Severity, Sources, paths};
 use tessera_core::Command;
 use tessera_core::command::{COMMANDS, join_args};
@@ -213,6 +214,12 @@ enum Sub {
         #[arg(long)]
         json: bool,
     },
+    /// New versions of Tessera: the status of the automatic updates, a check now, and the
+    /// installation of the version found.
+    Update {
+        #[command(subcommand)]
+        action: UpdateAction,
+    },
     /// Print configuration and data paths.
     Paths,
     #[command(external_subcommand)]
@@ -284,6 +291,28 @@ enum RulesAction {
     },
     /// Check for a new version of the community application rules now and wait for the result.
     Update,
+}
+
+#[derive(Debug, Subcommand)]
+enum UpdateAction {
+    /// Show the installed version, the version available (with its release notes), the last
+    /// and the next check and the last error.
+    Status {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Look for a new version now and wait for the result (also while the automatic checks are
+    /// off).
+    Check,
+    /// Download the version found, verify it against the release's SHA256SUMS.txt and install it.
+    /// Asks first unless --yes is given. Windows asks for administrator rights; the installer
+    /// closes Tessera and starts it again.
+    Install {
+        /// Do not ask.
+        #[arg(long, short)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -510,6 +539,130 @@ fn cmd_rules_update() -> Result<()> {
         }
     }
 }
+
+/// The daemon's status of the automatic updates.
+fn update_status() -> Result<UpdateStatus> {
+    match send(&Request::UpdateStatus)? {
+        Response::Json { value } => Ok(serde_json::from_value(value)?),
+        other => {
+            expect_ok(other)?;
+            bail!("unexpected answer from Tessera")
+        }
+    }
+}
+
+fn cmd_update_status(json: bool) -> Result<()> {
+    let status = update_status()?;
+    if json {
+        outln!("{}", serde_json::to_string_pretty(&status)?);
+    } else {
+        out!("{}", format::update_status(&status, unix_now()));
+    }
+    Ok(())
+}
+
+fn cmd_update_check() -> Result<()> {
+    let status = update_status()?;
+    // A check that runs already finishes first; ours is the one after it.
+    let before = status.checks + u64::from(status.activity == UpdateActivity::Checking);
+    expect_ok(send(&Request::CheckForUpdate)?)?;
+    let deadline = std::time::Instant::now() + UPDATE_TIMEOUT;
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let status = update_status()?;
+        if status.checks > before && status.activity != UpdateActivity::Checking {
+            if let Some(e) = &status.last_error {
+                bail!("the check failed: {e}\nthe installers are also on {}", status.releases_page);
+            }
+            match &status.available {
+                Some(r) => outln!(
+                    "Tessera {} is available (installed: {}): {}\ninstall it with `tesserac update install`",
+                    r.version,
+                    status.current,
+                    r.page
+                ),
+                None => outln!("Tessera {} is up to date ({} channel)", status.current, status.channel),
+            }
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            bail!("the check has not finished yet; see `tesserac update status` later");
+        }
+    }
+}
+
+/// Asks on the terminal; `false` without one.
+fn ask(question: &str) -> Result<bool> {
+    use std::io::{BufRead as _, IsTerminal as _, Write as _};
+    if !std::io::stdin().is_terminal() {
+        return Ok(false);
+    }
+    eprint!("{question} [y/N] ");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    Ok(matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
+}
+
+fn cmd_update_install(yes: bool) -> Result<()> {
+    let status = update_status()?;
+    let Some(release) = status.available.clone() else {
+        bail!("no update is available (`tesserac update check` looks for one)");
+    };
+    if !status.installable {
+        bail!(
+            "this copy of Tessera was not installed with the installer and cannot update itself; download version {} \
+             from {}",
+            release.version,
+            release.page
+        );
+    }
+    #[cfg(windows)]
+    if status.elevated && !tessera_common::process::unelevated::current_process_elevated() {
+        bail!(
+            "Tessera runs elevated and installs updates only for elevated clients: run tesserac from an elevated \
+             terminal, or use the tray menu"
+        );
+    }
+    if !yes {
+        errln!("{} is available (installed: {}).", release.name, status.current);
+        if !release.notes.is_empty() {
+            errln!("\n{}\n", release.notes);
+        }
+        errln!("Windows asks for administrator rights; the installer closes Tessera and starts it again.");
+        if !ask(&format!("Install Tessera {} now?", release.version))? {
+            bail!("not installed (confirm with --yes when there is no terminal to ask on)");
+        }
+    }
+    let before = status.installs;
+    if let Some(message) = expect_ok(send(&Request::InstallUpdate { version: release.version.clone() })?)? {
+        errln!("{message}");
+    }
+    let deadline = std::time::Instant::now() + INSTALL_TIMEOUT;
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let status = update_status()?;
+        if status.activity == UpdateActivity::Installing {
+            outln!("the installer of Tessera {} runs; it closes Tessera and starts it again", release.version);
+            return Ok(());
+        }
+        // Finished: the request was carried out (`installs` counts it).
+        if status.installs > before {
+            if let Some(e) = status.install_error {
+                bail!("the update was not installed: {e}");
+            }
+            outln!("Tessera {} was installed", release.version);
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            bail!("the download has not finished yet; see `tesserac update status` later");
+        }
+    }
+}
+
+/// How long `tesserac update install` waits for the download (the updater gives up after
+/// 15 minutes).
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(16 * 60);
 
 fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -1231,6 +1384,11 @@ fn run(cli: Cli) -> Result<()> {
             RulesAction::Update => cmd_rules_update(),
         },
         Sub::DesktopIcons { json } => cmd_desktop_icons(json),
+        Sub::Update { action } => match action {
+            UpdateAction::Status { json } => cmd_update_status(json),
+            UpdateAction::Check => cmd_update_check(),
+            UpdateAction::Install { yes } => cmd_update_install(yes),
+        },
         Sub::Paths => {
             outln!("config:   {}", paths::config_file().display());
             outln!("data:     {}", paths::data_dir().display());

@@ -4,11 +4,12 @@
 //! parser with line numbers. This module checks everything that needs context: value ranges,
 //! references between sections, duplicate hotkeys, regular expressions and so on.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use tessera_core::layout::Layout;
-use tessera_core::rules::{MonitorRef, RuleSet, WorkspaceRef};
+use tessera_core::rules::{MonitorRef, Rule, RuleSet, WindowVariant, WindowsMatch, WorkspaceRef};
 
 use crate::Config;
 use crate::bar::{BarMonitor, BarMonitorKeyword, BarMonitors, WidgetKind};
@@ -117,6 +118,7 @@ pub fn validate_with(cfg: &Config, check_files: bool) -> Vec<Diagnostic> {
     bar(&mut c, cfg);
     fx(&mut c, cfg);
     desktop_icons(&mut c, cfg);
+    update(&mut c, cfg);
     c.out
 }
 
@@ -210,14 +212,34 @@ fn monitors(c: &mut Checker, cfg: &Config) {
 }
 
 fn rules(c: &mut Checker, cfg: &Config) {
-    // Compile every rule on its own so that all broken rules are reported, not just the first.
+    // Compile every rule and every window variant on its own so that all broken rules are
+    // reported, not just the first.
     for (i, rule) in cfg.rules.iter().enumerate() {
-        if let Err(e) = RuleSet::compile(std::slice::from_ref(rule)) {
-            // The compiler numbers the rule within the slice it was given (always 0 here).
-            let message = e.to_string();
-            let message =
-                message.strip_prefix("rule 0").map_or_else(|| message.clone(), |rest| format!("rule {i}{rest}"));
-            c.error(format!("rules[{i}]"), message);
+        for (j, flat) in rule.expand().iter().enumerate() {
+            let path = match j.checked_sub(1) {
+                Some(w) => format!("rules[{i}].windows[{w}]"),
+                None => format!("rules[{i}]"),
+            };
+            if let Some(v) = j.checked_sub(1).and_then(|w| rule.windows.get(w))
+                && v.class.is_none()
+                && v.title.is_none()
+            {
+                c.error(path, "the window variant has no condition (set class or title)");
+                continue;
+            }
+            if let Err(e) = RuleSet::compile(std::slice::from_ref(flat)) {
+                // The compiler numbers the rule within the slice it was given (always 0 here).
+                let message = e.to_string();
+                let message =
+                    message.strip_prefix("rule 0").map_or_else(|| message.clone(), |rest| format!("rule {i}{rest}"));
+                c.error(path, message);
+            }
+        }
+        if rule.windows_match == WindowsMatch::First && rule.windows.len() < 2 {
+            c.warn(
+                format!("rules[{i}].windows_match"),
+                "\"first\" only matters for a rule with several window variants; it has no effect",
+            );
         }
     }
     let mut names: BTreeSet<String> = cfg.general.default_workspaces.iter().map(|n| n.to_lowercase()).collect();
@@ -226,8 +248,15 @@ fn rules(c: &mut Checker, cfg: &Config) {
     }
     let aliases: BTreeSet<String> =
         cfg.monitors.iter().filter_map(|m| m.name.as_ref().map(|n| n.to_lowercase())).collect();
-    for (i, r) in cfg.rules.iter().enumerate() {
-        let path = format!("rules[{i}]");
+    let members =
+        cfg.rules.iter().enumerate().flat_map(|(i, r)| {
+            std::iter::once((format!("rules[{i}]"), Cow::Borrowed(r), None)).chain(r.windows.iter().enumerate().map(
+                move |(j, v)| (format!("rules[{i}].windows[{j}]"), Cow::Owned(own_keys(r, v)), Some(variant_keys(v))),
+            ))
+        });
+    for (path, r, own) in members {
+        let r = r.as_ref();
+        let start = c.out.len();
         if let Some(WorkspaceRef::Name(n)) = &r.workspace
             && !names.contains(&n.to_lowercase())
         {
@@ -254,6 +283,70 @@ fn rules(c: &mut Checker, cfg: &Config) {
         }
         stack_group(c, &path, r);
         scratchpad(c, &path, r);
+        // A variant's diagnostics name only keys it sets itself: one about a key it takes from
+        // its app (e.g. the app's `action` with its `scratchpad`) is reported once, for the app.
+        if let Some(keys) = &own {
+            let prefix = format!("{path}.");
+            let mut k = 0;
+            c.out.retain(|d| {
+                k += 1;
+                k <= start
+                    || d.path
+                        .strip_prefix(&prefix)
+                        .is_none_or(|key| keys.iter().any(|own| key == *own || key.starts_with(&format!("{own}."))))
+            });
+        }
+    }
+}
+
+/// The keys a window variant sets (its conditions and name aside).
+fn variant_keys(v: &WindowVariant) -> Vec<&'static str> {
+    [
+        ("action", v.action.is_some()),
+        ("workspace", v.workspace.is_some()),
+        ("monitor", v.monitor.is_some()),
+        ("enforce", v.enforce.is_some()),
+        ("slot", v.slot.is_some()),
+        ("stack", v.stack.is_some()),
+        ("geometry", v.geometry.is_some()),
+        ("sticky", v.sticky.is_some()),
+        ("scratchpad", v.scratchpad.is_some()),
+        ("follow", v.follow.is_some()),
+        ("transparency", v.transparency.is_some()),
+        ("border", v.border.is_some()),
+        ("titlebar", v.titlebar.is_some()),
+        ("options", !v.options.is_empty()),
+    ]
+    .into_iter()
+    .filter_map(|(key, set)| set.then_some(key))
+    .collect()
+}
+
+/// The keys a window variant sets, as a rule without conditions, so that the checks of a rule's
+/// keys apply to them (keys the variant takes from its rule are checked with the rule). The
+/// behaviour comes from the rule where the variant keeps it: the rule's action unless the variant
+/// sets one (or floats its windows with a `geometry`, `sticky` or `scratchpad`), and the rule's
+/// `scratchpad`. So a variant's `stack` is pointed out for an app that floats, and its `slot` for
+/// an app in the scratchpad.
+fn own_keys(rule: &Rule, v: &WindowVariant) -> Rule {
+    // As `Rule::effective_action` decides it: `sticky = false` or `scratchpad = false` float nothing.
+    let floats = v.geometry.is_some() || v.sticky == Some(true) || v.scratchpad == Some(true);
+    Rule {
+        action: v.action.or(if floats { None } else { rule.action }),
+        workspace: v.workspace.clone(),
+        monitor: v.monitor.clone(),
+        enforce: v.enforce.unwrap_or_default(),
+        slot: v.slot,
+        stack: v.stack.clone(),
+        geometry: v.geometry.clone(),
+        sticky: v.sticky,
+        scratchpad: v.scratchpad.or(rule.scratchpad),
+        follow: v.follow,
+        transparency: v.transparency,
+        border: v.border,
+        titlebar: v.titlebar,
+        options: v.options.clone(),
+        ..Rule::default()
     }
 }
 
@@ -881,6 +974,16 @@ fn community_rules(c: &mut Checker, cfg: &Config) {
             c.warn(format!("community_rules.exclude[{i}]"), "an empty entry excludes nothing");
         }
     }
+}
+
+fn update(c: &mut Checker, cfg: &Config) {
+    use crate::update::{MAX_INTERVAL_HOURS, MIN_INTERVAL_HOURS};
+    c.range_i(
+        "update.interval_hours",
+        i64::from(cfg.update.interval_hours),
+        i64::from(MIN_INTERVAL_HOURS),
+        i64::from(MAX_INTERVAL_HOURS),
+    );
 }
 
 fn desktop_icons(c: &mut Checker, cfg: &Config) {
@@ -1561,6 +1664,55 @@ workspace = 0"
             )
             .is_empty()
         );
+    }
+
+    /// Window variants: broken ones are reported by their path, the checks of a rule's keys apply
+    /// to the keys a variant sets, `windows_match = "first"` with one variant has no effect.
+    #[test]
+    fn window_variants_are_checked() {
+        let e = errors(
+            "[[rules]]\nexe = \"a.exe\"\n[[rules.windows]]\ntitle = \"x\"\n[[rules.windows]]\naction = \"float\"\n\
+             [[rules.windows]]\ntitle = { regex = \"(\" }\n",
+        );
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].contains("rules[0].windows[1]") && e[0].contains("no condition"), "{e:?}");
+        assert!(e[1].contains("rules[0].windows[2]") && e[1].contains("invalid title regex"), "{e:?}");
+        let w = warnings(
+            "[general]\ndefault_workspaces = [\"main\"]\n[[rules]]\nexe = \"a.exe\"\nworkspace = \"main\"\n\
+             windows_match = \"first\"\n[[rules.windows]]\ntitle = \"Settings\"\nscratchpad = true\nslot = 0\n",
+        );
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].contains("rules[0].windows_match"), "{w:?}");
+        assert!(
+            w[1].contains("rules[0].windows[0].slot") && w[1].contains("scratchpad"),
+            "the variant's own keys: {w:?}"
+        );
+        let w = warnings("[[rules]]\nexe = \"a.exe\"\n[[rules.windows]]\nclass = \"Popup\"\nworkspace = \"nowhere\"\n");
+        assert!(w.len() == 1 && w[0].contains("rules[0].windows[0].workspace"), "{w:?}");
+        // The app's behaviour counts where the variant keeps it.
+        let w = warnings(
+            "[[rules]]\nexe = \"a.exe\"\naction = \"float\"\n[[rules.windows]]\nclass = \"X\"\nstack = \"s\"\n",
+        );
+        assert!(w.len() == 1 && w[0].contains("rules[0].windows[0].stack"), "{w:?}");
+        let w = warnings("[[rules]]\nexe = \"a.exe\"\nscratchpad = true\n[[rules.windows]]\nclass = \"X\"\nslot = 1\n");
+        assert!(w.len() == 1 && w[0].contains("rules[0].windows[0].slot"), "{w:?}");
+        // A variant's geometry floats its windows: no "ignored with tile" for an app that tiles.
+        let w = warnings(
+            "[[rules]]\nexe = \"a.exe\"\naction = \"tile\"\n[[rules.windows]]\nclass = \"X\"\n\
+             geometry = { width = \"50%\", height = \"50%\" }\n",
+        );
+        assert!(w.is_empty(), "{w:?}");
+        // P15v2-N1: a warning about the app's own keys is reported once, not again per variant.
+        let w = warnings(
+            "[[rules]]\nexe = \"a.exe\"\naction = \"tile\"\nscratchpad = true\n\
+             [[rules.windows]]\nclass = \"X\"\nborder = false\n[[rules.windows]]\nclass = \"Y\"\nborder = false\n",
+        );
+        assert!(w.len() == 1 && w[0].contains("rules[0].action"), "{w:?}");
+        // P15v2-N2: `scratchpad = false` floats nothing; the app's `ignore` still counts.
+        let w = warnings(
+            "[[rules]]\nexe = \"a.exe\"\naction = \"ignore\"\n[[rules.windows]]\nclass = \"X\"\nscratchpad = false\nstack = \"s\"\n",
+        );
+        assert!(w.len() == 1 && w[0].contains("rules[0].windows[0].stack"), "{w:?}");
     }
 
     /// A rule geometry in pixels so small that percent was probably meant (`99` instead of

@@ -5,10 +5,12 @@
 //! the desktop (message `0x052C`, see `tessera-fx`): it is a child of `Progman` (before the split,
 //! and always on the "raised desktop" of Windows 11 24H2 and later, where the live wallpaper is a
 //! `WorkerW` child of `Progman` directly below `SHELLDLL_DefView`), or of a top level `WorkerW`
-//! (after the split on older builds). The daemon makes the icon view translucent or hides it
-//! from its own process (`tessera` changes only that window, nothing inside Explorer); this
-//! module finds it and gives it back its normal look after a crash (used by the next start and
-//! by `tesserac stop`), undoing only what the recovery list says Tessera changed
+//! (after the split on older builds). The daemon makes the icons translucent or hides the view
+//! from its own process (nothing is loaded into Explorer): the translucency is the alpha of the
+//! icon view, or on the raised desktop, where the shell already composes the icons on a layered
+//! `SHELLDLL_DefView`, the alpha of that host ([`layered_icon_host`]). This module finds the
+//! windows and gives them back their normal look after a crash (used by the next start and by
+//! `tesserac stop`), undoing only what the recovery list says Tessera changed
 //! ([`IconChanges`]).
 
 use serde::{Deserialize, Serialize};
@@ -31,7 +33,8 @@ pub fn is_desktop_class(class: &str) -> bool {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "IconChangesFile")]
 pub struct IconChanges {
-    /// Tessera made the view a layered window (translucent).
+    /// Tessera made the icons translucent: it made the view a layered window, or (on the raised
+    /// desktop) lowered the alpha of the layered window the shell composes the icons on.
     pub layered: bool,
     /// Tessera hid the view.
     pub hidden: bool,
@@ -84,8 +87,8 @@ impl From<IconChangesFile> for IconChanges {
 
 #[cfg(windows)]
 pub use imp::{
-    RestoreOutcome, find_icon_view, is_desktop_window, is_icon_view, remove_layering, responds, restore_icon_view,
-    shell_hides_icons,
+    RestoreOutcome, constant_alpha, find_icon_view, is_desktop_window, is_icon_view, layered_icon_host,
+    remove_layering, responds, restore_icon_host, restore_icon_view, shell_hides_icons,
 };
 
 #[cfg(windows)]
@@ -164,6 +167,47 @@ mod imp {
         unsafe { GetParent(h) }.is_ok_and(|p| class_name(p) == "SHELLDLL_DefView")
     }
 
+    /// The layered host the shell composes the icons on, if it does: the icon view's parent
+    /// (`SHELLDLL_DefView`) when it is a layered window itself, as on the raised desktop of
+    /// Windows 11 24H2 and later. Its surface carries the transparency between the icons, so the
+    /// opacity of the icons goes there (only its alpha, the style is the shell's). A layered icon
+    /// view inside it would get a surface of its own that the desktop window manager draws
+    /// opaque: its transparent background became a dark film over the whole wallpaper, as dark
+    /// as the view was opaque. Only reads the windows.
+    #[must_use]
+    pub fn layered_icon_host(view: HWND) -> Option<HWND> {
+        // SAFETY: GetParent accepts any value.
+        let host = unsafe { GetParent(view) }.ok()?;
+        // SAFETY: plain style query on a window that may be stale (yields 0 then).
+        let layered = unsafe { GetWindowLongPtrW(host, GWL_EXSTYLE) } as u32 & WS_EX_LAYERED.0 != 0;
+        (layered && class_name(host) == "SHELLDLL_DefView").then_some(host)
+    }
+
+    /// The alpha value of a window layered with a constant alpha (no colour key), if it is one.
+    /// Sends no message.
+    #[must_use]
+    pub fn constant_alpha(h: HWND) -> Option<u8> {
+        let mut alpha = 255u8;
+        let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+        // SAFETY: attribute query with valid out pointers on a window that may be stale (it
+        // fails harmlessly then).
+        let ok = unsafe { GetLayeredWindowAttributes(h, None, Some(&raw mut alpha), Some(&raw mut flags)) }.is_ok();
+        (ok && flags.contains(LWA_ALPHA) && !flags.contains(LWA_COLORKEY)).then_some(alpha)
+    }
+
+    /// Makes the layered host of the icon view (see [`layered_icon_host`]) fully opaque again if
+    /// it is translucent: the shell keeps it at full opacity, so a lower alpha is Tessera's.
+    /// Sends no message. Returns whether it changed anything.
+    #[must_use]
+    pub fn restore_icon_host(view: HWND) -> bool {
+        let Some(host) = layered_icon_host(view) else { return false };
+        if !constant_alpha(host).is_some_and(|a| a < 255) {
+            return false;
+        }
+        // SAFETY: attribute change of the shell's layered window; sends it no message.
+        unsafe { SetLayeredWindowAttributes(host, COLORREF(0), 255, LWA_ALPHA) }.is_ok()
+    }
+
     /// A DWORD value from the registry, if it exists.
     fn registry_dword(root: HKEY, key: PCWSTR, name: PCWSTR) -> Option<u32> {
         let mut value = 0u32;
@@ -239,15 +283,18 @@ mod imp {
 
     /// Gives the desktop icons their normal look back after Tessera stopped without doing so (a
     /// crash), undoing only what Tessera changed (`changes`, from the recovery list): the
-    /// layering it added (a view layered with a colour key or per-pixel alpha is not Tessera's
-    /// doing and is left alone), and the hiding unless the shell hides the icons on its own by
-    /// now (see [`shell_hides_icons`]).
+    /// opacity — the alpha of the layered host on the raised desktop ([`restore_icon_host`]), or
+    /// the layering it added to the view (a view layered with a colour key or per-pixel alpha is
+    /// not Tessera's doing and is left alone) — and the hiding unless the shell hides the icons
+    /// on its own by now (see [`shell_hides_icons`]).
     #[must_use]
     pub fn restore_icon_view(timeout_ms: u32, changes: super::IconChanges) -> RestoreOutcome {
         let Some(h) = find_icon_view() else { return RestoreOutcome::NotFound };
         let mut changed = false;
         let mut shown_now = false;
         if changes.layered {
+            // The raised desktop: the opacity was the host's alpha.
+            changed |= restore_icon_host(h);
             // SAFETY: style and attribute queries with valid out pointers on a window that may be
             // stale (the calls then fail harmlessly).
             let alpha_layered = unsafe {

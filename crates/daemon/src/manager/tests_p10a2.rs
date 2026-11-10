@@ -179,6 +179,7 @@ impl Dir {
             stop: crate::msg::StopSignal::default(),
             community_cache: self.0.join("community-rules.json"),
             community_updates: false,
+            updates: None,
         };
         let (tx, _) = broadcast::channel(16);
         let mut m = Manager::new(fake, loaded, options, tx, None).unwrap();

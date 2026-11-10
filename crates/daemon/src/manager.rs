@@ -117,6 +117,8 @@ pub struct Options {
     pub community_cache: PathBuf,
     /// Download the community rules in the background (needs the message channel).
     pub community_updates: bool,
+    /// Where the updater keeps its files; `None` starts no updater (tests).
+    pub updates: Option<crate::updater::Paths>,
 }
 
 impl Options {
@@ -134,6 +136,7 @@ impl Options {
             stop: StopSignal::default(),
             community_cache: tessera_config::paths::community_rules_cache(),
             community_updates: true,
+            updates: Some(crate::updater::Paths::standard()),
         }
     }
 }
@@ -211,6 +214,10 @@ pub struct Manager<P: Platform> {
     community_rules: Arc<community::Prepared>,
     /// The updater thread of the community rules.
     community: Option<community::Handle>,
+    /// The update thread (new versions of Tessera).
+    updater: Option<crate::updater::Handle>,
+    /// The version of Tessera an update is offered for.
+    update_available: Option<String>,
     /// The desktop icons (opacity, hidden, auto-hide).
     icons: DesktopIcons,
     /// Whether the platform reports activity over the desktop.
@@ -285,6 +292,8 @@ impl<P: Platform> Manager<P> {
             stopping: None,
             community_rules: Arc::default(),
             community: None,
+            updater: None,
+            update_available: None,
             icons,
             icon_tracking: false,
             icon_retries: 0,
@@ -333,6 +342,7 @@ impl<P: Platform> Manager<P> {
         // milliseconds and then apply to the windows managed at start. Waiting is bounded: rules
         // that arrive later apply to the managed windows then (see `apply_community_rules`).
         self.start_community_updates();
+        self.start_updater();
         if let Some(prepared) = self.community.as_ref().and_then(|c| c.initial(COMMUNITY_START_WAIT)) {
             self.apply_community_rules(prepared);
         }
@@ -671,8 +681,9 @@ impl<P: Platform> Manager<P> {
             self.platform.set_desktop_icons(Look::NORMAL);
         }
         self.icons.restored();
-        // The windows stay layered (at full opacity) and stay listed: resetting them again
-        // after a crash does nothing. Windows whose title bar is being given back stay listed
+        // The windows stay listed: they are no longer layered once they answered, and resetting
+        // them again after a crash does nothing; one that did not answer stays translucent, so
+        // that the next start resets it. Windows whose title bar is being given back stay listed
         // until that is confirmed (`shutdown` waits for it).
         self.mirror_hidden();
         self.save_recovery();
@@ -803,6 +814,7 @@ impl<P: Platform> Manager<P> {
                     self.manage_unmanaged_windows();
                 }
             }
+            Msg::Update(notice) => self.update_notice(notice),
             Msg::DesktopActivity => {
                 let now = self.now();
                 self.icons.activity(now);
@@ -1228,6 +1240,20 @@ impl<P: Platform> Manager<P> {
                     Err(e) => Response::error(e.to_string()),
                 }
             }
+            Request::UpdateStatus => match serde_json::to_value(self.update_status()) {
+                Ok(value) => Response::Json { value },
+                Err(e) => Response::error(e.to_string()),
+            },
+            Request::CheckForUpdate => match self.check_for_update() {
+                Ok(message) => Response::Ok { message: Some(message) },
+                Err(e) => Response::error(e),
+            },
+            Request::InstallUpdate { version } => {
+                match self.authorize_update(&call.peer).and_then(|()| self.install_update(&version)) {
+                    Ok(message) => Response::Ok { message: Some(message) },
+                    Err(e) => Response::error(e),
+                }
+            }
             Request::Subscribe => Response::error("subscriptions are handled by the IPC server"),
         };
         // Apply the effects before answering so that scripts observe the new state.
@@ -1282,6 +1308,14 @@ impl<P: Platform> Manager<P> {
                 self.bar.restart(now);
                 self.fx.restart(now);
                 self.update_companions();
+            }
+            TrayCommand::InstallUpdate => {
+                if self.updates_refused().is_none()
+                    && let Some(updater) = &self.updater
+                    && let Err(e) = updater.ask()
+                {
+                    tracing::info!(error = %e, "the update dialog was not opened");
+                }
             }
             TrayCommand::Quit => self.stopping = Some(Exit::Stopped("tray menu")),
         }
@@ -1471,6 +1505,7 @@ impl<P: Platform> Manager<P> {
     fn apply_config(&mut self, loaded: LoadedConfig) -> Result<(), String> {
         self.wm.update_settings(loaded.config.wm_settings(), self.now()).map_err(|e| e.to_string())?;
         let community_changed = loaded.config.community_rules != self.config.community_rules;
+        let update_changed = loaded.config.update != self.config.update;
         let rules_changed = loaded.config.rules != self.config.rules;
         self.platform.configure(self.wm.settings());
         let (hotkeys, errors) = HotkeyEngine::new(&loaded.config.hotkeys);
@@ -1506,6 +1541,9 @@ impl<P: Platform> Manager<P> {
             if let Some(updater) = &self.community {
                 updater.configure(self.config.community_rules.clone(), self.config.rules.clone());
             }
+        }
+        if update_changed && let Some(updater) = &self.updater {
+            updater.configure(self.config.update.clone());
         }
         self.sync_runtime_state();
         self.update_companions();
@@ -1667,6 +1705,105 @@ impl<P: Platform> Manager<P> {
             s.checking = false;
         }
         s
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Updates of Tessera
+
+    /// Starts the update thread (once).
+    fn start_updater(&mut self) {
+        let Some(paths) = self.options.updates.clone() else { return };
+        if self.updater.is_some() {
+            return;
+        }
+        let Some(tx) = self.msg_tx.clone() else { return };
+        match crate::updater::spawn(
+            self.platform.update_http(),
+            self.platform.update_clock(),
+            self.platform.update_system(),
+            paths,
+            self.config.update.clone(),
+            env!("CARGO_PKG_VERSION"),
+            Box::new(move |notice| {
+                let _ = tx.send(Msg::Update(notice));
+            }),
+        ) {
+            Ok(handle) => self.updater = Some(handle),
+            Err(e) => tracing::warn!(error = %e, "cannot start the updater"),
+        }
+    }
+
+    /// An elevated Tessera installs updates only on behalf of elevated clients or the tray: a
+    /// process without administrator rights must not start an installation as if it had them
+    /// (the installer runs with normal rights and Windows asks anyway, see
+    /// [`crate::updater::System::install`]).
+    fn authorize_update(&self, peer: &Peer) -> Result<(), String> {
+        if !self.platform.elevated() || peer.is_elevated() {
+            return Ok(());
+        }
+        tracing::warn!(pid = ?peer.pid, "refused install-update from an unelevated client");
+        Err("'install-update' was refused: Tessera runs elevated and the request comes from a process that is not \
+             elevated (run tesserac from an elevated terminal, or use the tray menu)"
+            .to_owned())
+    }
+
+    /// Whether the machine policy sets `[update] enabled`.
+    fn update_locked(&self) -> bool {
+        self.locked_keys
+            .iter()
+            .any(|k| k == tessera_config::policy::ALL_SETTINGS || k == "update" || k == "update.enabled")
+    }
+
+    /// Why updates are refused: the machine policy switched them off.
+    fn updates_refused(&self) -> Option<&'static str> {
+        (!self.config.update.enabled && self.update_locked()).then_some("updates are disabled by the machine policy")
+    }
+
+    /// The update thread found a new version (or none is offered any more).
+    fn update_notice(&mut self, notice: crate::updater::UpdateNotice) {
+        self.update_available = notice.available;
+        if notice.announce
+            && self.updates_refused().is_none()
+            && let Some(v) = &self.update_available
+        {
+            self.platform.notify_update(
+                &format!("Tessera {v} is available"),
+                "Click here or choose \u{201c}Install update\u{201d} in the tray menu to install it.",
+            );
+        }
+        self.sync_tray();
+    }
+
+    /// The updater's status (`tesserac update status`).
+    fn update_status(&self) -> tessera_config::update::UpdateStatus {
+        let mut s = self.updater.as_ref().map(crate::updater::Handle::status).unwrap_or_else(|| {
+            tessera_config::update::UpdateStatus {
+                current: env!("CARGO_PKG_VERSION").to_owned(),
+                releases_page: tessera_config::update::RELEASES_PAGE.to_owned(),
+                ..Default::default()
+            }
+        });
+        s.enabled = self.config.update.enabled;
+        s.channel = self.config.update.channel;
+        s.interval_hours = self.config.update.interval_hours;
+        s.locked = self.update_locked();
+        s.elevated = self.platform.elevated();
+        s
+    }
+
+    fn check_for_update(&self) -> Result<String, String> {
+        if let Some(reason) = self.updates_refused() {
+            return Err(reason.to_owned());
+        }
+        self.updater.as_ref().ok_or("the updater is not running")?.check()?;
+        Ok("looking for a new version of Tessera".to_owned())
+    }
+
+    fn install_update(&self, version: &str) -> Result<String, String> {
+        if let Some(reason) = self.updates_refused() {
+            return Err(reason.to_owned());
+        }
+        self.updater.as_ref().ok_or("the updater is not running")?.install(version)
     }
 
     /// `tesserac rules update`: starts a check for a new version.
@@ -1901,7 +2038,11 @@ impl<P: Platform> Manager<P> {
         if let Some(mode) = self.hotkeys.mode() {
             tooltip.push_str(&format!(" [{mode}]"));
         }
-        let status = TrayStatus { paused, tooltip };
+        let update = self.update_available.clone().filter(|_| self.updates_refused().is_none());
+        if let Some(v) = &update {
+            tooltip.push_str(&format!("\nUpdate {v} available"));
+        }
+        let status = TrayStatus { paused, tooltip, update };
         if status != self.tray {
             self.platform.set_tray_status(&status);
             self.tray = status;

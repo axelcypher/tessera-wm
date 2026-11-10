@@ -39,6 +39,8 @@ abgelegt und begründet die vergebene Note.
 | 3 – Windows-Daemon (Nachprüfung: Stackbar-Fixes, Minimieren hebt wartendes Zeigen auf) | 10 | 8.8 | **bestanden** | [phase-3-attempt-10.md](phase-3-attempt-10.md) |
 | 3 – Windows-Daemon (Nachtrag, kurz: geänderte Regeln gelten für offene Fenster) | 11 | 8.6 | **bestanden** | [phase-3-attempt-11.md](phase-3-attempt-11.md) |
 | 3 – Windows-Daemon (Nachprüfung: P3v11-N1 bis N3) | 12 | 8.9 | **bestanden** | [phase-3-attempt-12.md](phase-3-attempt-12.md) |
+| 3 – Windows-Daemon (Nachtrag, kurz: Transparenz ohne bleibendes Layering, Desktop-Symbole auf dem erhöhten Desktop; mitgeprüft Phase 5: `nebula`-Helligkeit, Phase 10) | 13 | 8.6 | **bestanden** | [phase-3-attempt-13.md](phase-3-attempt-13.md) |
+| 3 – Windows-Daemon (Nachprüfung: P3v13-N1 bis N6) | 14 | 9.0 | **bestanden** | [phase-3-attempt-14.md](phase-3-attempt-14.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
@@ -109,9 +111,21 @@ abgelegt und begründet die vergebene Note.
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13-M1, N1–N4) | 2 | 9.0 | **bestanden** | [phase-13-attempt-2.md](phase-13-attempt-2.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13v2-N1 bis N3) | 3 | 9.1 | **bestanden** | [phase-13-attempt-3.md](phase-13-attempt-3.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13v3-N1) | 4 | 9.1 | **bestanden** | [phase-13-attempt-4.md](phase-13-attempt-4.md) |
+| 14 – Automatische Updates | 1 | 8.4 | nicht bestanden | [phase-14-attempt-1.md](phase-14-attempt-1.md) |
+| 14 – Automatische Updates (Nachprüfung: P14-H1, M1, N1–N4) | 2 | 8.8 | **bestanden** | [phase-14-attempt-2.md](phase-14-attempt-2.md) |
+| 14 – Automatische Updates (Nachtrag: P14v2-M1, N1, N2) | 3 | 8.8 | **bestanden** | [phase-14-attempt-3.md](phase-14-attempt-3.md) |
+| 15 – App-Regeln: Fenstervarianten und App-Seite | 1 | 8.75 | **bestanden** | [phase-15-attempt-1.md](phase-15-attempt-1.md) |
+| 15 – App-Regeln (Nachprüfung: P15-M1, P15-N1 bis N5) | 2 | 9.1 | **bestanden** | [phase-15-attempt-2.md](phase-15-attempt-2.md) |
 
-## Offene Punkte (Stand 16.10.2026)
+## Offene Punkte (Stand 10.11.2026)
 
+- **Phase 14 (Automatische Updates):** Bestanden (Versuch 2: 8.8, Nachtrag Versuch 3: 8.8).
+  P14-H1, N1–N3, P14v2-M1, N1, N2 behoben und nachgeprüft. P14-N4 teilweise (ohne Test:
+  `WinHttp::download`, Balloon-Klick, CLI-Ablauf). P14-M1: das Repository ist privat; die Doku
+  nennt die Voraussetzung, ein 404 wird erklärt; ob es öffentlich wird, entscheidet der
+  Auftraggeber. Aus Versuch 3 nach dem Review direkt behoben, nicht nachgeprüft: P14v3-N1 (auch
+  der Unterordner `updates` des Maschinenordners darf kein Link sein; Test mit `mklink /J`),
+  P14v3-N2 (`elevated` in `docs/ipc.md`).
 - **Phase 1:** Mit 8.5 bestanden. Die niedrigen Befunde sind nach dem Review in `4bcea24`
   behoben, nicht nachgeprüft: RV5-1 (nach Neustart oder Reload blieb ein nativ maximiertes,
   verstecktes Fenster in Kachelgröße maximiert), RV5-2 (Parken + App-Hide im Minimize-Modus),
@@ -217,6 +231,26 @@ abgelegt und begründet die vergebene Note.
   `unmanaged_window_operation = "op"` oder ohne Vordergrundfenster trifft `close` dann dieses
   Fenster (`daemon/src/manager.rs:1632-1638`). Der Test dazu steht in
   `review-tests/phase-3-attempt-12.rs`.
+- **Nachtrag am 10.11.2026 (Meldungen des Auftraggebers: „Die app flackert bei Benutzung“, „die
+  Helligkeit des Wallpapers schwankt ständig“):** Phase 3, Versuch 13, kurzes Review (8.6),
+  mitgeprüft Phase 5 und 10. Drei Ursachen: Mit `[transparency]` blieb ein Fenster nach dem
+  ersten Fokusverlust geschichtet, OpenGL-Fenster wie die Einstellungs-App flackerten bei jedem
+  Neuzeichnen (jetzt nur geschichtet, solange durchscheinend); auf dem erhöhten Desktop von
+  24H2 legte die geschichtete Symbolansicht mit `opacity` unter 100 einen dunklen Film über das
+  Wallpaper (jetzt trägt der von der Shell geschichtete `SHELLDLL_DefView` den Alpha-Wert; vom
+  Auftraggeber geprüft); `nebula` driftete durch das Rauschen, die Helligkeit des ganzen Bildes
+  schwankte um den Faktor 3 bis 5 (jetzt Kreisbahnen an Ort und Stelle). P3v13-N1 (Mittel: ein
+  beim Stopp hängendes Fenster blieb dauerhaft geschichtet) und P3v13-N2 bis N6 sind in
+  `daafafd`/`68de459` behoben, in Versuch 14 nachgeprüft (9.0, bestanden; N5 nur dokumentiert).
+  Die niedrigen Befunde aus Versuch 14 sind danach behoben, nicht nachgeprüft: P3v14-N1 und N2
+  (ein Fenster, das nicht antwortet, bekommt sofort Alpha 254 statt durchscheinend zu bleiben;
+  vor dem Entfernen des Stils kein Alpha 255 mehr) und P3v14-N3 (engere Grenzen im
+  Helligkeitstest; die Simulation meldet ein gelistetes Fenster, das bei voller Deckkraft
+  geschichtet ist). Die Tests der Reviewer stehen in `daemon/src/win/worker.rs`,
+  `daemon/src/win/icons.rs`, `daemon/src/manager/sim.rs` und `fx/src/win/brightness_tests.rs`
+  sowie in `review-tests/phase-3-attempt-14.rs`.
+  Offen: Klick, Ziehen und Umbenennen der Symbole auf dem erhöhten Desktop sowie ein mögliches
+  Aufblitzen von GPU-Fenstern beim Fokuswechsel (Checkliste in `HANDOFF.md`).
 - **Nachträge am 16.10.2026 nach Meldungen des Auftraggebers:**
   - Stackbar neu gestaltet (Direct2D/DirectWrite, Alpha pro Pixel, runde Tabs, Icons, Akzent nur
     am fokussierten Stapel): Phase 3, Versuch 9 (8.8); P3v9-N1 bis N5 in `cfe3a8b` behoben.
@@ -600,6 +634,16 @@ abgelegt und begründet die vergebene Note.
     Stapel-Regel; Einstellungsseite nur auf Rendern getestet.
   - P13-N4: Doku zu Tray-Rückkehr im Modus `hide`, nicht stapelnden Wegen und Workspaces ohne
     Kachelung.
+- **Phase 15:** Versuch 1 (App-Regeln: Fenstervarianten `[[rules.windows]]`, `windows_match`,
+  app-zentrierte Seite *App rules*, Wunsch des Auftraggebers vom 10.11.2026) mit 8.75 bestanden;
+  P15-M1 (Mittel: „Combine“ übernahm `windows_match` eines flachen Eintrags) und P15-N1 bis N5 in
+  `2236d9f` behoben, in Versuch 2 nachgeprüft (9.1; P15-N3 teilweise: ein `geometry`/`sticky`
+  des Apps zählt für die Variante weiterhin nicht). Die niedrigen Befunde aus Versuch 2 sind
+  danach behoben, nicht nachgeprüft: P15v2-N1 (eine Warnung zu den Schlüsseln des Apps erschien
+  zusätzlich je Variante) und P15v2-N2 (`scratchpad = false`/`sticky = false` einer Variante
+  verwarf die Aktion des Apps in den Hinweisen). Offen, niedrig: neue Varianten schreibt die
+  Einstellungsanwendung als Inline-Liste (eine Variante je Zeile), nicht als
+  `[[rules.windows]]`-Blöcke; bestehende Blöcke bleiben erhalten.
 - **RGB-Geräte des Auftraggebers (Stand 15.10.2026, lesend am Rechner ermittelt):** WLED, eine
   eigene QMK-Tastatur mit SignalRGB-Firmware (vermutlich GMMK V2 96 ISO, `320f:505a`), Roccat
   Kone Aimo 16K (`1e7d:2e2c`), Corsair **H115i Platinum** (`1b1c:0c17`, Platinum-Familie; die

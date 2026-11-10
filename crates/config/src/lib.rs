@@ -29,6 +29,7 @@ pub mod policy;
 pub mod rgb_layout;
 pub mod trace;
 pub mod trust;
+pub mod update;
 mod validate;
 #[cfg(feature = "watch")]
 pub mod watch;
@@ -55,6 +56,7 @@ pub use load::{
     load_from_with_fallback, load_with_fallback, merge_tables, parse_str,
 };
 pub use policy::locked_setting_for;
+pub use update::UpdateConfig;
 pub use validate::{Diagnostic, Severity, validate, validate_with};
 
 /// The commented default configuration written by `tesserac init`.
@@ -169,6 +171,8 @@ pub struct Config {
     pub desktop_icons: DesktopIconsConfig,
     /// `[rgb]`: RGB device control.
     pub rgb: RgbConfig,
+    /// `[update]`: automatic checks for a new version of Tessera.
+    pub update: UpdateConfig,
 }
 
 impl Config {

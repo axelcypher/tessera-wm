@@ -25,6 +25,8 @@ tracing.workspace = true
 crossbeam-channel.workspace = true
 tokio.workspace = true
 clap.workspace = true
+# Verifies a downloaded installer against the release's SHA256SUMS.txt (the updater).
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 # `Vector2` (the origin of Direct2D text in the stackbars) is not re-exported by `windows`.

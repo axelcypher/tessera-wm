@@ -405,6 +405,33 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
         "Top",
         "From the top edge of the work area, in pixels or percent of its height; not set centres the window.",
     ),
+    // App rules: window variants (not set: as the app).
+    ("rules[].windows[].monitor", "Monitor", "Not set: the app's monitor."),
+    ("rules[].windows[].workspace", "Workspace", "Not set: the app's workspace."),
+    ("rules[].windows[].enforce", "Apply the placement", "Not set: as the app."),
+    ("rules[].windows[].follow", "Switch to its workspace", "Show the workspace when the window opens there."),
+    ("rules[].windows[].slot", "Position in the layout", "The tile the window gets: 0 is the main position."),
+    ("rules[].windows[].stack", STACK_GROUP, STACK_GROUP_HELP),
+    ("rules[].windows[].sticky", "On every workspace", "The window floats and stays visible on all workspaces."),
+    ("rules[].windows[].scratchpad", "Send to the scratchpad", "The window goes to the scratchpad when it opens."),
+    ("rules[].windows[].titlebar", "Title bar", "Off removes the title bar while Tessera manages the window."),
+    ("rules[].windows[].border", "Focus border", "Draw a focus border around this window."),
+    ("rules[].windows[].transparency", "Transparent when unfocused", "Allow the transparency of unfocused windows."),
+    ("rules[].windows[].options", "Compatibility options", "In addition to the app's options."),
+    ("rules[].windows[].geometry", "Fixed position and size", "For floating windows."),
+    ("rules[].windows[].geometry.width", "Width", "In pixels or percent of the work area's width (px / % next to it)."),
+    (
+        "rules[].windows[].geometry.height",
+        "Height",
+        "In pixels or percent of the work area's height (px / % next to it).",
+    ),
+    ("rules[].windows[].geometry.x", "Left", "From the left edge of the work area; not set centres the window."),
+    ("rules[].windows[].geometry.y", "Top", "From the top edge of the work area; not set centres the window."),
+    (
+        "rules[].windows_match",
+        "Which variants apply",
+        "Every matching variant in order (all), or only the first matching one (first).",
+    ),
     // Monitors & workspaces.
     ("monitors[].name", "Name", "The name rules and the bar use for this monitor, e.g. monitor = \"left\"."),
     (

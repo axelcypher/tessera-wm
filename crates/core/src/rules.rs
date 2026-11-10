@@ -333,9 +333,165 @@ pub struct Rule {
     /// Compatibility options for applications with unusual window behaviour.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<RuleOption>,
+    /// Which of the window variants (`windows`) apply to a window that several of them match:
+    /// all of them, in order (`"all"`), or only the first (`"first"`).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub windows_match: WindowsMatch,
+    /// Window variants: windows of the application that behave differently, narrowed down by
+    /// their `title` or `class`. A variant overrides the keys of the rule that it sets; every
+    /// other key comes from the rule.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<WindowVariant>,
+}
+
+/// Which window variants of a rule apply to a window that several of them match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum WindowsMatch {
+    /// Every matching variant, in order: a later variant overrides an earlier one.
+    #[default]
+    All,
+    /// Only the first matching variant.
+    First,
+}
+
+/// A window variant of a rule (`[[rules.windows]]`): some windows of the rule's application,
+/// narrowed down by their `title` and/or `class`, that behave differently. The variant's
+/// conditions are added to the rule's; the keys it sets override the rule's, every other key
+/// comes from the rule.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WindowVariant {
+    /// Optional human readable name, used in logs and the settings UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Condition on the window class name (in addition to the rule's conditions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<Matcher>,
+    /// Condition on the window title (in addition to the rule's conditions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<Matcher>,
+    /// How a matching window is managed (replaces the rule's action, also an `ignore`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<RuleAction>,
+    /// Workspace the window is placed on (name or index on the target monitor).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRef>,
+    /// Monitor the window is placed on (index or configured monitor name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<MonitorRef>,
+    /// When the placement is applied (default: the rule's `enforce`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enforce: Option<Enforce>,
+    /// Preferred container index within the layout (0 = main position).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<usize>,
+    /// Stack group (see the rule's `stack`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<String>,
+    /// Fixed geometry for floating windows (implies `action = "float"` if no action is set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<Geometry>,
+    /// Keep the window visible on every workspace of its monitor (floating).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticky: Option<bool>,
+    /// Send the window to the scratchpad when Tessera manages it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scratchpad: Option<bool>,
+    /// Switch to the target workspace when the window opens there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<bool>,
+    /// Allow unfocused-window transparency for this window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transparency: Option<bool>,
+    /// Draw focus borders for this window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<bool>,
+    /// Keep the title bar (`false` removes it while the window is managed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titlebar: Option<bool>,
+    /// Compatibility options (in addition to the rule's).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<RuleOption>,
+}
+
+/// Where a compiled rule comes from: the rule (`[[rules]]` entry) of its layer and, for a window
+/// variant, its index in the rule's `windows`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RuleOrigin {
+    /// Index of the rule in its layer.
+    pub rule: usize,
+    /// Index of the window variant in the rule's `windows` (`None`: the rule itself).
+    pub window: Option<usize>,
+}
+
+impl RuleOrigin {
+    /// The key path of the origin below `prefix`, e.g. `rules[3].windows[1]`.
+    #[must_use]
+    pub fn path(&self, prefix: &str) -> String {
+        match self.window {
+            Some(w) => format!("{prefix}[{}].windows[{w}]", self.rule),
+            None => format!("{prefix}[{}]", self.rule),
+        }
+    }
+}
+
+/// Both conditions on one property: `a` and `b` must match.
+fn both(a: Option<&Matcher>, b: Option<&Matcher>) -> Option<Matcher> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(Matcher::All(vec![a.clone(), b.clone()])),
+        (a, b) => a.or(b).cloned(),
+    }
 }
 
 impl Rule {
+    /// The rule as the flat rules the rule engine evaluates: the rule itself (without its
+    /// `windows`), then one rule per window variant with the rule's conditions and the variant's
+    /// (both must match) and the keys the variant sets. A variant that sets `workspace`,
+    /// `monitor` or `enforce` carries the rule's other placement keys, so that `enforce` alone
+    /// applies the rule's placement in the variant's way. A variant is named after the rule and
+    /// itself (`Rule / Variant`, `Rule / windows[1]`).
+    #[must_use]
+    pub fn expand(&self) -> Vec<Self> {
+        let mut out = Vec::with_capacity(1 + self.windows.len());
+        out.push(Self { windows: Vec::new(), windows_match: WindowsMatch::default(), ..self.clone() });
+        for (j, v) in self.windows.iter().enumerate() {
+            out.push(self.variant_rule(j, v));
+        }
+        out
+    }
+
+    fn variant_rule(&self, j: usize, v: &WindowVariant) -> Self {
+        let name = match (&self.name, &v.name) {
+            (Some(a), Some(b)) => Some(format!("{a} / {b}")),
+            (Some(a), None) => Some(format!("{a} / windows[{j}]")),
+            (None, b) => b.clone(),
+        };
+        let placement = v.workspace.is_some() || v.monitor.is_some() || v.enforce.is_some();
+        Self {
+            name,
+            exe: self.exe.clone(),
+            class: both(self.class.as_ref(), v.class.as_ref()),
+            title: both(self.title.as_ref(), v.title.as_ref()),
+            path: self.path.clone(),
+            action: v.action,
+            workspace: if placement { v.workspace.clone().or_else(|| self.workspace.clone()) } else { None },
+            monitor: if placement { v.monitor.clone().or_else(|| self.monitor.clone()) } else { None },
+            enforce: v.enforce.unwrap_or(self.enforce),
+            slot: v.slot,
+            stack: v.stack.clone(),
+            geometry: v.geometry.clone(),
+            sticky: v.sticky,
+            scratchpad: v.scratchpad,
+            follow: v.follow,
+            transparency: v.transparency,
+            border: v.border,
+            titlebar: v.titlebar,
+            options: v.options.clone(),
+            windows_match: WindowsMatch::default(),
+            windows: Vec::new(),
+        }
+    }
     /// Whether the rule only makes sense for a managed window: it places the window (`workspace`,
     /// `monitor`, `slot`, `stack`, `follow`), gives it a geometry, makes it sticky or sends it to the
     /// scratchpad, sets its border,
@@ -417,7 +573,7 @@ impl Rule {
     /// `ignore` of the application. Rules that do not compile cover nothing.
     #[must_use]
     pub fn covers(&self, other: &Self) -> bool {
-        match (compile_rule(self, 0, None), compile_rule(other, 1, None)) {
+        match (compile_rule(self, 0, rule_label(self), None), compile_rule(other, 1, rule_label(other), None)) {
             (Ok((rule, ..)), Ok((other, ..))) => rule.covers(&other),
             _ => false,
         }
@@ -455,6 +611,14 @@ pub enum RuleError {
         /// Index of the rule in the configuration.
         index: usize,
         /// Rule name formatted as ` (name)`, or empty if the rule has no name.
+        name: String,
+    },
+    /// A window variant does not set a condition of its own.
+    #[error("rule {index}{name}: the window variant has no condition (set class or title)")]
+    NoWindowCondition {
+        /// Index of the rule in the configuration.
+        index: usize,
+        /// Rule and variant name formatted as ` (name), windows[1] (name)`.
         name: String,
     },
     /// A [`Pattern`] does not set exactly one operator.
@@ -767,6 +931,18 @@ struct CompiledRule {
     /// The properties the rule narrows down (see [`Rule::covers`]; 0 for rules compiled within a
     /// [`Budget`], which are only used as a base layer).
     narrows: u8,
+    /// The rule (and window variant) of its layer it was expanded from.
+    origin: RuleOrigin,
+    /// A window variant of a rule with `windows_match = "first"`.
+    first_only: bool,
+}
+
+impl CompiledRule {
+    /// Whether `other` comes from the same rule of the same layer (the rule and its window
+    /// variants).
+    const fn same_rule(&self, other: &Self) -> bool {
+        self.origin.rule == other.origin.rule
+    }
 }
 
 impl CompiledRule {
@@ -947,9 +1123,26 @@ struct Cost {
     memory: usize,
 }
 
-/// Compiles one rule; `index` and its name go into errors.
-fn compile_rule(rule: &Rule, index: usize, budget: Option<&Budget>) -> Result<(CompiledRule, Cost, bool), RuleError> {
-    let name = rule.name.as_ref().map(|n| format!(" ({n})")).unwrap_or_default();
+/// The name of a rule as errors show it after its index: ` (name)`, or empty.
+fn rule_label(rule: &Rule) -> String {
+    rule.name.as_ref().map(|n| format!(" ({n})")).unwrap_or_default()
+}
+
+/// The name of a window variant as errors show it after the rule's index:
+/// ` (rule name), windows[1] (variant name)`.
+fn variant_label(rule: &Rule, window: usize) -> String {
+    let variant = rule.windows.get(window).and_then(|v| v.name.as_ref()).map(|n| format!(" ({n})")).unwrap_or_default();
+    format!("{}, windows[{window}]{variant}", rule_label(rule))
+}
+
+/// Compiles one flat rule (see [`Rule::expand`]); `index` and `name` (see [`rule_label`]) go
+/// into errors.
+fn compile_rule(
+    rule: &Rule,
+    index: usize,
+    name: String,
+    budget: Option<&Budget>,
+) -> Result<(CompiledRule, Cost, bool), RuleError> {
     if let Some(b) = budget {
         let (n, _) = rule.condition_counts();
         if n > b.conditions_per_rule {
@@ -1004,7 +1197,10 @@ fn compile_rule(rule: &Rule, index: usize, budget: Option<&Budget>) -> Result<(C
         regexes: patterns.clone().filter(|p| matches!(p.op, Op::Regex(_))).count(),
         memory: patterns.map(CompiledPattern::regex_memory).sum(),
     };
-    Ok((CompiledRule { conditions, rule: rule.clone(), looks_at, narrows: narrowed }, cost, title))
+    let origin = RuleOrigin { rule: index, window: None };
+    let compiled =
+        CompiledRule { conditions, rule: rule.clone(), looks_at, narrows: narrowed, origin, first_only: false };
+    Ok((compiled, cost, title))
 }
 
 /// The compiled rules of one layer.
@@ -1014,7 +1210,10 @@ fn compile_rule(rule: &Rule, index: usize, budget: Option<&Budget>) -> Result<(C
 /// restart after an internal error) shares the compiled rules instead of compiling them again.
 #[derive(Debug, Clone, Default)]
 pub struct RuleLayer {
+    /// The flat rules: each rule of the layer, followed by its window variants.
     rules: Vec<CompiledRule>,
+    /// Number of rules of the layer (`[[rules]]` entries, without their window variants).
+    entries: usize,
     has_title_conditions: bool,
     conditions: usize,
     regexes: usize,
@@ -1047,15 +1246,32 @@ impl RuleLayer {
     }
 
     fn push_with(&mut self, rule: &Rule, budget: Option<&Budget>) -> Result<(), RuleError> {
-        let index = self.rules.len();
-        let (compiled, cost, title) = compile_rule(rule, index, budget)?;
+        let index = self.entries;
+        // The rule and its window variants are compiled first and appended together: a rule of
+        // an untrusted source that is skipped leaves nothing behind.
+        let mut members = Vec::with_capacity(1 + rule.windows.len());
+        let mut cost = Cost::default();
+        let mut title = false;
+        let first_only = rule.windows_match == WindowsMatch::First;
+        for (j, flat) in rule.expand().iter().enumerate() {
+            let window = j.checked_sub(1);
+            let name = window.map_or_else(|| rule_label(rule), |w| variant_label(rule, w));
+            if let Some(w) = window
+                && rule.windows.get(w).is_some_and(|v| v.class.is_none() && v.title.is_none())
+            {
+                return Err(RuleError::NoWindowCondition { index, name });
+            }
+            let (mut compiled, c, t) = compile_rule(flat, index, name, budget)?;
+            compiled.origin.window = window;
+            compiled.first_only = window.is_some() && first_only;
+            cost.conditions += c.conditions;
+            cost.regexes += c.regexes;
+            cost.memory += c.memory;
+            title |= t;
+            members.push(compiled);
+        }
         if let Some(b) = budget {
-            let full = |message: String| RuleError::OverBudget {
-                index,
-                name: rule.name.as_ref().map(|n| format!(" ({n})")).unwrap_or_default(),
-                message,
-                layer: true,
-            };
+            let full = |message: String| RuleError::OverBudget { index, name: rule_label(rule), message, layer: true };
             if self.conditions + cost.conditions > b.conditions {
                 return Err(full(format!("more than {} conditions in all", b.conditions)));
             }
@@ -1073,14 +1289,21 @@ impl RuleLayer {
         self.regexes += cost.regexes;
         self.memory += cost.memory;
         self.has_title_conditions |= title;
-        self.rules.push(compiled);
+        self.rules.extend(members);
+        self.entries += 1;
         Ok(())
     }
 
-    /// Number of rules.
+    /// Number of flat rules (each rule and each of its window variants, see [`Rule::expand`]).
     #[must_use]
     pub fn len(&self) -> usize {
         self.rules.len()
+    }
+
+    /// Number of rules (`[[rules]]` entries, without their window variants).
+    #[must_use]
+    pub const fn entries(&self) -> usize {
+        self.entries
     }
 
     /// Returns `true` if there are no rules.
@@ -1089,13 +1312,19 @@ impl RuleLayer {
         self.rules.is_empty()
     }
 
-    /// The rule at `index`.
+    /// Where the flat rule at `index` comes from.
+    #[must_use]
+    pub fn origin(&self, index: usize) -> Option<RuleOrigin> {
+        self.rules.get(index).map(|r| r.origin)
+    }
+
+    /// The flat rule at `index` (see [`Rule::expand`]).
     #[must_use]
     pub fn get(&self, index: usize) -> Option<&Rule> {
         self.rules.get(index).map(|r| &r.rule)
     }
 
-    /// The rules, in order.
+    /// The flat rules, in order (see [`Rule::expand`]).
     pub fn rules(&self) -> impl ExactSizeIterator<Item = &Rule> {
         self.rules.iter().map(|r| &r.rule)
     }
@@ -1346,7 +1575,9 @@ impl RuleSet {
 
     /// Evaluates all rules against a window and merges the matching ones. Later rules override
     /// earlier ones for every attribute they set, except that an `ignore` action always wins
-    /// within its layer; options are accumulated. Across layers, an action of a configured rule
+    /// within its layer (but not over a later window variant of the same rule, see
+    /// [`Self::decide`]); options are accumulated. Of the window variants of a rule with
+    /// `windows_match = "first"` only the first matching one applies. Across layers, an action of a configured rule
     /// replaces the base layer's action, and a configured rule that implies management (see
     /// [`Rule::implies_management`]) lifts the base layer's `ignore`. A base-layer `ignore` is
     /// replaced or lifted only if a configured rule that wants the window managed covers every
@@ -1370,15 +1601,22 @@ impl RuleSet {
         // The base layer does not apply to the windows of its exempt executables.
         let start =
             if start < base_len && !self.base.applies_to_lowered(lowered.get(Field::Exe)) { base_len } else { start };
+        // The rule whose window variant applied last, with `windows_match = "first"`: its other
+        // variants do not apply (a rule and its variants are next to each other).
+        let mut first_applied: Option<(bool, usize)> = None;
         for (i, r) in self.base.rules.iter().chain(&self.upper.rules).enumerate().skip(start) {
+            let key = (i < base_len, r.origin.rule);
+            if r.first_only && first_applied == Some(key) {
+                continue;
+            }
             if !r.matches(w, &lowered) {
                 continue;
             }
+            if r.first_only {
+                first_applied = Some(key);
+            }
             let rule = &r.rule;
             out.matched.push(i);
-            if rule.action == Some(RuleAction::Manage) {
-                out.forced = true;
-            }
             if rule.workspace.is_some() {
                 out.workspace.clone_from(&rule.workspace);
             }
@@ -1424,14 +1662,46 @@ impl RuleSet {
         // The action depends on all matching rules (whether a base `ignore` is lifted does not
         // depend on the order of the configured rules): decided from the whole list.
         out.action = self.decision(&out.matched, false).action;
+        out.forced = self
+            .applied_actions(&out.matched)
+            .any(|(i, _)| self.compiled(i).is_some_and(|r| r.rule.action == Some(RuleAction::Manage)));
         out
+    }
+
+    /// The matched rules (indices as in [`RuleOutcome::matched`]) whose action applies, with
+    /// their action (`float` for a `geometry`, `sticky` or `scratchpad`): every one that sets an
+    /// action, except one that a later matched member of the same rule overrides (a window
+    /// variant replaces the action of its rule and of the variants before it).
+    fn applied_actions<'a>(&'a self, matched: &'a [usize]) -> impl Iterator<Item = (usize, RuleAction)> + 'a {
+        let base_len = self.base.len();
+        matched.iter().enumerate().filter_map(move |(k, &i)| {
+            let r = self.compiled(i)?;
+            let action = r.rule.effective_action()?;
+            let overridden = matched[k + 1..].iter().any(|&j| {
+                (j < base_len) == (i < base_len)
+                    && self.compiled(j).is_some_and(|o| o.same_rule(r) && o.rule.effective_action().is_some())
+            });
+            (!overridden).then_some((i, action))
+        })
+    }
+
+    /// Where the flat rule at `index` (as in [`RuleOutcome::matched`]) comes from, and whether it
+    /// is a rule of the base layer.
+    #[must_use]
+    pub fn origin(&self, index: usize) -> Option<(bool, RuleOrigin)> {
+        match index.checked_sub(self.base.len()) {
+            None => self.base.origin(index).map(|o| (true, o)),
+            Some(i) => self.upper.origin(i).map(|o| (false, o)),
+        }
     }
 
     /// How the action of a window is decided, from the rules that matched it
     /// ([`RuleOutcome::matched`]):
     ///
     /// * Within a layer, a rule's action (`float` for a `geometry`, `sticky` or `scratchpad`) replaces
-    ///   the actions of the rules before it, except that `ignore` always wins.
+    ///   the actions of the rules before it, except that `ignore` always wins. Within one rule
+    ///   and its window variants ([`Rule::windows`]) the last one that sets an action decides,
+    ///   also over an `ignore` of the rule.
     /// * An `ignore` of the configured rules wins.
     /// * Without a base-layer `ignore`, an action of the configured rules replaces the base
     ///   layer's action.
@@ -1450,8 +1720,7 @@ impl RuleSet {
         let base_len = self.base.len();
         let mut d = Decision::default();
         let mut upper = None;
-        for &i in matched {
-            let Some(a) = self.compiled(i).and_then(|r| r.rule.effective_action()) else { continue };
+        for (i, a) in self.applied_actions(matched) {
             if i < base_len {
                 if d.base != Some(RuleAction::Ignore) {
                     d.base = Some(a);
@@ -2764,4 +3033,7 @@ mod tests {
 
     // Review of phase 8, attempt 8 (and phase 1, attempt 10): forced management and `float`.
     include!("rules_tests_p8v8.rs");
+
+    // Window variants (`[[rules.windows]]`).
+    include!("rules_tests_windows.rs");
 }

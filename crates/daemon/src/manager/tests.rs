@@ -262,6 +262,7 @@ impl Env {
             stop: StopSignal::default(),
             community_cache: self.dir.join("community-rules.json"),
             community_updates: false,
+            updates: None,
         }
     }
 
@@ -2036,3 +2037,7 @@ mod review_p8a3;
 /// Tests of the review of phase 3, attempt 11 (changed rules apply to open windows).
 #[path = "tests_p3v11.rs"]
 mod review_p3v11;
+
+/// The updates of Tessera in the manager (the update thread itself: `updater::tests`).
+#[path = "tests_update.rs"]
+mod update;

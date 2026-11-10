@@ -9,9 +9,10 @@
 //! auto-hide delay). The manager applies the looks through the platform, whose style worker
 //! changes Explorer's window off the manager thread.
 //!
-//! * **Opacity** below 100 % makes the icon view a layered window with that alpha. If Windows
-//!   refuses ([`DesktopIcons::opacity_failed`]), the icons are only shown and hidden from then on,
-//!   without fades, and the status says why.
+//! * **Opacity** below 100 % makes the icon view a layered window with that alpha (on the raised
+//!   desktop of Windows 11 24H2 and later: gives the layered window the shell composes the icons
+//!   on that alpha, see `win::icons`). If Windows refuses ([`DesktopIcons::opacity_failed`]), the
+//!   icons are only shown and hidden from then on, without fades, and the status says why.
 //! * **Hiding** (a command or `hidden = true`) fades the icons out and then hides the view; the
 //!   shell's own "Show desktop icons" setting is never changed.
 //! * **Auto-hide** fades the icons out after the delay without activity over the desktop. Activity

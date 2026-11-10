@@ -786,6 +786,10 @@ impl Platform for WinPlatform {
         self.ui.send(UiCmd::Notify { title: title.to_owned(), body: body.to_owned() });
     }
 
+    fn notify_update(&mut self, title: &str, body: &str) {
+        self.ui.send(UiCmd::NotifyUpdate { title: title.to_owned(), body: body.to_owned() });
+    }
+
     fn exec(&mut self, command_line: &str) -> io::Result<()> {
         // An elevated daemon starts programs with the user's normal rights: the command comes
         // from a file any unelevated process of the user can change.

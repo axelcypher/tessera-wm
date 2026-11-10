@@ -54,6 +54,8 @@ pub struct TrayStatus {
     pub paused: bool,
     /// Tooltip text.
     pub tooltip: String,
+    /// The version of Tessera an update is offered for (the menu gets an entry to install it).
+    pub update: Option<String>,
 }
 
 /// Operating system services needed by the manager.
@@ -113,6 +115,11 @@ pub trait Platform {
     fn set_tray_status(&mut self, status: &TrayStatus);
     /// Shows a desktop notification (tray balloon).
     fn notify(&mut self, title: &str, body: &str);
+    /// Announces a new version of Tessera: a notification that asks whether to install it when
+    /// clicked ([`crate::msg::TrayCommand::InstallUpdate`]).
+    fn notify_update(&mut self, title: &str, body: &str) {
+        self.notify(title, body);
+    }
     /// Launches a program from a command line.
     fn exec(&mut self, command_line: &str) -> io::Result<()>;
     /// Opens a file or directory with its default application.
@@ -183,6 +190,18 @@ pub trait Platform {
     /// The clock of the community rules updater.
     fn community_clock(&self) -> Box<dyn crate::community::Clock> {
         Box::new(crate::community::SystemClock)
+    }
+    /// The HTTP client the updater asks GitHub with (WinHTTP on Windows).
+    fn update_http(&self) -> Box<dyn crate::community::Http> {
+        crate::community::system_http()
+    }
+    /// The clock of the updater.
+    fn update_clock(&self) -> Box<dyn crate::community::Clock> {
+        Box::new(crate::community::SystemClock)
+    }
+    /// The updater's dialog and installer.
+    fn update_system(&self) -> Box<dyn crate::updater::System> {
+        crate::updater::system()
     }
     /// A previous instance of Tessera hid the window (`how`); the caller verified its identity.
     /// An [`Effect::Show`] for it undoes exactly that, whatever the current hiding behaviour.

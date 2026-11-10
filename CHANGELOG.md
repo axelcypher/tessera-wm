@@ -14,6 +14,59 @@ such as `-rc.1`.
 
 ## [Unreleased]
 
+### Configuration
+
+* New section `[update]`: `enabled` (default `true`), `channel` (`"stable"` or `"prerelease"`,
+  default `"stable"`) and `interval_hours` (default `6`, 1–720).
+* `[[rules]]`: new keys `windows` (window variants, `[[rules.windows]]`) and `windows_match`
+  (`"all"`, default, or `"first"`). A rule now holds everything about one application: variants
+  narrow it down by `title` or `class` and override its keys; within one rule a variant's action
+  replaces the rule's action, also `ignore`. Existing files keep working unchanged. Going back to
+  0.1.0 with variants in the user file: 0.1.0 does not know `windows` and runs without the user
+  file ([configuration across versions](docs/installation.md#configuration-across-versions)) —
+  turn the variants into separate rules first (see
+  [docs/configuration.md](docs/configuration.md#window-variants)).
+
+### Added
+
+* **Automatic updates**, like those of the arch-tools apps: the window manager looks for a new
+  GitHub release about a minute after it starts and then every six hours (errors are only
+  logged), announces a new version once with a tray notification and an *Install update x.y.z…*
+  entry in the tray menu, and installs it only after you confirm: it downloads the MSI and the
+  release's `SHA256SUMS.txt`, verifies the checksum and runs `msiexec /passive` (the installer
+  closes Tessera and starts it again). A portable copy gets the release page instead.
+  `tesserac update status|check|install`, an *Updates* section on the *Daemon* page of the
+  settings application, IPC requests `update-status`, `check-for-update` and `install-update`.
+
+### Changed
+
+* Settings, *App rules*: the page lists applications (with icon, search and a summary) next to
+  the selected application. Its editor leads with what happens with the windows (Tessera decides,
+  tile, float, scratchpad, ignore) and where they go, folds the rest into "More options" and hides
+  options that do not apply to the chosen behaviour. Window variants are edited with the
+  application, and separate rules of one application can be combined into one.
+
+### Fixed
+
+* `[transparency]`: windows that draw with OpenGL, Vulkan or DirectX — the settings app among
+  them — flickered with every frame once they had lost the focus a single time. Tessera made a
+  window layered for its translucency and left it layered when it was opaque again; the window
+  is now layered only while it is translucent. A window that version 0.1.0 left layered keeps
+  flickering until it is opened again.
+* `[desktop_icons]` with an `opacity` below 100 on the raised desktop of Windows 11 24H2 and
+  later: whenever the icons were visible, a dark film lay over the whole wallpaper, as dark as
+  the icons were opaque, and with `auto_hide` the wallpaper grew darker and brighter with every
+  fade. Tessera made the icon view a layered window of its own, which Windows draws opaque
+  there. It now gives the opacity to the layered window the shell composes the icons on
+  (`SHELLDLL_DefView`, only its alpha value): the icons are translucent and the wallpaper keeps
+  its brightness (checked on a real desktop).
+* Wallpaper `nebula`: the brightness of the whole picture rose and fell all the time — by a
+  factor of three to five within minutes, more with large clouds (`scale` below the default),
+  because the clouds drifted through the noise and ever new bright or dark structures came into
+  view. The clouds now swirl in place: brightest and darkest picture differ by about a quarter
+  at most (spread about 5 %) at any `scale` and `speed`, and the picture moves nearly as much as
+  before.
+
 ## [0.1.0] — 2026-11-04
 
 The first published release. What it contains:

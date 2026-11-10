@@ -31,6 +31,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RBUTTON, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE, RegisterRawInputDevices};
+use windows::Win32::UI::Shell::NIN_BALLOONUSERCLICK;
 use windows::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
@@ -103,6 +104,13 @@ pub enum UiCmd {
     Tray(TrayStatus),
     /// Show a notification.
     Notify {
+        /// Title.
+        title: String,
+        /// Text.
+        body: String,
+    },
+    /// Announce the update offered (a click on the notification asks to install it).
+    NotifyUpdate {
         /// Title.
         title: String,
         /// Text.
@@ -795,14 +803,21 @@ fn process_commands(window: HWND) {
                 if let Ok(mut tray) = cell.try_borrow_mut()
                     && let Some(t) = tray.as_mut()
                 {
-                    t.set_status(status.paused, &status.tooltip);
+                    t.set_status(status.paused, &status.tooltip, status.update);
                 }
             }),
             UiCmd::Notify { title, body } => TRAY.with(|cell| {
-                if let Ok(tray) = cell.try_borrow()
-                    && let Some(t) = tray.as_ref()
+                if let Ok(mut tray) = cell.try_borrow_mut()
+                    && let Some(t) = tray.as_mut()
                 {
-                    t.notify(&title, &body, true);
+                    t.notify(&title, &body, true, false);
+                }
+            }),
+            UiCmd::NotifyUpdate { title, body } => TRAY.with(|cell| {
+                if let Ok(mut tray) = cell.try_borrow_mut()
+                    && let Some(t) = tray.as_mut()
+                {
+                    t.notify(&title, &body, false, true);
                 }
             }),
             UiCmd::BorderShow { window: target, color } => with_border(|b| b.show(target, color)),
@@ -854,9 +869,11 @@ fn with_border(f: impl FnOnce(&mut Border)) {
 }
 
 fn show_tray_menu(window: HWND) {
-    let paused = TRAY.with(|cell| cell.try_borrow().ok().and_then(|t| t.as_ref().map(Tray::paused)).unwrap_or(false));
+    let (paused, update) = TRAY.with(|cell| {
+        cell.try_borrow().ok().and_then(|t| t.as_ref().map(|t| (t.paused(), t.update()))).unwrap_or((false, None))
+    });
     // No borrow is held while the modal menu loop runs.
-    if let Some(cmd) = Tray::menu(window, paused) {
+    if let Some(cmd) = Tray::menu(window, paused, update.as_deref()) {
         send(Msg::Tray(cmd));
     }
 }
@@ -920,6 +937,13 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             match event {
                 WM_CONTEXTMENU | WM_RBUTTONUP => show_tray_menu(window),
                 WM_LBUTTONDBLCLK => send(Msg::Tray(TrayCommand::OpenSettings)),
+                NIN_BALLOONUSERCLICK => {
+                    let update =
+                        TRAY.with(|cell| cell.try_borrow().ok().and_then(|t| t.as_ref().map(Tray::update_balloon)));
+                    if update == Some(true) {
+                        send(Msg::Tray(TrayCommand::InstallUpdate));
+                    }
+                }
                 _ => {}
             }
             LRESULT(0)

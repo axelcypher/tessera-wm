@@ -75,6 +75,18 @@ pub enum Request {
     UpdateCommunityRules,
     /// What Tessera does with the desktop icons (answered with `json`, see `docs/ipc.md`).
     DesktopIcons,
+    /// The status of the automatic updates (answered with `json`, see `docs/ipc.md`).
+    UpdateStatus,
+    /// Look for a new version of Tessera now (answered at once; the check runs in the
+    /// background).
+    CheckForUpdate,
+    /// Download, verify and install the release found by the last check. The client asked the
+    /// user already; `version` must name the release offered (answered at once; the download
+    /// runs in the background).
+    InstallUpdate {
+        /// The version the user confirmed (`0.2.1`).
+        version: String,
+    },
 }
 
 /// Requests understood by the FX service (wallpapers and RGB).

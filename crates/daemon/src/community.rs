@@ -87,6 +87,18 @@ pub trait Http: Send {
     /// Performs a GET request. Transport errors, timeouts and bodies larger than
     /// [`HttpRequest::max_size`] are errors; every status code is an answer.
     fn get(&mut self, request: &HttpRequest) -> Result<HttpResponse, String>;
+
+    /// Like [`Self::get`], for large files (the updater's installer): the whole request may take
+    /// up to `deadline`, and `progress` is told the bytes read so far and the size, once known.
+    fn download(
+        &mut self,
+        request: &HttpRequest,
+        deadline: Duration,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<HttpResponse, String> {
+        let _ = (deadline, progress);
+        self.get(request)
+    }
 }
 
 /// The HTTP client of this platform.
@@ -117,6 +129,15 @@ impl Http for Unsupported {
 impl<H: Http + ?Sized> Http for Box<H> {
     fn get(&mut self, request: &HttpRequest) -> Result<HttpResponse, String> {
         (**self).get(request)
+    }
+
+    fn download(
+        &mut self,
+        request: &HttpRequest,
+        deadline: Duration,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<HttpResponse, String> {
+        (**self).download(request, deadline, progress)
     }
 }
 

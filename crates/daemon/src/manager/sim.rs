@@ -150,6 +150,9 @@ use crate::style_queue::StyleQueue;
 
 /// Number of window handles applications use (handles are reused).
 const SLOTS: u8 = 8;
+/// The alpha the style worker gives a window that should be opaque but does not answer yet
+/// (`win::worker::OPAQUE_WAITING`).
+const OPAQUE_WAITING: u8 = 254;
 /// The desktop window (`Progman`, explorer.exe): activated by `FocusDesktop`.
 const DESKTOP: WindowId = WindowId(1);
 /// The taskbar (`Shell_TrayWnd`).
@@ -1429,16 +1432,31 @@ impl Sim {
             }
             (Some(o), StyleOp::Alpha(None)) => {
                 if exec.layered.contains(&w) {
+                    // No longer layered once the window answers; until then it looks opaque with
+                    // an alpha below 255 (so that a later start still knows it as Tessera's).
+                    if o.hung {
+                        o.alpha = OPAQUE_WAITING;
+                        return false;
+                    }
                     o.alpha = 255;
                     o.alpha_waived = false;
+                    o.layered = false;
+                    exec.layered.remove(&w);
                 }
             }
             (Some(o), StyleOp::ResetAlpha) => {
-                // Opaque again and adopted by the worker.
-                if o.layered {
+                // Only a translucent window counts as Tessera's (adopted, so that a retry
+                // finishes the job); it ends opaque and no longer layered.
+                if exec.layered.contains(&w) || (o.layered && o.alpha < 255) {
+                    exec.layered.insert(w);
+                    if o.hung {
+                        o.alpha = OPAQUE_WAITING;
+                        return false;
+                    }
                     o.alpha = 255;
                     o.alpha_waived = false;
-                    exec.layered.insert(w);
+                    o.layered = false;
+                    exec.layered.remove(&w);
                 }
             }
             (Some(o), StyleOp::Titlebar(false)) => {
@@ -1885,6 +1903,7 @@ impl World {
             stop: StopSignal::default(),
             community_cache: self.dir.join("community-rules.json"),
             community_updates: false,
+            updates: None,
         }
     }
 
@@ -2122,8 +2141,8 @@ impl World {
     }
 }
 
-/// After a stop: nothing is hidden, minimized, transparent or without its title bar because of
-/// Tessera. The style changes of a window that does not respond wait; the process ends without
+/// After a stop: nothing is hidden, minimized, transparent, layered or without its title bar
+/// because of Tessera. The style changes of a window that does not respond wait; the process ends without
 /// them, so the window must be in the recovery list (the next start makes the changes).
 fn check_restored(sim: &Sim, recovery: Option<&RecoveryState>, context: &str) {
     let listed = |entries: Option<&Vec<tessera_core::snapshot::SessionWindow>>, o: &OsWindow| {
@@ -2141,6 +2160,11 @@ fn check_restored(sim: &Sim, recovery: Option<&RecoveryState>, context: &str) {
         {
             problems.push(format!("{w} is still without its title bar: {}", o.describe()));
         }
+        // A listed window still layered must keep an alpha below 255: at full opacity the next
+        // start could not tell it from a window that uses layering itself (P3v13-N1).
+        if o.layered && o.alpha == 255 && !o.alpha_waived && listed(recovery.map(|r| &r.transparent), o) {
+            problems.push(format!("{w} is layered at full opacity, unknown to the next start: {}", o.describe()));
+        }
         if o.alpha < 255 && !o.alpha_waived && listed(recovery.map(|r| &r.transparent), o) {
             continue;
         }
@@ -2152,6 +2176,12 @@ fn check_restored(sim: &Sim, recovery: Option<&RecoveryState>, context: &str) {
         }
         if o.alpha < 255 && !o.alpha_waived {
             problems.push(format!("{w} is still transparent: {}", o.describe()));
+        }
+        // Layered only while translucent (no window starts layered here): programs that draw
+        // with OpenGL, Vulkan or DirectX flicker in a layered window, also at full opacity. A
+        // window that did not respond stays translucent and listed for the next start (above).
+        if o.layered && !o.alpha_waived && !listed(recovery.map(|r| &r.transparent), o) {
+            problems.push(format!("{w} is still layered: {}", o.describe()));
         }
     }
     if !problems.is_empty() {
@@ -3742,6 +3772,29 @@ fn regressions_minimize() {
     for (initial, steps) in sessions {
         run_session(HidingBehaviour::Minimize, initial, steps);
     }
+}
+
+/// P3v13-N1: a translucent window stops answering, Tessera stops (the window stays translucent
+/// and listed), starts again, and the window answers again: at the next stop it is no longer
+/// layered (from review phase 3, attempt 13).
+#[test]
+fn a_window_that_did_not_answer_at_the_stop_loses_its_layering_later() {
+    use Step::*;
+    let steps = [
+        Spawn { slot: 0, kind: Kind::App, variant: 2, share: None },
+        Spawn { slot: 1, kind: Kind::App, variant: 2, share: None },
+        Settle,
+        Click(1),
+        Settle,
+        Hang(0),
+        Stop,
+        Hang(0),
+        Settle,
+        Click(0),
+        Settle,
+        Stop,
+    ];
+    run_session(HidingBehaviour::Hide, &[], &steps);
 }
 
 /// The tests of the phase 3 review, attempt 3 (they use the simulation).

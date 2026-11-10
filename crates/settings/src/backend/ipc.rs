@@ -146,6 +146,25 @@ pub fn update_community_rules() -> Result<Option<String>, IpcError> {
     into_text(request(SERVICE_DAEMON, &Request::UpdateCommunityRules, DEFAULT_IO_TIMEOUT)?)
 }
 
+/// The status of the automatic updates.
+pub fn update_status() -> Result<tessera_config::update::UpdateStatus, IpcError> {
+    match request(SERVICE_DAEMON, &Request::UpdateStatus, DEFAULT_IO_TIMEOUT)? {
+        Response::Json { value } => serde_json::from_value(value).map_err(|e| IpcError::Other(e.to_string())),
+        Response::Error { message } => Err(IpcError::Remote(message)),
+        other => Err(IpcError::Other(format!("unexpected answer {other:?}"))),
+    }
+}
+
+/// Asks the daemon to look for a new version of Tessera now (it answers at once).
+pub fn check_for_update() -> Result<Option<String>, IpcError> {
+    into_text(request(SERVICE_DAEMON, &Request::CheckForUpdate, DEFAULT_IO_TIMEOUT)?)
+}
+
+/// Asks the daemon to install `version`, which the user confirmed (it answers at once).
+pub fn install_update(version: &str) -> Result<Option<String>, IpcError> {
+    into_text(request(SERVICE_DAEMON, &Request::InstallUpdate { version: version.to_owned() }, DEFAULT_IO_TIMEOUT)?)
+}
+
 /// Which package list to ask the FX service for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackageKind {

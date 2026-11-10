@@ -40,6 +40,17 @@ every pull request, also on one from a branch of this repository: the pull reque
    repository it also attests the build provenance of the zip and the MSI
    ([below](#build-provenance)).
 
+Tessera's updater (`[update]`, see [configuration.md](configuration.md#update)) needs the
+repository to be public (it asks GitHub without credentials; a private repository answers 404)
+and relies on this:
+it offers the newest release whose tag is `v<version>` and that has the files
+`Tessera-<version>-windows-x64.msi` and `SHA256SUMS.txt`, and it compares versions by semantic
+versioning. Raise the version for every release (never publish a new build under a version
+that was released already: installations that have it are not offered the rebuild), and mark
+release candidates as prereleases with a suffix such as `-rc.1` (offered only on the
+`prerelease` channel). A release whose files are still being uploaded is offered at the next
+check.
+
 ### Version numbers
 
 | Where | Value |

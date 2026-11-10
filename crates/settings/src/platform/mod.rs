@@ -84,6 +84,34 @@ pub fn show_error(title: &str, text: &str) {
     }
 }
 
+/// The icons of the running executables named `names` (file names, compared ignoring case) at
+/// `size` pixels, keyed by the lower-case name: the executable's full path comes from the
+/// running process, its icon from the file (slow on a network drive: call it on a background
+/// thread). A name without a running process or icon is missing. Empty on other platforms.
+#[must_use]
+pub fn running_app_icons(names: &[String], size: i32) -> Vec<(String, Option<tessera_common::app_icon::IconImage>)> {
+    #[cfg(windows)]
+    {
+        let paths = windows::executable_paths(names);
+        names
+            .iter()
+            .map(|n| {
+                let key = n.to_lowercase();
+                let icon = paths
+                    .get(&key)
+                    .filter(|p| !tessera_common::app_icon::is_shared_host(p))
+                    .and_then(|p| tessera_common::app_icon::executable_icon(p, size));
+                (key, icon)
+            })
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = size;
+        names.iter().map(|n| (n.to_lowercase(), None)).collect()
+    }
+}
+
 /// The drives of this PC (`C:\`, `D:\`, …), from the drive letters Windows has in use; the
 /// drives are not accessed, so a disconnected network drive does not block. Empty elsewhere.
 #[must_use]

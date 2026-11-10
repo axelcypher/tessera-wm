@@ -91,6 +91,7 @@ fn options(dir: &Path) -> Options {
         stop: crate::msg::StopSignal::default(),
         community_cache: dir.join("community-rules.json"),
         community_updates: false,
+        updates: None,
     }
 }
 

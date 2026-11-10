@@ -48,7 +48,7 @@ lives, how machine wide defaults and policies are layered on top of it, and ever
   [`[border]`](#border) · [`[transparency]`](#transparency) · [`[animation]`](#animation) ·
   [`[stackbar]`](#stackbar) · [`[scratchpad]`](#scratchpad) · [`[[monitors]]`](#monitors) ·
   [`[[rules]]`](#rules) · [`[community_rules]`](#community_rules) · [`[hotkeys]`](#hotkeys) · [`[bar]`](#bar) · [`[wallpaper]`](#wallpaper) ·
-  [`[desktop_icons]`](#desktop_icons) · [`[rgb]`](#rgb)
+  [`[desktop_icons]`](#desktop_icons) · [`[rgb]`](#rgb) · [`[update]`](#update)
 - [Value types](#value-types)
 - [Examples](#examples)
 
@@ -301,6 +301,30 @@ can also lock `url` to an internal copy of the file (`url = "https://intranet.ex
 or `interval_hours`. While `enabled` is locked to `false`, `tesserac rules update` is refused
 and the settings application shows the switch as locked.
 
+### Updates: outbound HTTPS
+
+With the default `[update] enabled = true`, the window manager asks GitHub's API
+(`api.github.com`) for the list of Tessera's releases about a minute after it started and then
+every `interval_hours` (default six hours), through the same WinHTTP client as the community
+rules (system proxy, Windows certificate store, `tessera/<version>` user agent, an ETag so that
+an unchanged list is a "304 Not Modified"). Nothing is downloaded or installed without a
+confirmation: when a newer release is found, the tray announces it once. To switch the checks
+off for all users:
+
+```toml
+# C:\ProgramData\Tessera\policy.toml
+[update]
+enabled = false
+```
+
+While `enabled` is locked to `false`, `tesserac update check` and `tesserac update install` are
+refused, the tray offers no update and the settings application shows the switch as locked.
+Installing an update needs administrator rights anyway (Windows asks; the installer is
+per-machine), so users without them cannot install one even when the checks are on. The checks
+need the releases of `axelcypher/tessera-wm` to be public: GitHub answers requests without
+sign-in for a private repository with 404, and Tessera reports that as the reason (it never
+sends credentials).
+
 ### Running elevated
 
 When Tessera runs elevated (to manage elevated windows, see [installation.md](installation.md)),
@@ -315,10 +339,18 @@ never runs what the file asks for with its own rights:
   credentials) or was itself started elevated, nothing is started (an error is shown) rather
   than starting it with the wrong rights. To start a program elevated on purpose, use a launcher
   such as `gsudo` in the command.
+* **The installer of an update** is started with the user's normal rights too, so Windows asks
+  for administrator rights as it does for an unelevated Tessera.
 * Unelevated processes of the same user can still talk to Tessera. Requests from unelevated
-  clients for `exec`, `reload-configuration`, `load` and `save` are refused (`load`/`save` read
-  and write files with Tessera's rights); run `tesserac` from an elevated terminal for these.
-  The file watcher still applies a changed configuration.
+  clients for `exec`, `reload-configuration`, `load`, `save` and `install-update` are refused
+  (`load`/`save` read and write files with Tessera's rights); run `tesserac` from an elevated
+  terminal for these, or install an update from the tray menu. The file watcher still applies
+  a changed configuration.
+* What the updater keeps in `update.json` (the data directory is writable for the user's
+  processes) is used only if the release names exactly the files of its tag on GitHub. An
+  elevated Tessera downloads the installer to `C:\ProgramData\Tessera\updates`, which only
+  administrators can change (not to the data directory, where a junction could redirect its
+  writes), and the installer stays locked against changes until the installation ended.
 
 What remains is window management itself: an unelevated process that changes the file can change
 how Tessera arranges windows, including elevated ones. Put settings that must not change into
@@ -638,6 +670,12 @@ rule must match. Rules are evaluated in order; for every attribute the **last** 
 sets it wins, except that `action = "ignore"` always wins. Options of all matching rules are
 combined.
 
+A rule usually stands for one application (`exe = "Discord.exe"`): its keys are what the
+application's windows do. Windows of the application that should behave differently — a
+settings window that should float, video sites without transparency — are its
+[window variants](#window-variants) (`[[rules.windows]]`), so that everything about an
+application is in one place.
+
 Below these rules Tessera applies komorebi's community application rules (see
 [`[community_rules]`](#community_rules)); your rules — including those of the machine defaults
 and the policy — always win over them. Below both are the built-in heuristics (dialogs float,
@@ -670,7 +708,64 @@ shown next.
 | `title` | matcher |  | Condition on the window title. |
 | `titlebar` | bool |  | Keep the title bar (`false` removes it while the window is managed, like komorebi's `remove_titlebar_applications`; `toggle-title-bars` switches the removal on and off). |
 | `transparency` | bool |  | Allow unfocused-window transparency for this window. |
+| `windows` | list of window variants |  | Windows of the application that behave differently, narrowed down by their `title` or `class`. See [Window variants](#window-variants). |
+| `windows_match` | `"all"` \| `"first"` | `"all"` | Which window variants apply to a window that several of them match: all of them, in order, or only the first. |
 | `workspace` | name or index |  | Workspace the window is placed on (name or index on the target monitor). |
+
+### Window variants
+
+`[[rules.windows]]` entries narrow the rule down to some of its windows and change what they do.
+A variant has a `title` and/or a `class` condition of its own (at least one), which is added to
+the rule's conditions, and any of the keys `action`, `workspace`, `monitor`, `enforce`, `slot`,
+`stack`, `geometry`, `sticky`, `scratchpad`, `follow`, `transparency`, `border`, `titlebar`,
+`options` and `name`. Every key the variant does not set comes from the rule.
+
+```toml
+[[rules]]
+name = "Obsidian"
+exe = "Obsidian.exe"
+action = "tile"
+workspace = "Notes"
+
+  [[rules.windows]]
+  name = "Settings"
+  title = { starts_with = "Einstellungen - " }
+  action = "float"
+
+[[rules]]
+name = "Chrome"
+exe = "chrome.exe"
+monitor = "Media"
+workspace = "Chrome"
+
+  [[rules.windows]]
+  name = "Video sites"
+  title = { regex = "YouTube|Twitch|Netflix|Crunchyroll" }
+  transparency = false
+```
+
+* For a window of the application, the rule applies first, then every variant that matches the
+  window, in order: a later variant overrides an earlier one, key by key, and `options` are
+  combined. This is the same as separate rules for the application in that order, with one
+  difference: **within one rule, a variant's action replaces the rule's action, also
+  `ignore`** (`exe = "Foo.exe"`, `action = "ignore"` with a variant that tiles the main window by
+  its class ignores every other window of Foo). An `ignore` of *another* rule still wins.
+  Likewise `action = "manage"` of the rule no longer takes skipped windows (popups, tool
+  windows) for a variant that sets another action; a variant without an action keeps it.
+* `windows_match = "first"` applies only the first variant that matches the window (the rule
+  itself still applies); later variants are skipped for it, like the "stop" of a mail filter.
+* A variant that sets `workspace`, `monitor` or `enforce` takes the rule's other placement keys:
+  `enforce = "always"` alone moves the variant's windows back to the rule's workspace whenever
+  they show up elsewhere, `monitor = 1` alone puts them on the rule's workspace on monitor 1.
+* A variant cannot name another application (`exe`, `path`) and has no variants of its own.
+  `tesserac check` reports a variant without a condition and checks a variant's keys like a
+  rule's; problems are named by their path, e.g. `rules[3].windows[1]`.
+* Logs and `tesserac rules community` name a variant `Rule / Variant` (`Rule / windows[1]` if it
+  has no name).
+
+Several separate rules for one application keep working. The *App rules* page of the settings
+shows them as one application and offers to combine them into one rule with variants where the
+result behaves the same.
 
 ### Conditions (matchers)
 
@@ -1403,8 +1498,8 @@ The commands `toggle-desktop-icons`, `show-desktop-icons` and `hide-desktop-icon
 `hidden` sets: a policy that locks `desktop_icons.hidden` (or the whole table) refuses them.
 While Tessera is paused the icons look as Windows draws them. If the opacity cannot be changed on
 a system, the icons are only shown and hidden; `tesserac desktop-icons` shows the reason. The
-opacity has not been tried on Windows yet: if the icons look wrong below 100 %, set
-`opacity = 100` (see [daemon.md](daemon.md#the-desktop-icons)).
+opacity has only been tried on the raised desktop of Windows 11 24H2 so far: if the icons look
+wrong below 100 %, set `opacity = 100` (see [daemon.md](daemon.md#the-desktop-icons)).
 
 ## [rgb]
 
@@ -1466,6 +1561,44 @@ Nanoleaf, Govee) by `tessera-fx`; see [rgb.md](rgb.md).
 | `x` | number | `0.0` | Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas, which covers the wallpaper). Not used with `position`. |
 | `y` | number | `0.0` | Vertical position of the top edge on the canvas (−1.0–2.0). Not used with `position`. |
 | `zone` | string |  | OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device drives, `D_LED1`–`D_LED4` or `LED1`–`LED8`; without it the board's fixed zones (see [rgb.md](rgb.md#a-gigabyte-mainboard-rgb-fusion-2)). |
+
+## [update]
+
+Automatic updates, modelled on the desktop apps of arch-tools. The window manager looks for a
+newer GitHub release of Tessera about a minute after it started and then every
+`interval_hours`, quietly: a failed check (no network, a proxy, GitHub's limit of requests) is
+only logged and tried again later. When it finds one:
+
+* the tray shows a notification once per version (click it to install), the tray menu gets
+  *Install update x.y.z…* and the tooltip names the version;
+* `tesserac update status` and the *Daemon* page of the settings application show it with its
+  release notes.
+
+Nothing is installed before you confirm, in the tray's dialog, in the settings application
+(*Install x.y.z…*) or with `tesserac update install`. Tessera then downloads the installer
+(`Tessera-<version>-windows-x64.msi`) and the release's `SHA256SUMS.txt` from the release's
+downloads on GitHub, checks the installer's SHA-256 checksum and starts it (`msiexec /passive`).
+Windows asks for administrator rights; the installer closes Tessera and its programs, replaces
+them and starts the window manager again (see
+[installation.md](installation.md#automatic-updates)). A copy that was not installed with the
+installer (the zip, a build from source) is never replaced: the dialog opens the release page
+instead.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `channel` | `"stable"` \| `"prerelease"` | `"stable"` | Which releases are offered: `stable` only releases, `prerelease` also release candidates and test builds (versions such as `0.3.0-rc.1`). A prerelease is replaced by its release. |
+| `enabled` | bool | `true` | Look for a new version automatically. `tesserac update check` and *Check now* in the settings look on request also when this is off. |
+| `interval_hours` | integer | `6` | Hours between checks (1–720). |
+
+```toml
+[update]
+enabled = true
+channel = "prerelease"   # also offer release candidates
+interval_hours = 24
+```
+
+Versions are compared by [semantic versioning](https://semver.org): `0.2.0-rc.1` < `0.2.0` <
+`0.2.1` < `0.10.0`. The release tags are `v<version>` (see [releasing.md](releasing.md)).
 
 ## Value types
 

@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 use tessera_config::community::{CommunityStatus, format_time, relative_time};
 use tessera_config::desktop_icons::DesktopIconsStatus;
+use tessera_config::update::{UpdateActivity, UpdateStatus};
 use tessera_core::StateSnapshot;
 use tessera_core::command::CommandSpec;
 use tessera_core::snapshot::WindowSnapshot;
@@ -134,6 +135,65 @@ pub fn desktop_icons_status(s: &DesktopIconsStatus) -> String {
     out
 }
 
+/// `tesserac update status`.
+#[must_use]
+pub fn update_status(s: &UpdateStatus, now: u64) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "installed:  Tessera {}", s.current);
+    let checks = match (s.enabled, s.locked) {
+        (true, _) => format!("on, every {} h ({} channel)", s.interval_hours, s.channel),
+        (false, true) => "off (disabled by the machine policy)".to_owned(),
+        (false, false) => format!("off ([update] enabled = false; {} channel)", s.channel),
+    };
+    let _ = writeln!(out, "checks:     {checks}");
+    let available = match &s.available {
+        Some(r) => format!("Tessera {}{} ({})", r.version, if r.prerelease { ", a prerelease" } else { "" }, r.page),
+        None if s.last_check.is_some() => "none, Tessera is up to date".to_owned(),
+        None => "unknown (not checked yet)".to_owned(),
+    };
+    let _ = writeln!(out, "available:  {available}");
+    let never = || "never".to_owned();
+    let _ = writeln!(out, "last check: {}", s.last_check.map_or_else(never, |t| time(t, now)));
+    let next = match (s.activity, s.next_check) {
+        (UpdateActivity::Checking, _) => "running".to_owned(),
+        (_, Some(t)) => time(t.max(now), now),
+        (_, None) if s.enabled => "unknown (the updater is not running)".to_owned(),
+        (_, None) => "none".to_owned(),
+    };
+    let _ = writeln!(out, "next check: {next}");
+    match s.activity {
+        UpdateActivity::Asking => {
+            let _ = writeln!(out, "activity:   the update dialog is open");
+        }
+        UpdateActivity::Downloading => {
+            let total = s.total.map(|t| format!(" of {:.1} MiB", t as f64 / 1_048_576.0)).unwrap_or_default();
+            let _ = writeln!(out, "activity:   downloading, {:.1} MiB{total}", s.downloaded as f64 / 1_048_576.0);
+        }
+        UpdateActivity::Installing => {
+            let _ = writeln!(out, "activity:   the installer runs");
+        }
+        UpdateActivity::Idle | UpdateActivity::Checking => {}
+    }
+    if let Some(e) = &s.last_error {
+        let _ = writeln!(out, "last error: {e}");
+    }
+    if let Some(e) = &s.install_error {
+        let _ = writeln!(out, "install:    {e}");
+    }
+    if s.available.is_some() && !s.installable {
+        let _ = writeln!(
+            out,
+            "note:       this copy was not installed with the installer; download the new version from the release page"
+        );
+    }
+    if let Some(r) = &s.available
+        && !r.notes.is_empty()
+    {
+        let _ = writeln!(out, "\n{}", r.notes);
+    }
+    out
+}
+
 /// `tesserac rules community`.
 #[must_use]
 pub fn community_status(s: &CommunityStatus, now: u64) -> String {
@@ -196,6 +256,48 @@ pub fn community_status(s: &CommunityStatus, now: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renders_the_update_status() {
+        let mut s = UpdateStatus {
+            current: "0.2.0".into(),
+            enabled: true,
+            interval_hours: 6,
+            installable: true,
+            releases_page: tessera_config::update::RELEASES_PAGE.into(),
+            ..UpdateStatus::default()
+        };
+        let text = update_status(&s, 1000);
+        assert!(text.contains("installed:  Tessera 0.2.0"), "{text}");
+        assert!(text.contains("on, every 6 h (stable channel)"), "{text}");
+        assert!(text.contains("unknown (not checked yet)"), "{text}");
+        s.last_check = Some(900);
+        assert!(update_status(&s, 1000).contains("none, Tessera is up to date"));
+        s.available = Some(tessera_config::update::ReleaseInfo {
+            version: "0.2.1".into(),
+            page: "https://github.com/axelcypher/tessera-wm/releases/tag/v0.2.1".into(),
+            notes: "Faster tiling".into(),
+            ..Default::default()
+        });
+        s.activity = UpdateActivity::Downloading;
+        s.downloaded = 1_048_576;
+        s.total = Some(2 * 1_048_576);
+        s.installable = false;
+        s.enabled = false;
+        s.locked = true;
+        let text = update_status(&s, 1000);
+        assert!(text.contains("available:  Tessera 0.2.1 (https://github.com/"), "{text}");
+        assert!(text.contains("downloading, 1.0 MiB of 2.0 MiB"), "{text}");
+        assert!(text.contains("disabled by the machine policy"), "{text}");
+        assert!(text.contains("not installed with the installer"), "{text}");
+        assert!(
+            text.ends_with(
+                "Faster tiling
+"
+            ),
+            "{text}"
+        );
+    }
 
     #[test]
     fn renders_empty_state_and_commands() {

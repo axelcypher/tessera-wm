@@ -1,21 +1,32 @@
-//! App rules: create rules from the windows that are open right now, edit, reorder
-//! and test them against the open windows; the community rules below them.
+//! App rules: the user's rules as a list of apps (left) and the selected app (right): what
+//! happens with its windows, where they go, more options and its window variants, each with a
+//! live check against the open windows. Separate rules of one app can be combined into one. The
+//! community rules follow in a collapsible section.
 
 use eframe::egui::{self, RichText, Ui};
 use tessera_config::community::{CommunityStatus, format_time, relative_time};
 use toml::{Table, Value};
 
+use crate::app_rules::{self, App, AppKey, Applies, Behaviour, BehaviourState};
 use crate::choices::{self, Source};
 use crate::community::{Exclusion, exclude_positions};
-use crate::keypath::KeyPath;
-use crate::rules::{self, MatchBy, MatchOp, RuleDraft, SimpleMatcher};
+use crate::keypath::{KeyPath, Seg};
+use crate::rules::{self, MatchOp, SimpleMatcher, VariantBy};
 use crate::strings as s;
+use crate::validation::Severity;
 use crate::value;
 use crate::worker::Job;
 
 use super::generic;
 use super::theme;
 use super::widgets::{self, Action, Ctx, MenuItem, NoticeKind};
+
+/// Width of the app list.
+const LIST_WIDTH: f32 = 236.0;
+/// Height of an entry of the app list.
+const ROW_HEIGHT: f32 = 38.0;
+/// Size of an app's icon.
+const ICON: f32 = 22.0;
 
 fn rules_path() -> KeyPath {
     KeyPath::parse("rules")
@@ -26,15 +37,985 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         ui,
         s::PAGE_RULES,
         Some(
-            "Rules give applications a fixed place (monitor, workspace, position) or change how they are managed. \
-             All matching rules apply in order: later rules override earlier ones, except that \"ignore\" always wins.",
+            "Rules give applications a fixed place (monitor, workspace, position) or change how Tessera manages \
+             their windows. Window variants make some windows of an app behave differently.",
         ),
     );
-    builder(ui, ctx);
-    ui.separator();
-    list(ui, ctx);
-    ui.separator();
-    community(ui, ctx);
+    let own = ctx.doc.own_items(&rules_path());
+    let apps = app_rules::apps(&own);
+    follow_highlight(ctx, &apps);
+    if ctx.state.rule_app.as_ref().is_none_or(|k| !apps.iter().any(|a| &a.key == k)) {
+        ctx.state.rule_app = apps.first().map(|a| a.key.clone());
+    }
+    if ctx.live.running() {
+        let windows = &ctx.live.windows;
+        let running: Vec<String> = apps
+            .iter()
+            .filter_map(|a| a.exe.clone())
+            .filter(|e| windows.iter().any(|w| w.exe.eq_ignore_ascii_case(e)))
+            .collect();
+        ctx.state.app_icons.update(ui.ctx(), &running);
+    }
+    let split = ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(LIST_WIDTH);
+            app_list(ui, ctx, &own, &apps);
+        });
+        // A line between the list and the app, as high as the taller of both (a separator would
+        // take the whole height of the page).
+        ui.add_space(theme::GAP_L);
+        let x = ui.cursor().left();
+        ui.add_space(theme::GAP_L);
+        ui.vertical(|ui| detail(ui, ctx, &own, &apps));
+        x
+    });
+    let border = theme::of(theme::theme_of(ui.visuals())).border;
+    ui.painter().vline(split.inner, split.response.rect.y_range(), egui::Stroke::new(1.0_f32, border));
+    ui.add_space(theme::GROUP_GAP);
+    community_section(ui, ctx);
+}
+
+/// A jump to a rule (search, problems list) selects the app that contains it.
+fn follow_highlight(ctx: &mut Ctx<'_>, apps: &[App]) {
+    let Some(h) = ctx.state.highlight.clone() else { return };
+    if !h.starts_with(&rules_path()) {
+        return;
+    }
+    if let Some(Seg::Index(i)) = h.segments().get(1)
+        && let Some(app) = app_rules::app_of(apps, *i)
+    {
+        ctx.state.rule_app = Some(app.key.clone());
+        ctx.state.rule_filter.clear();
+    }
+}
+
+/// Stores a changed rule or variant as one undo step.
+fn set_table(ctx: &mut Ctx<'_>, p: &KeyPath, t: Table) {
+    ctx.doc.end_edit();
+    ctx.set(p, Value::Table(t));
+    ctx.doc.end_edit();
+}
+
+// ---------------------------------------------------------------------------------------------
+// The app list
+// ---------------------------------------------------------------------------------------------
+
+fn app_list(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], apps: &[App]) {
+    let path = rules_path();
+    let locked = ctx.locked(&path);
+    ui.horizontal(|ui| {
+        let count = apps.iter().filter(|a| !a.other).count();
+        let resp = ui.label(RichText::new(format!("Apps ({count})")).strong().size(widgets::SECTION_SIZE));
+        ctx.take_highlight(&path, &resp);
+        widgets::status_icons(ui, ctx, &path);
+    });
+    ui.add(widgets::field(&mut ctx.state.rule_filter).hint_text("Search apps…").desired_width(f32::INFINITY));
+    ui.add_enabled_ui(!locked, |ui| {
+        let text = if ctx.state.rule_adding { "Close" } else { "➕ Add app" };
+        let resp = ui.button(text).on_hover_text("Add an app from an open window or by its executable");
+        if resp.clicked() {
+            ctx.state.rule_adding = !ctx.state.rule_adding;
+        }
+    });
+    if ctx.state.rule_adding && !locked {
+        add_picker(ui, ctx, apps);
+    }
+    ui.add_space(theme::GAP_S);
+    let filter = ctx.state.rule_filter.clone();
+    let shown: Vec<&App> = apps.iter().filter(|a| app_rules::app_matches(own, a, &filter)).collect();
+    if apps.is_empty() {
+        widgets::hint(ui, "No app rules yet. Add an app to give its windows a fixed place.");
+    } else if shown.is_empty() {
+        widgets::hint(ui, "No app matches the search.");
+    }
+    let mut heading = false;
+    for app in shown {
+        if app.other && !heading {
+            ui.add_space(theme::GAP_S);
+            ui.label(RichText::new("Other window rules").size(theme::SMALL_SIZE).weak());
+            heading = true;
+        }
+        let summary = app_rules::app_summary(own, app);
+        let worst = app.rules.iter().filter_map(|i| ctx.doc.worst_under(&path.index(*i))).max();
+        let icon = app.exe.as_deref().and_then(|e| ctx.state.app_icons.get(e)).map(egui::TextureHandle::id);
+        let selected = ctx.state.rule_app.as_ref() == Some(&app.key);
+        if app_row(ui, selected, icon, &app.name, &summary, worst, app.other).clicked() {
+            ctx.state.rule_app = Some(app.key.clone());
+        }
+    }
+    widgets::appended_note(ui, ctx, &path, |v| v.as_table().map(rules::summary).unwrap_or_default());
+}
+
+/// "Add app": an executable typed in, or the application of an open window.
+fn add_picker(ui: &mut Ui, ctx: &mut Ctx<'_>, apps: &[App]) {
+    let live = ctx.live;
+    let mut add: Option<Table> = None;
+    widgets::card(ui, |ui| {
+        ui.horizontal(|ui| {
+            let resp = ui.add(widgets::field(&mut ctx.state.rule_new_exe).hint_text("app.exe").desired_width(140.0));
+            let exe = ctx.state.rule_new_exe.trim().to_owned();
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let clicked = ui.add_enabled(!exe.is_empty(), egui::Button::new("Add")).clicked();
+            if (clicked || enter) && !exe.is_empty() {
+                let mut t = Table::new();
+                t.insert("exe".into(), Value::String(exe));
+                add = Some(t);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("or an open window:").size(theme::SMALL_SIZE).weak());
+            if ui.small_button("⟳").on_hover_text("Ask Tessera for the open windows").clicked() {
+                ctx.act(Action::Job(Job::FetchState));
+            }
+            if live.snapshot_pending {
+                ui.spinner();
+            }
+        });
+        if live.windows.is_empty() {
+            widgets::hint(ui, live.snapshot_error.as_deref().unwrap_or(s::NEEDS_DAEMON));
+            return;
+        }
+        egui::ScrollArea::vertical().id_salt("add-app-windows").max_height(180.0).show(ui, |ui| {
+            let mut seen: Vec<String> = Vec::new();
+            for w in &live.windows {
+                let key = if w.exe.is_empty() { format!("class:{}", w.class) } else { w.exe.to_lowercase() };
+                if seen.contains(&key) {
+                    continue;
+                }
+                seen.push(key);
+                let label = if w.exe.is_empty() { &w.class } else { &w.exe };
+                if ui.selectable_label(false, label).on_hover_text(&w.title).clicked() {
+                    add = Some(rules::rule_for_window(w));
+                }
+            }
+        });
+    });
+    if let Some(t) = add {
+        add_app(ctx, apps, t);
+    }
+}
+
+/// Adds the entry `t` at the end and selects it (an app that has rules already is selected
+/// instead).
+fn add_app(ctx: &mut Ctx<'_>, apps: &[App], t: Table) {
+    ctx.state.rule_adding = false;
+    ctx.state.rule_new_exe.clear();
+    if let Some(exe) = app_rules::simple_exe(&t) {
+        let key = AppKey::Exe(exe.to_lowercase());
+        if apps.iter().any(|a| a.key == key) {
+            ctx.act(Action::Notice(NoticeKind::Info, format!("{exe} has rules already; it is selected.")));
+            ctx.state.rule_app = Some(key);
+            return;
+        }
+    }
+    let len = ctx.doc.own_items(&rules_path()).len();
+    let key = app_rules::simple_exe(&t).map_or(AppKey::Rule(len), |e| AppKey::Exe(e.to_lowercase()));
+    let what = rules::conditions_text(&t);
+    ctx.insert(&rules_path(), len, Value::Table(t));
+    ctx.state.rule_app = Some(key);
+    ctx.act(Action::Notice(NoticeKind::Success, format!("{what} added: choose what happens with its windows.")));
+}
+
+/// The colour of the letter tile of an app without an icon.
+fn tile_color(name: &str, p: &theme::Palette) -> egui::Color32 {
+    let colors = [p.accent, p.info, p.ok, p.warning];
+    let h = name.bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(usize::from(b)));
+    colors[h % colors.len()]
+}
+
+/// The icon of an app in `rect`: the executable's icon, else a letter tile.
+fn paint_icon(ui: &Ui, rect: egui::Rect, icon: Option<egui::TextureId>, name: &str, other: bool) {
+    let p = theme::of(theme::theme_of(ui.visuals()));
+    let painter = ui.painter();
+    if let Some(id) = icon {
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        painter.image(id, rect, uv, egui::Color32::WHITE);
+        return;
+    }
+    let fill = if other { p.border } else { tile_color(name, p) };
+    painter.rect_filled(rect, egui::CornerRadius::same(5), fill);
+    let letter = name.chars().find(|c| c.is_alphanumeric()).and_then(|c| c.to_uppercase().next()).unwrap_or('?');
+    let fg = if other { p.text } else { theme::text_on(fill) };
+    painter.text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(13.0), fg);
+}
+
+fn app_icon(ui: &mut Ui, icon: Option<egui::TextureId>, name: &str, other: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ICON, ICON), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        paint_icon(ui, rect, icon, name, other);
+    }
+}
+
+/// An entry of the app list: icon, name, summary line and the sign of its worst problem; the
+/// selected one on the accent background (like the navigation).
+fn app_row(
+    ui: &mut Ui,
+    selected: bool,
+    icon: Option<egui::TextureId>,
+    name: &str,
+    summary: &str,
+    worst: Option<Severity>,
+    other: bool,
+) -> egui::Response {
+    let size = egui::vec2(ui.available_width(), ROW_HEIGHT);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, enabled, selected, name));
+    if ui.is_rect_visible(rect) {
+        let p = theme::of(theme::theme_of(ui.visuals()));
+        if selected || resp.hovered() {
+            ui.painter().rect_filled(rect, theme::RADIUS, if selected { p.selected } else { p.surface_hover });
+        }
+        let center = egui::pos2(rect.left() + theme::NAV_PADDING + ICON / 2.0, rect.center().y);
+        let icon_rect = egui::Rect::from_center_size(center, egui::vec2(ICON, ICON));
+        paint_icon(ui, icon_rect, icon, name, other);
+        let left = icon_rect.right() + theme::GAP_L;
+        let mut right = rect.right() - theme::NAV_PADDING;
+        if let Some(severity) = worst {
+            let sign = if severity == Severity::Error { "⛔" } else { "⚠" };
+            let small = egui::TextStyle::Small.resolve(ui.style());
+            let at = egui::pos2(right, rect.center().y);
+            ui.painter().text(at, egui::Align2::RIGHT_CENTER, sign, small, widgets::severity_color(severity));
+            right -= 18.0;
+        }
+        let clip = egui::Rect::from_min_max(egui::pos2(left, rect.top()), egui::pos2(right, rect.bottom()));
+        let painter = ui.painter().with_clip_rect(clip.intersect(ui.clip_rect()));
+        let body = egui::TextStyle::Body.resolve(ui.style());
+        painter.text(egui::pos2(left, rect.center().y), egui::Align2::LEFT_BOTTOM, name, body, p.text);
+        let small = egui::FontId::proportional(theme::SMALL_SIZE);
+        painter.text(egui::pos2(left, rect.center().y + 1.0), egui::Align2::LEFT_TOP, summary, small, p.weak);
+        if resp.has_focus() {
+            let stroke = egui::Stroke::new(theme::FOCUS_WIDTH, p.accent_fg);
+            ui.painter().rect_stroke(rect, theme::RADIUS, stroke, egui::StrokeKind::Inside);
+        }
+    }
+    resp
+}
+
+// ---------------------------------------------------------------------------------------------
+// The selected app
+// ---------------------------------------------------------------------------------------------
+
+fn detail(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], apps: &[App]) {
+    let Some(app) = ctx.state.rule_app.as_ref().and_then(|k| apps.iter().find(|a| &a.key == k)).cloned() else {
+        widgets::hint(ui, "Select an app on the left, or add one.");
+        return;
+    };
+    let locked = ctx.locked(&rules_path());
+    let icon = app.exe.as_deref().and_then(|e| ctx.state.app_icons.get(e)).map(egui::TextureHandle::id);
+    ui.add_enabled_ui(!locked, |ui| match app.rules.as_slice() {
+        [i] => single_detail(ui, ctx, own, &app, *i, icon),
+        _ => group_detail(ui, ctx, own, &app, icon),
+    });
+}
+
+/// An app of one entry: header (icon, name, "⋯"), then its editor.
+fn single_detail(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], app: &App, i: usize, icon: Option<egui::TextureId>) {
+    let p = rules_path().index(i);
+    let Some(t) = own.get(i).and_then(Value::as_table).cloned() else { return };
+    let mut action = None;
+    ui.horizontal(|ui| {
+        app_icon(ui, icon, &app.name, app.other);
+        let placeholder = app.exe.as_deref().map_or("Name", app_rules::exe_stem);
+        let resp = name_field(ui, ctx, &p, &t, placeholder);
+        ctx.take_highlight(&p, &resp);
+        widgets::problem_icon(ui, ctx, &p);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            action = widgets::menu(ui, &rule_items(i, own.len(), "Remove app"));
+            ui.label(
+                RichText::new(format!("rule {} of {} in the file", i + 1, own.len())).size(theme::SMALL_SIZE).weak(),
+            );
+        });
+    });
+    if apply_rule_action(ctx, own, i, action) {
+        return;
+    }
+    entry_editor(ui, ctx, &p, &t, false);
+}
+
+/// The name of an entry (removed when emptied).
+fn name_field(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, placeholder: &str) -> egui::Response {
+    let np = p.key("name");
+    let mut text = t.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let resp = ui.add(widgets::field(&mut text).hint_text(placeholder).desired_width(200.0)).on_hover_text("Name");
+    if resp.changed() {
+        if text.trim().is_empty() {
+            ctx.reset(&np);
+        } else {
+            ctx.set(&np, Value::String(text));
+        }
+    }
+    if resp.lost_focus() {
+        ctx.doc.end_edit();
+    }
+    ctx.take_highlight(&np, &resp);
+    resp
+}
+
+/// Applies a "⋯" action to the entry `i`; returns whether one was applied.
+fn apply_rule_action(ctx: &mut Ctx<'_>, own: &[Value], i: usize, action: Option<RuleAction>) -> bool {
+    match action {
+        Some(RuleAction::Element(op)) => widgets::apply_element_op(ctx, &rules_path(), i, op),
+        Some(RuleAction::Duplicate) => {
+            if let Some(v) = own.get(i) {
+                ctx.insert(&rules_path(), i + 1, v.clone());
+            }
+        }
+        None => return false,
+    }
+    true
+}
+
+/// An app of several entries: "Combine into one app", then each entry on a card.
+fn group_detail(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], app: &App, icon: Option<egui::TextureId>) {
+    ui.horizontal(|ui| {
+        app_icon(ui, icon, &app.name, app.other);
+        ui.label(RichText::new(&app.name).strong().size(widgets::SECTION_SIZE));
+        if let Some(exe) = &app.exe {
+            ui.label(RichText::new(exe).weak());
+        }
+    });
+    combine_banner(ui, ctx, own, app);
+    let len = own.len();
+    for &i in &app.rules {
+        let p = rules_path().index(i);
+        let Some(t) = own.get(i).and_then(Value::as_table).cloned() else { continue };
+        let title = RichText::new(format!("Rule {}: {}", i + 1, rules::summary(&t)));
+        let title = widgets::marked(title, ctx.doc.worst_under(&p));
+        let action = generic::collapsing_with_menu(
+            ui,
+            ctx,
+            &p,
+            title,
+            false,
+            |ui, _| widgets::menu(ui, &rule_items(i, len, "Remove rule")),
+            |ui, ctx| entry_editor(ui, ctx, &p, &t, true),
+        );
+        if apply_rule_action(ctx, own, i, action) {
+            break;
+        }
+    }
+}
+
+/// [`app_rules::combine`] for the rules as they are, remembered between frames: it tries every
+/// combination of the variants (up to 1 024), which need not happen 60 times a second.
+fn combine_cached(own: &[Value], members: &[usize]) -> Result<app_rules::Combined, String> {
+    type Cached = (Vec<Value>, Vec<usize>, Result<app_rules::Combined, String>);
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<Cached>> = const { std::cell::RefCell::new(None) };
+    }
+    LAST.with(|last| {
+        let mut last = last.borrow_mut();
+        if let Some((rules, m, result)) = last.as_ref()
+            && rules.as_slice() == own
+            && m.as_slice() == members
+        {
+            return result.clone();
+        }
+        let result = app_rules::combine(own, members);
+        *last = Some((own.to_vec(), members.to_vec(), result.clone()));
+        result
+    })
+}
+
+/// "N separate rules" with the button that combines them (or why it cannot).
+fn combine_banner(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], app: &App) {
+    let result = combine_cached(own, &app.rules);
+    widgets::card(ui, |ui| {
+        ui.label(format!("{} has {} separate rules.", app.name, app.rules.len()));
+        widgets::help_line(
+            ui,
+            "Combined into one app, the rules without a class or title condition become its settings and the \
+             others its window variants.",
+        );
+        let button = ui.add_enabled(result.is_ok(), egui::Button::new("Combine into one app"));
+        let button = match &result {
+            Ok(_) => button.on_hover_text("Replace these rules by one entry (Undo brings them back)"),
+            Err(e) => button.on_disabled_hover_text(e.as_str()),
+        };
+        if let Err(e) = &result {
+            ui.label(RichText::new(e).size(theme::SMALL_SIZE).color(widgets::warning()));
+        }
+        if button.clicked()
+            && let Ok(c) = &result
+        {
+            combine_now(ctx, own, app, c.clone());
+        }
+    });
+}
+
+/// Replaces the entries of `app` by their combined entry (one undo step).
+fn combine_now(ctx: &mut Ctx<'_>, own: &[Value], app: &App, combined: app_rules::Combined) {
+    let (defaults, variants) = (combined.defaults, combined.variants);
+    let new = app_rules::combined_rules(own, &app.rules, combined.table);
+    ctx.doc.end_edit();
+    ctx.set(&rules_path(), Value::Array(new));
+    ctx.doc.end_edit();
+    let n = app.rules.len();
+    let variants = if variants == 1 { "1 window variant".to_owned() } else { format!("{variants} window variants") };
+    ctx.act(Action::Notice(
+        NoticeKind::Success,
+        format!(
+            "The {n} rules of {} are one app now: {defaults} gave its settings, {variants}. Undo brings them back.",
+            app.name
+        ),
+    ));
+}
+
+/// The editor of one entry: its conditions, the live check, its settings and its variants.
+fn entry_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, in_group: bool) {
+    let other = !t.contains_key("exe") && !t.contains_key("path");
+    let header: &[&str] = match (other, t.contains_key("exe")) {
+        (true, _) => &["class", "title", "exe", "path"],
+        (false, true) => &["exe"],
+        (false, false) => &["path"],
+    };
+    let more: Vec<&str> = if other {
+        Vec::new()
+    } else {
+        ["class", "title", "path", "exe"].into_iter().filter(|k| !header.contains(k)).collect()
+    };
+    if in_group {
+        generic::fields(ui, ctx, p, &["name"]);
+    }
+    conditions_grid(ui, ctx, p, header);
+    live_line(ui, ctx, rules::matching_windows(t, &ctx.live.windows));
+    let uncovered = ctx.live.community.as_ref().map(|s| s.uncovered.as_slice()).unwrap_or_default();
+    for u in rules::uncovered_for(t, uncovered) {
+        ui.label(RichText::new(uncovered_text(u)).color(widgets::warning()));
+    }
+    settings_editor(ui, ctx, p, t, None, &more);
+    variants_section(ui, ctx, p, t);
+}
+
+/// The editor of the entry at `p` alone (as on the cards of an app with several entries).
+#[cfg(test)]
+fn rule_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
+    let Some(t) = ctx.doc.effective_value(p).and_then(Value::as_table).cloned() else { return };
+    widgets::problem_icon(ui, ctx, p);
+    entry_editor(ui, ctx, p, &t, true);
+}
+
+/// The label of a condition row.
+fn condition_label(key: &str) -> &'static str {
+    match key {
+        "exe" => "Executable",
+        "class" => "Window class",
+        "title" => "Title",
+        _ => "Executable path",
+    }
+}
+
+/// Rows of conditions (operator, text, suggestions; lists and nested conditions as before).
+fn conditions_grid(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, keys: &[&str]) {
+    if keys.is_empty() {
+        return;
+    }
+    widgets::grid(ui, (p, "matchers", keys.first()), |ui| {
+        for key in keys {
+            let kp = p.key(*key);
+            let description = ctx.doc.schema_arc().node_at(&kp, None).and_then(|n| n.description().map(str::to_owned));
+            widgets::row(ui, ctx, &kp, condition_label(key), description.as_deref(), |ui, ctx| {
+                let current = ctx.value(&kp);
+                matcher_editor(ui, ctx, &kp, current.as_ref());
+            });
+        }
+    });
+}
+
+/// "Matches N open windows" (the names as tooltip) with the button that refreshes the windows.
+fn live_line(ui: &mut Ui, ctx: &mut Ctx<'_>, result: Result<Vec<usize>, String>) {
+    ui.horizontal(|ui| {
+        if ui.small_button("⟳").on_hover_text("Ask Tessera for the open windows again").clicked() {
+            ctx.act(Action::Job(Job::FetchState));
+        }
+        if ctx.live.snapshot_pending {
+            ui.spinner();
+        }
+        match result {
+            Err(e) => {
+                ui.label(RichText::new(e).color(widgets::error()));
+            }
+            Ok(_) if ctx.live.windows.is_empty() => {
+                let text =
+                    ctx.live.snapshot_error.as_deref().unwrap_or("Start Tessera to see which open windows match.");
+                widgets::help_line(ui, text);
+            }
+            Ok(m) => {
+                let names: Vec<String> = m
+                    .iter()
+                    .filter_map(|i| ctx.live.windows.get(*i))
+                    .map(|w| format!("{} \"{}\"", w.exe, w.title))
+                    .collect();
+                let text = match names.len() {
+                    0 => "Matches none of the open windows".to_owned(),
+                    1 => "Matches 1 open window".to_owned(),
+                    n => format!("Matches {n} open windows"),
+                };
+                let resp = ui.label(RichText::new(text).size(theme::SMALL_SIZE).weak());
+                if !names.is_empty() {
+                    resp.on_hover_text(names.join("\n"));
+                }
+            }
+        }
+    });
+}
+
+/// The settings of an entry (`app`: `None`) or of a window variant of the entry `app`: the
+/// behaviour, then only what applies to it, the keys that are set without effect, and "More
+/// options" (`conditions`: the entry's own extra conditions shown there).
+fn settings_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, app: Option<&Table>, conditions: &[&str]) {
+    behaviour_choice(ui, ctx, p, t, app);
+    let a = app.map_or_else(|| Applies::of_app(t), |app| Applies::of_variant(app, t));
+    match a.behaviour {
+        Behaviour::Ignore => widgets::hint(ui, "Tessera leaves these windows alone."),
+        b => {
+            if b != Behaviour::Scratchpad {
+                placement(ui, ctx, p, t, app, a);
+            }
+            match b {
+                Behaviour::Float | Behaviour::Scratchpad => size_and_position(ui, ctx, p, t, app, b),
+                _ => generic::fields(ui, ctx, p, &["slot", "stack"]),
+            }
+        }
+    }
+    no_effect_box(ui, ctx, p, t, a);
+    more_options(ui, ctx, p, t, app, a, conditions);
+}
+
+/// Writes the behaviour `choice` (`None`: "Same as app") into the entry or variant `t` at `p`
+/// (one undo step).
+fn choose_behaviour(ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, choice: Option<Behaviour>, take: bool) {
+    let mut new = t.clone();
+    app_rules::write_behaviour(&mut new, choice, take);
+    set_table(ctx, p, new);
+}
+
+/// "What happens with its windows": one segmented choice.
+fn behaviour_choice(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, app: Option<&Table>) {
+    let current: Option<BehaviourState> =
+        if app.is_some() { app_rules::variant_behaviour(t) } else { Some(app_rules::read_behaviour(t)) };
+    let mut options: Vec<(Option<Behaviour>, String, String)> = Vec::new();
+    if let Some(app) = app {
+        let inherited = app_rules::read_behaviour(app).behaviour;
+        options.push((None, "Same as app".into(), format!("Behave like the app ({}).", inherited.label())));
+    }
+    options.extend(Behaviour::ALL.iter().map(|b| (Some(*b), b.label().to_owned(), b.hint().to_owned())));
+    let heading = if app.is_some() { "What happens with these windows" } else { "What happens with its windows" };
+    ui.add_space(theme::GAP_S);
+    ui.label(RichText::new(heading).strong());
+    let (chosen, resp) = widgets::segmented(ui, &current.map(|c| c.behaviour), &options);
+    ctx.take_highlight(&p.key("action"), &resp);
+    ctx.take_highlight(&p.key("scratchpad"), &resp);
+    if let Some(choice) = chosen {
+        choose_behaviour(ctx, p, t, choice, current.is_some_and(|c| c.take_skipped));
+    }
+}
+
+/// "Where they go": monitor, workspace, keep there, follow.
+fn placement(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, app: Option<&Table>, a: Applies) {
+    ui.add_space(theme::GAP_S);
+    ui.label(RichText::new("Where they go").strong());
+    let mut keys = vec!["monitor"];
+    if app_rules::no_effect("workspace", a).is_none() {
+        keys.push("workspace");
+    }
+    generic::fields(ui, ctx, p, &keys);
+    if app_rules::no_effect("enforce", a).is_none() {
+        let inherited = app.and_then(|x| x.get("enforce")).and_then(Value::as_str);
+        let mut on = t.get("enforce").and_then(Value::as_str).or(inherited) == Some("always");
+        let resp = widgets::checkbox(ui, &mut on, "Move it back when it shows up elsewhere").on_hover_text(
+            "enforce = \"always\": the placement applies whenever the window shows up, not only when it opens.",
+        );
+        ctx.take_highlight(&p.key("enforce"), &resp);
+        if resp.changed() {
+            let mut new = t.clone();
+            match (on, inherited == Some("always")) {
+                (true, _) => new.insert("enforce".into(), Value::String("always".into())),
+                (false, true) => new.insert("enforce".into(), Value::String("initial".into())),
+                (false, false) => new.remove("enforce"),
+            };
+            set_table(ctx, p, new);
+        }
+    }
+    if app_rules::no_effect("follow", a).is_none() {
+        bool_switch(ui, ctx, p, t, app, "follow", ("Switch to the workspace when it opens", "follow = true"));
+    }
+}
+
+/// A check box for the optional boolean `key`: on writes `true`; off removes it, or writes `false`
+/// in a variant whose app sets `true`.
+fn bool_switch(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    p: &KeyPath,
+    t: &Table,
+    app: Option<&Table>,
+    key: &str,
+    (text, hint): (&str, &str),
+) {
+    let inherited = app.and_then(|x| x.get(key)).and_then(Value::as_bool) == Some(true);
+    let mut on = t.get(key).and_then(Value::as_bool).unwrap_or(inherited);
+    let resp = widgets::checkbox(ui, &mut on, text).on_hover_text(hint);
+    ctx.take_highlight(&p.key(key), &resp);
+    if resp.changed() {
+        let mut new = t.clone();
+        if on {
+            new.insert(key.into(), Value::Boolean(true));
+        } else if inherited {
+            new.insert(key.into(), Value::Boolean(false));
+            // A variant that floats only because of `sticky` keeps floating.
+            if key == "sticky"
+                && app_rules::read_behaviour(t).behaviour == Behaviour::Float
+                && app_rules::read_behaviour(&new).behaviour != Behaviour::Float
+            {
+                new.insert("action".into(), Value::String("float".into()));
+            }
+        } else {
+            app_rules::remove_keeping_behaviour(&mut new, key);
+        }
+        set_table(ctx, p, new);
+    }
+}
+
+/// "Size and position" of floating and scratchpad windows (and "On every workspace" for floating).
+fn size_and_position(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, app: Option<&Table>, b: Behaviour) {
+    ui.add_space(theme::GAP_S);
+    ui.label(RichText::new("Size and position").strong());
+    let mut fixed = t.contains_key("geometry");
+    let resp = widgets::checkbox(ui, &mut fixed, "Fixed position and size")
+        .on_hover_text("geometry: the size and position of the window (not set: its own)");
+    ctx.take_highlight(&p.key("geometry"), &resp);
+    if resp.changed() {
+        let mut new = t.clone();
+        if fixed {
+            let mut g = Table::new();
+            g.insert("width".into(), Value::String("50%".into()));
+            g.insert("height".into(), Value::String("50%".into()));
+            new.insert("geometry".into(), Value::Table(g));
+        } else {
+            app_rules::remove_keeping_behaviour(&mut new, "geometry");
+        }
+        set_table(ctx, p, new);
+    }
+    if t.contains_key("geometry") {
+        ui.indent((p, "geometry"), |ui| generic::fields(ui, ctx, &p.key("geometry"), &["width", "height", "x", "y"]));
+    }
+    if b == Behaviour::Float {
+        let hint = "sticky = true: the windows stay visible on every workspace of their monitor.";
+        bool_switch(ui, ctx, p, t, app, "sticky", ("On every workspace", hint));
+    }
+}
+
+/// The keys that are set but have no effect with the behaviour, each with **Remove**.
+fn no_effect_box(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, a: Applies) {
+    let keys: Vec<(&str, String)> = app_rules::BEHAVIOUR_DEPENDENT
+        .iter()
+        .filter(|k| t.contains_key(**k))
+        .filter_map(|k| app_rules::no_effect(k, a).map(|reason| (*k, reason)))
+        .collect();
+    if keys.is_empty() {
+        return;
+    }
+    let mut remove: Option<&str> = None;
+    widgets::dashed_box(ui, |ui| {
+        ui.label(RichText::new("Set, but without effect:").strong().color(widgets::warning()));
+        widgets::grid(ui, (p, "no-effect"), |ui| {
+            for (k, reason) in &keys {
+                let kp = p.key(*k);
+                widgets::label_with_help(ui, ctx, &kp, &generic::label_of(&kp), Some(reason), None);
+                ui.horizontal(|ui| {
+                    let shown = t.get(*k).map(value::display_short).unwrap_or_default();
+                    ui.label(RichText::new(shown).monospace());
+                    let button = egui::Button::new(s::REMOVE).small();
+                    if ui.add(button).on_hover_text(s::NOT_USED_REMOVE_HINT).clicked() {
+                        remove = Some(*k);
+                    }
+                    widgets::problem_icon(ui, ctx, &kp);
+                });
+                ui.end_row();
+            }
+        });
+    });
+    if let Some(k) = remove {
+        let mut new = t.clone();
+        app_rules::remove_keeping_behaviour(&mut new, k);
+        set_table(ctx, p, new);
+    }
+}
+
+/// "More options" (collapsed; its title says how many are set): title bar, focus border,
+/// transparency, taking skipped windows, compatibility options, the entry's own conditions and
+/// which variants apply.
+fn more_options(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    p: &KeyPath,
+    t: &Table,
+    app: Option<&Table>,
+    a: Applies,
+    conditions: &[&str],
+) {
+    let styled = a.behaviour != Behaviour::Ignore;
+    let has_variants = t.get(app_rules::VARIANTS).and_then(Value::as_array).is_some_and(|v| !v.is_empty());
+    let windows_match = app.is_none() && (has_variants || t.contains_key(app_rules::WINDOWS_MATCH));
+    let mut keys: Vec<&str> = Vec::new();
+    if styled {
+        keys.extend(["titlebar", "border", "transparency", "options", "action"]);
+    }
+    keys.extend(conditions);
+    if windows_match {
+        keys.push(app_rules::WINDOWS_MATCH);
+    }
+    if keys.is_empty() {
+        return;
+    }
+    let set = keys
+        .iter()
+        .filter(|k| match **k {
+            "action" => t.get("action").and_then(Value::as_str) == Some("manage"),
+            "options" => t.get("options").and_then(Value::as_array).is_some_and(|o| !o.is_empty()),
+            k => t.contains_key(k),
+        })
+        .count();
+    let title = if set == 0 { s::MORE_OPTIONS.to_owned() } else { format!("{} ({set} set)", s::MORE_OPTIONS) };
+    let open = keys.iter().filter(|k| **k != "action").any(|k| ctx.highlight_inside(&p.key(*k))).then_some(true);
+    egui::CollapsingHeader::new(title).id_salt((p, "more")).default_open(false).open(open).show(ui, |ui| {
+        if styled {
+            generic::fields(ui, ctx, p, &["titlebar", "border", "transparency"]);
+            take_switch(ui, ctx, p, t, app);
+            generic::fields(ui, ctx, p, &["options"]);
+        }
+        if !conditions.is_empty() {
+            ui.label(RichText::new("The app's own extra conditions").strong());
+            widgets::help_line(ui, "All of them must match, in addition to the executable.");
+            conditions_grid(ui, ctx, p, conditions);
+        }
+        if windows_match {
+            windows_match_choice(ui, ctx, p, t);
+        }
+    });
+}
+
+/// "Also take windows Tessera normally skips" (`action = "manage"`).
+fn take_switch(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, app: Option<&Table>) {
+    let state = if app.is_some() { app_rules::variant_behaviour(t) } else { Some(app_rules::read_behaviour(t)) };
+    let Some(state) = state else { return };
+    let reason = app_rules::take_unavailable(t, state.behaviour);
+    let mut on = state.take_skipped;
+    let resp = ui
+        .add_enabled_ui(reason.is_none() || on, |ui| {
+            widgets::checkbox(ui, &mut on, "Also take windows Tessera normally skips (popups, tool windows)")
+        })
+        .inner;
+    let resp = match reason {
+        Some(r) => resp.on_disabled_hover_text(r).on_hover_text(r),
+        None => resp.on_hover_text("action = \"manage\""),
+    };
+    if resp.changed() {
+        choose_behaviour(ctx, p, t, Some(state.behaviour), on);
+    }
+}
+
+/// Which window variants apply: all matching ones in order, or only the first.
+fn windows_match_choice(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table) {
+    let kp = p.key(app_rules::WINDOWS_MATCH);
+    let first = t.get(app_rules::WINDOWS_MATCH).and_then(Value::as_str) == Some("first");
+    ui.horizontal(|ui| {
+        let resp = ui.label("Which variants apply:");
+        ctx.take_highlight(&kp, &resp);
+        if widgets::radio(ui, !first, "all matching, in order").clicked() && first {
+            ctx.reset(&kp);
+        }
+        if widgets::radio(ui, first, "only the first matching").clicked() && !first {
+            ctx.set(&kp, Value::String("first".into()));
+        }
+        widgets::problem_icon(ui, ctx, &kp);
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Window variants
+// ---------------------------------------------------------------------------------------------
+
+/// The title of a variant's card: `Settings: When title starts with "x" → Float`.
+fn variant_title(v: &Table) -> String {
+    let condition = rules::variant_condition_text(v);
+    let mut effect =
+        app_rules::variant_behaviour(v).map_or_else(|| "Same as app".to_owned(), |b| b.behaviour.label().to_owned());
+    if let Some(place) = app_rules::placement_text(v) {
+        effect = format!("{effect} · {place}");
+    }
+    // The other keys it sets, so that a variant that only changes the style does not read as
+    // if it changed nothing.
+    let flag = |key: &str, on: &str, off: &str| match v.get(key).and_then(Value::as_bool) {
+        Some(true) => Some(on.to_owned()),
+        Some(false) => Some(off.to_owned()),
+        None => None,
+    };
+    let extras = [
+        flag("transparency", "transparency on", "no transparency"),
+        flag("border", "border on", "no border"),
+        flag("titlebar", "title bar on", "no title bar"),
+        v.get("stack").and_then(Value::as_str).map(str::trim).filter(|g| !g.is_empty()).map(|g| format!("stack {g}")),
+        v.get("slot").and_then(Value::as_integer).map(|s| format!("position {s}")),
+        v.get("options").and_then(Value::as_array).filter(|o| !o.is_empty()).map(|_| "options".to_owned()),
+    ];
+    for extra in extras.into_iter().flatten() {
+        effect = format!("{effect} · {extra}");
+    }
+    let name = v.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty());
+    match name {
+        Some(n) => format!("{n}: When {condition} → {effect}"),
+        None => format!("When {condition} → {effect}"),
+    }
+}
+
+fn variants_section(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table) {
+    let vp = p.key(app_rules::VARIANTS);
+    let variants: Vec<Value> = t.get(app_rules::VARIANTS).and_then(Value::as_array).cloned().unwrap_or_default();
+    ui.add_space(theme::GROUP_GAP);
+    ui.horizontal(|ui| {
+        let resp = ui.label(RichText::new(format!("Window variants ({})", variants.len())).strong());
+        ctx.take_highlight(&vp, &resp);
+        widgets::problem_icon(ui, ctx, &vp);
+    });
+    if variants.is_empty() {
+        widgets::help_line(
+            ui,
+            "Windows of this app that behave differently, e.g. its settings dialog: a variant narrows the app \
+             down by title or class and changes what it sets.",
+        );
+    }
+    let len = variants.len();
+    let mut chosen: Option<(usize, RuleAction)> = None;
+    for (j, v) in variants.iter().enumerate() {
+        let Some(vt) = v.as_table() else { continue };
+        let path = vp.index(j);
+        let title = widgets::marked(RichText::new(variant_title(vt)), ctx.doc.worst_under(&path));
+        let action = generic::collapsing_with_menu(
+            ui,
+            ctx,
+            &path,
+            title,
+            false,
+            |ui, _| widgets::menu(ui, &rule_items(j, len, "Remove variant")),
+            |ui, ctx| variant_editor(ui, ctx, &path, t, j, vt),
+        );
+        if let Some(a) = action {
+            chosen = Some((j, a));
+        }
+    }
+    match chosen {
+        Some((_, RuleAction::Element(widgets::ElementOp::Remove))) if len == 1 => ctx.reset(&vp),
+        Some((j, RuleAction::Element(op))) => widgets::apply_element_op(ctx, &vp, j, op),
+        Some((j, RuleAction::Duplicate)) => ctx.insert(&vp, j + 1, variants[j].clone()),
+        None => {}
+    }
+    add_variant(ui, ctx, p, t, len);
+}
+
+fn variant_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, app: &Table, j: usize, v: &Table) {
+    generic::fields(ui, ctx, path, &["name"]);
+    conditions_grid(ui, ctx, path, &["title", "class"]);
+    if !v.contains_key("title") && !v.contains_key("class") {
+        ui.label(RichText::new("A window variant needs a title or class condition.").color(widgets::error()));
+    }
+    live_line(ui, ctx, rules::variant_matching_windows(app, j, &ctx.live.windows));
+    let uncovered = ctx.live.community.as_ref().map(|s| s.uncovered.as_slice()).unwrap_or_default();
+    for u in rules::uncovered_for_variant(app, j, uncovered) {
+        ui.label(RichText::new(uncovered_text(u)).color(widgets::warning()));
+    }
+    settings_editor(ui, ctx, path, v, Some(app), &[]);
+}
+
+/// "+ Add variant": from an open window of the app (its title or class), or empty.
+fn add_variant(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, len: usize) {
+    let live = ctx.live;
+    let mut base = t.clone();
+    base.remove(app_rules::VARIANTS);
+    base.remove(app_rules::WINDOWS_MATCH);
+    let open = rules::matching_windows(&base, &live.windows).unwrap_or_default();
+    let button = egui::Button::new("➕ Add variant");
+    let (_, inner) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+        ui.set_min_width(2.0 * theme::MENU_MIN_WIDTH);
+        let mut picked = None;
+        if open.is_empty() {
+            ui.label(RichText::new("No open window of this app (refresh the window list).").weak());
+        }
+        for w in open.iter().take(20).filter_map(|i| live.windows.get(*i)) {
+            ui.horizontal(|ui| {
+                let title: String = w.title.chars().take(50).collect();
+                if ui.button(format!("Title \"{title}\"")).clicked() {
+                    picked = Some(rules::variant_for_window(w, VariantBy::Title));
+                    ui.close();
+                }
+                if !w.class.is_empty() && ui.button(format!("Class {}", w.class)).clicked() {
+                    picked = Some(rules::variant_for_window(w, VariantBy::Class));
+                    ui.close();
+                }
+            });
+        }
+        ui.separator();
+        if ui.button("Empty variant (type its condition)").clicked() {
+            let mut v = Table::new();
+            v.insert("title".into(), Value::String(String::new()));
+            picked = Some(v);
+            ui.close();
+        }
+        picked
+    });
+    if let Some(v) = inner.and_then(|i| i.inner) {
+        ctx.insert(&p.key(app_rules::VARIANTS), len, Value::Table(v));
+    }
+}
+
+/// An action of the "⋯" menu of a rule or variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuleAction {
+    Element(widgets::ElementOp),
+    Duplicate,
+}
+
+/// The "⋯" menu of the element `index` of `len`: move up, move down, duplicate, remove (`remove`
+/// is its label).
+pub(crate) fn rule_items(index: usize, len: usize, remove: &str) -> Vec<MenuItem<RuleAction>> {
+    let mut items: Vec<MenuItem<RuleAction>> = widgets::element_items(index, len, remove)
+        .into_iter()
+        .map(|i| MenuItem {
+            action: RuleAction::Element(i.action),
+            label: i.label,
+            disabled: i.disabled,
+            hint: i.hint,
+            separator: i.separator,
+        })
+        .collect();
+    let at = items.len() - 1;
+    items.insert(at, MenuItem::new(RuleAction::Duplicate, s::DUPLICATE).hint("Add a copy below this one"));
+    items
+}
+
+// ---------------------------------------------------------------------------------------------
+// Community rules
+// ---------------------------------------------------------------------------------------------
+
+/// The community rules in a collapsible section below the apps.
+fn community_section(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    let path = community_path();
+    let count = match (&ctx.live.community, &ctx.live.community_list) {
+        (Some(s), _) if s.enabled => Some(s.rules),
+        (_, Some(l)) => Some(l.rule_count()),
+        _ => None,
+    };
+    let title = count.map_or_else(|| "Community rules".to_owned(), |n| format!("Community rules ({n})"));
+    let open = ctx.highlight_inside(&path).then_some(true);
+    let header = RichText::new(title).strong().size(widgets::SECTION_SIZE).family(theme::title_family(ui));
+    let resp = egui::CollapsingHeader::new(header)
+        .id_salt("community-rules")
+        .default_open(false)
+        .open(open)
+        .show(ui, |ui| community(ui, ctx));
+    ctx.take_highlight(&path, &resp.header_response);
 }
 
 fn community_path() -> KeyPath {
@@ -45,14 +1026,12 @@ fn community_path() -> KeyPath {
 /// read-only list whose entries can be excluded.
 fn community(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let path = community_path();
-    widgets::section_title_at(
-        ui,
-        Some((ctx, &path)),
-        "Community rules",
-        Some(
+    ui.label(
+        RichText::new(
             "komorebi's community-maintained rules for applications with unusual windows. Tessera downloads them \
              regularly and applies them below your rules: your rules always win.",
-        ),
+        )
+        .weak(),
     );
     generic::fields(ui, ctx, &path, &["enabled"]);
     community_status(ui, ctx);
@@ -309,286 +1288,6 @@ fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     }
 }
 
-fn builder(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    egui::CollapsingHeader::new(RichText::new("Create a rule from an open window").strong())
-        .id_salt("rule-builder")
-        .default_open(true)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button(s::REFRESH).on_hover_text("Ask Tessera for the open windows").clicked() {
-                    ctx.act(Action::Job(Job::FetchState));
-                }
-                if ctx.live.snapshot_pending {
-                    ui.spinner();
-                }
-                ui.add(widgets::field(&mut ctx.state.rule_filter).hint_text("filter").desired_width(180.0));
-            });
-            if ctx.live.windows.is_empty() {
-                widgets::hint(ui, ctx.live.snapshot_error.as_deref().unwrap_or(s::NEEDS_DAEMON));
-                return;
-            }
-            let filter = ctx.state.rule_filter.to_lowercase();
-            egui::ScrollArea::vertical().id_salt("windows").max_height(170.0).show(ui, |ui| {
-                egui::Grid::new("windows-grid").striped(true).num_columns(4).spacing([12.0, 2.0]).show(ui, |ui| {
-                    for h in ["Executable", "Class", "Title", "Where"] {
-                        ui.label(RichText::new(h).weak());
-                    }
-                    ui.end_row();
-                    for w in &ctx.live.windows {
-                        let text = format!("{} {} {}", w.exe, w.class, w.title).to_lowercase();
-                        if !filter.is_empty() && !text.contains(&filter) {
-                            continue;
-                        }
-                        let selected = ctx.state.rule_window == Some(w.id);
-                        if ui.selectable_label(selected, &w.exe).clicked() {
-                            ctx.state.rule_window = Some(w.id);
-                            ctx.state.rule_draft = Some(RuleDraft::for_window(w));
-                        }
-                        ui.label(RichText::new(&w.class).monospace().small());
-                        let title: String = w.title.chars().take(60).collect();
-                        ui.label(title);
-                        ui.label(RichText::new(&w.location).weak());
-                        ui.end_row();
-                    }
-                });
-            });
-            let Some(id) = ctx.state.rule_window else {
-                widgets::hint(ui, "Select a window to create a rule for it.");
-                return;
-            };
-            let Some(window) = ctx.live.windows.iter().find(|w| w.id == id).cloned() else {
-                widgets::hint(ui, "The selected window was closed; select another one.");
-                return;
-            };
-            let Some(mut draft) = ctx.state.rule_draft.clone() else { return };
-            draft_form(ui, ctx, &window, &mut draft);
-            let table = draft.to_table(&window);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(value::to_inline(&Value::Table(table.clone()))).monospace());
-            });
-            match rules::matching_windows(&table, &ctx.live.windows) {
-                Ok(m) => widgets::hint(ui, &format!("Matches {} of the open windows.", m.len())),
-                Err(e) => {
-                    ui.label(RichText::new(e).color(widgets::error()));
-                }
-            }
-            if ui.button(format!("{} rule", s::ADD)).clicked() {
-                let len = ctx.doc.own_items(&rules_path()).len();
-                ctx.insert(&rules_path(), len, Value::Table(table));
-                ctx.act(Action::Notice(
-                    NoticeKind::Success,
-                    format!("Rule for {} added at the end of the list.", window.exe),
-                ));
-                ctx.state.rule_window = None;
-                ctx.state.rule_draft = None;
-                return;
-            }
-            ctx.state.rule_draft = Some(draft);
-        });
-}
-
-fn draft_form(ui: &mut Ui, ctx: &mut Ctx<'_>, window: &rules::OpenWindow, draft: &mut RuleDraft) {
-    // The same values as the monitor and workspace of a rule in the list (nothing made up).
-    let rule = KeyPath::parse("rules[0]");
-    let workspaces = choices::choices(Source::Workspaces, &rule.key("workspace"), &ctx.known());
-    let monitors = choices::choices(Source::Monitors, &rule.key("monitor"), &ctx.known());
-    let schema = ctx.doc.schema_arc();
-    let actions: Vec<String> = schema
-        .node_at(&KeyPath::parse("rules[0].action"), None)
-        .map(|n| generic::enum_options(ctx, n).into_iter().map(|(v, _)| v).collect())
-        .unwrap_or_default();
-    egui::Grid::new("rule-draft").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-        ui.label("Match");
-        widgets::combo("draft-match").selected_text(draft.match_by.label()).show_ui(ui, |ui| {
-            for m in MatchBy::ALL {
-                ui.selectable_value(&mut draft.match_by, m, m.label());
-            }
-        });
-        ui.end_row();
-        if draft.match_by == MatchBy::ExeAndTitle {
-            ui.label("Title contains");
-            ui.text_edit_singleline(&mut draft.title);
-            ui.end_row();
-        }
-        ui.label("Action");
-        let shown = draft.action.clone().unwrap_or_else(|| s::DEFAULT_SUFFIX.to_owned());
-        widgets::combo("draft-action").selected_text(shown).show_ui(ui, |ui| {
-            ui.selectable_value(&mut draft.action, None, s::DEFAULT_SUFFIX);
-            for a in &actions {
-                ui.selectable_value(&mut draft.action, Some(a.clone()), a);
-            }
-        });
-        ui.end_row();
-        ui.label("Monitor");
-        ui.horizontal(|ui| {
-            let shown = draft
-                .monitor
-                .as_ref()
-                .map(|m| monitors.find(m).map_or_else(|| value::display_short(m), |c| c.label.clone()))
-                .unwrap_or_else(|| "any".to_owned());
-            widgets::combo("draft-monitor").selected_text(shown).show_ui(ui, |ui| {
-                ui.selectable_value(&mut draft.monitor, None, "any");
-                for c in &monitors.items {
-                    let here = c.value.as_integer().and_then(|i| usize::try_from(i).ok()) == window.monitor;
-                    let label = if here { format!("{} (where it is now)", c.label) } else { c.label.clone() };
-                    ui.selectable_value(&mut draft.monitor, Some(c.value.clone()), label);
-                }
-            });
-            note(ui, &monitors);
-        });
-        ui.end_row();
-        ui.label("Workspace");
-        ui.horizontal(|ui| {
-            let shown = draft.workspace.as_ref().map_or_else(|| "any".to_owned(), value::display_short);
-            widgets::combo("draft-workspace").selected_text(shown).show_ui(ui, |ui| {
-                ui.selectable_value(&mut draft.workspace, None, "any");
-                for c in &workspaces.items {
-                    let here = window.workspace.as_deref() == c.value.as_str();
-                    let label = if here { format!("{} (where it is now)", c.label) } else { c.label.clone() };
-                    ui.selectable_value(&mut draft.workspace, Some(c.value.clone()), label);
-                }
-            });
-            note(ui, &workspaces);
-        });
-        ui.end_row();
-        ui.label("");
-        widgets::checkbox(
-            ui,
-            &mut draft.enforce_always,
-            "Move it back whenever it shows up elsewhere (enforce = \"always\")",
-        );
-        ui.end_row();
-        ui.label("");
-        widgets::checkbox(ui, &mut draft.follow, "Switch to the workspace when the window opens (follow)");
-        ui.end_row();
-        ui.label("Name (optional)");
-        ui.text_edit_singleline(&mut draft.name);
-        ui.end_row();
-    });
-}
-
-/// Where the values of a choice come from, or why there are none (ⓘ with a tooltip).
-fn note(ui: &mut Ui, c: &choices::Choices) {
-    widgets::note_icon(ui, c.note.as_deref());
-}
-
-fn list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    let path = rules_path();
-    let own = ctx.doc.own_items(&path);
-    let len = own.len();
-    let locked = ctx.locked(&path);
-    ui.horizontal(|ui| {
-        let resp = ui.label(RichText::new(format!("Rules ({len})")).strong().size(widgets::SECTION_SIZE));
-        ctx.take_highlight(&path, &resp);
-        widgets::status(ui, ctx, &path);
-    });
-    widgets::hint(ui, "Open a rule to edit it; its menu button moves, duplicates or removes it.");
-    for (i, rule) in own.iter().enumerate() {
-        let p = path.index(i);
-        let summary = rule.as_table().map(rules::summary).unwrap_or_default();
-        let mut title = RichText::new(format!("{}. {summary}", i + 1));
-        title = widgets::marked(title, ctx.doc.worst_under(&p));
-        let action = generic::collapsing_with_menu(
-            ui,
-            ctx,
-            &p,
-            title,
-            false,
-            |ui, _| ui.add_enabled_ui(!locked, |ui| widgets::menu(ui, &rule_items(i, len))).inner,
-            |ui, ctx| {
-                ui.add_enabled_ui(!locked, |ui| rule_editor(ui, ctx, &p));
-            },
-        );
-        match action {
-            Some(RuleAction::Element(op)) => widgets::apply_element_op(ctx, &path, i, op),
-            Some(RuleAction::Duplicate) => ctx.insert(&path, i + 1, rule.clone()),
-            None => {}
-        }
-    }
-    ui.add_enabled_ui(!locked, |ui| {
-        if ui.button(format!("{} empty rule", s::ADD)).clicked() {
-            let mut t = Table::new();
-            t.insert("exe".into(), Value::String("app.exe".into()));
-            ctx.insert(&path, len, Value::Table(t));
-        }
-    });
-    widgets::appended_note(ui, ctx, &path, |v| v.as_table().map(rules::summary).unwrap_or_default());
-}
-
-/// An action of the "⋯" menu of a rule.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RuleAction {
-    Element(widgets::ElementOp),
-    Duplicate,
-}
-
-/// The "⋯" menu of the rule `index` of `len`: move up, move down, duplicate, remove.
-pub(crate) fn rule_items(index: usize, len: usize) -> Vec<MenuItem<RuleAction>> {
-    let mut items: Vec<MenuItem<RuleAction>> = widgets::element_items(index, len, "Remove rule")
-        .into_iter()
-        .map(|i| MenuItem {
-            action: RuleAction::Element(i.action),
-            label: i.label,
-            disabled: i.disabled,
-            hint: i.hint,
-            separator: i.separator,
-        })
-        .collect();
-    let at = items.len() - 1;
-    items.insert(at, MenuItem::new(RuleAction::Duplicate, s::DUPLICATE).hint("Add a copy below this rule"));
-    items
-}
-
-fn rule_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
-    widgets::problem_icon(ui, ctx, p);
-    generic::fields(ui, ctx, p, &["name"]);
-    widgets::grid(ui, (p, "matchers"), |ui| {
-        for (key, text) in
-            [("exe", "Executable"), ("class", "Window class"), ("title", "Title"), ("path", "Executable path")]
-        {
-            let kp = p.key(key);
-            let description = ctx.doc.schema_arc().node_at(&kp, None).and_then(|n| n.description().map(str::to_owned));
-            widgets::row(ui, ctx, &kp, text, description.as_deref(), |ui, ctx| {
-                let current = ctx.value(&kp);
-                matcher_editor(ui, ctx, &kp, current.as_ref());
-            });
-        }
-    });
-    generic::section(ui, ctx, p, &["name", "exe", "class", "title", "path", "stack"]);
-    // The stack group: a choice of the groups in use, or another name ("Other value…").
-    generic::fields(ui, ctx, p, &["stack"]);
-    if let Some(rule) = ctx.doc.effective_value(p).and_then(Value::as_table).cloned() {
-        match rules::matching_windows(&rule, &ctx.live.windows) {
-            Ok(m) if ctx.live.windows.is_empty() => {
-                let _ = m;
-                widgets::hint(ui, "Refresh the window list above to see which open windows this rule matches.");
-            }
-            Ok(m) => {
-                let names: Vec<String> = m
-                    .iter()
-                    .filter_map(|i| ctx.live.windows.get(*i))
-                    .map(|w| format!("{} \"{}\"", w.exe, w.title))
-                    .collect();
-                let text = if names.is_empty() {
-                    "Matches none of the open windows.".to_owned()
-                } else {
-                    format!("Matches {} open window(s): {}", names.len(), names.join(", "))
-                };
-                widgets::hint(ui, &text);
-            }
-            Err(e) => {
-                ui.label(RichText::new(e).color(widgets::error()));
-            }
-        }
-        // Windows of the rule that a community `ignore` keeps ignored (as Tessera reports it for
-        // the saved rules; the ignored windows are not in the window list).
-        let uncovered = ctx.live.community.as_ref().map(|s| s.uncovered.as_slice()).unwrap_or_default();
-        for u in rules::uncovered_for(&rule, uncovered) {
-            ui.label(RichText::new(uncovered_text(u)).color(widgets::warning()));
-        }
-    }
-}
-
 /// The open windows' values offered for a condition on `key` (`exe` or `class`; none for the
 /// title and the path).
 fn condition_source(key: Option<&str>) -> Option<Source> {
@@ -720,27 +1419,17 @@ fn condition_row(
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use std::sync::Arc;
-
     use tessera_config::community::{CACHE_VERSION, Cache, DEFAULT_URL};
 
+    use super::super::test_support as ts;
     use super::*;
-    use crate::backend::config::{Layers, schema_json};
     use crate::backend::ipc::DaemonStatus;
     use crate::community::CommunityList;
     use crate::document::Document;
-    use crate::schema::Schema;
-    use crate::storage::{DiskState, Fingerprint};
     use crate::ui::widgets::{Live, UiState};
 
     fn doc(text: &str) -> Document {
-        let disk = DiskState {
-            path: "tessera.toml".into(),
-            text: text.to_owned(),
-            bom: false,
-            fingerprint: Fingerprint::of(text.as_bytes()),
-        };
-        Document::open(disk, Arc::new(Schema::new(schema_json())), Arc::new(Layers::builtin_only()))
+        ts::doc(text)
     }
 
     fn list() -> CommunityList {
@@ -805,16 +1494,15 @@ mod tests {
             (Some(DaemonStatus::Running { version: "1".into() }), Some(status), Some(other)),
         ];
         for (daemon, community, list) in states {
-            let mut d = doc("[community_rules]\nexclude = [\"Steam\"]\n");
+            let mut d = doc("[community_rules]\nexclude = [\"Steam\"]\n[[rules]]\nexe = \"steam.exe\"\n");
             let mut state = UiState { community_filter: "s".into(), ..UiState::default() };
             let live = Live { status: daemon, community, community_list: list, ..Live::default() };
-            let egui_ctx = egui::Context::default();
-            let _ = egui_ctx.run(egui::RawInput::default(), |c| {
-                egui::CentralPanel::default().show(c, |ui| {
-                    let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
-                    page(ui, &mut ctx);
-                });
+            let texts = ts::render(&mut d, &mut state, &live, |ui, ctx| {
+                page(ui, ctx);
+                // The section is collapsed at first: its content as well.
+                super::community(ui, ctx);
             });
+            assert!(ts::shows_part(&texts, "Community rules"), "{texts:?}");
             assert!(!d.is_dirty(), "rendering changes nothing");
         }
     }
@@ -827,14 +1515,11 @@ mod tests {
              [[rules]]\nexe = \"x.exe\"\nstack = \" \"\n[[rules]]\nexe = \"Spotify.exe\"\nstack = \"media\"\n");
         let mut state = UiState::default();
         let live = Live::default();
-        let egui_ctx = egui::Context::default();
         for i in 0..4 {
-            let _ = egui_ctx.run(egui::RawInput::default(), |c| {
-                egui::CentralPanel::default().show(c, |ui| {
-                    let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
-                    rule_editor(ui, &mut ctx, &KeyPath::parse(&format!("rules[{i}]")));
-                });
+            let texts = ts::render(&mut d, &mut state, &live, |ui, ctx| {
+                rule_editor(ui, ctx, &KeyPath::parse(&format!("rules[{i}]")));
             });
+            assert!(ts::shows(&texts, s::STACK_GROUP), "{texts:?}");
         }
         assert!(!d.is_dirty(), "rendering changes nothing");
         assert_eq!(rules::stack_groups(d.effective()), ["chat", "media"]);
@@ -852,16 +1537,13 @@ mod tests {
         assert!(spec.optional && spec.source == Some(Source::StackGroups) && spec.other.is_some());
         let groups = choices::choices(Source::StackGroups, &kp, &choices::Known::config(d.effective()));
         assert_eq!(groups.items.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["chat"]);
+        // The stack group of a window variant offers the same groups.
+        let vp = KeyPath::parse("rules[0].windows[0].stack");
+        assert_eq!(choices::source_for(&vp), Some(Source::StackGroups));
         let mut state = UiState::default();
         state.custom_values.insert(kp.clone());
         let live = Live::default();
-        let egui_ctx = egui::Context::default();
-        let _ = egui_ctx.run(egui::RawInput::default(), |c| {
-            egui::CentralPanel::default().show(c, |ui| {
-                let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
-                rule_editor(ui, &mut ctx, &KeyPath::parse("rules[1]"));
-            });
-        });
+        ts::show(&mut d, &mut state, &live, |ui, ctx| rule_editor(ui, ctx, &KeyPath::parse("rules[1]")));
         assert!(!d.is_dirty(), "rendering changes nothing");
     }
 
@@ -878,12 +1560,13 @@ mod tests {
         }
     }
 
-    /// B9: the form for a rule from an open window offers the monitors and workspaces Tessera
-    /// knows, without made-up monitors when the window manager reports none.
+    /// B9: the monitor of an app offers the monitors Tessera knows, without made-up monitors when
+    /// the window manager reports none; the "Add app" picker lists the open windows.
     #[test]
-    fn the_rule_builder_offers_only_known_monitors() {
+    fn the_app_detail_offers_only_known_monitors() {
         let windows = vec![window(1, "firefox.exe", "MozillaWindowClass", Some(0), Some("web"))];
-        let text = "[[monitors]]\nname = \"side\"\n[general]\ndefault_workspaces = [\"1\", \"web\"]\n";
+        let text = "[[monitors]]\nname = \"side\"\n[general]\ndefault_workspaces = [\"1\", \"web\"]\n\
+                    [[rules]]\nexe = \"firefox.exe\"\naction = \"tile\"\n";
         let empty = Table::new();
         let at = KeyPath::parse("rules[0].monitor");
         let none = choices::choices(Source::Monitors, &at, &choices::Known::config(&empty));
@@ -894,18 +1577,15 @@ mod tests {
             Live { windows: windows.clone(), snapshot: Some(snapshot.clone()), ..Live::default() },
         ] {
             let mut d = doc(text);
-            let draft = RuleDraft::for_window(&windows[0]);
-            let mut state = UiState { rule_window: Some(1), rule_draft: Some(draft), ..UiState::default() };
-            let egui_ctx = egui::Context::default();
-            let _ = egui_ctx.run(egui::RawInput::default(), |c| {
-                egui::CentralPanel::default().show(c, |ui| {
-                    let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
-                    let offered = choices::choices(Source::Monitors, &at, &ctx.known());
-                    let values: Vec<Value> = offered.items.iter().map(|c| c.value.clone()).collect();
-                    assert_eq!(values, [Value::String("side".into())], "only the configured name");
-                    page(ui, &mut ctx);
-                });
+            let mut state = UiState { rule_adding: true, ..UiState::default() };
+            let texts = ts::render(&mut d, &mut state, &live, |ui, ctx| {
+                let offered = choices::choices(Source::Monitors, &at, &ctx.known());
+                let values: Vec<Value> = offered.items.iter().map(|c| c.value.clone()).collect();
+                assert_eq!(values, [Value::String("side".into())], "only the configured name");
+                page(ui, ctx);
             });
+            assert!(ts::shows(&texts, "Monitor") && ts::shows(&texts, "Matches 1 open window"), "{texts:?}");
+            assert!(ts::shows(&texts, "or an open window:"), "the picker: {texts:?}");
             assert!(!d.is_dirty(), "rendering changes nothing");
         }
     }
@@ -923,14 +1603,13 @@ mod tests {
         );
         let live = Live { windows: vec![window(1, "Code.exe", "Chrome_WidgetWin_1", None, None)], ..Live::default() };
         let mut state = UiState::default();
-        let egui_ctx = egui::Context::default();
         for i in 0..2 {
-            let _ = egui_ctx.run(egui::RawInput::default(), |c| {
-                egui::CentralPanel::default().show(c, |ui| {
-                    let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
-                    rule_editor(ui, &mut ctx, &KeyPath::parse(&format!("rules[{i}]")));
-                });
+            // A jump to the title opens "More options", where the entry's own conditions are.
+            state.highlight = Some(KeyPath::parse(&format!("rules[{i}].title")));
+            let texts = ts::render(&mut d, &mut state, &live, |ui, ctx| {
+                rule_editor(ui, ctx, &KeyPath::parse(&format!("rules[{i}]")));
             });
+            assert!(ts::shows(&texts, "Window class") && ts::shows(&texts, "Title"), "{texts:?}");
         }
         assert!(!d.is_dirty(), "rendering changes nothing");
         let exe = d.user_value(&KeyPath::parse("rules[0].exe")).cloned().unwrap();
@@ -960,5 +1639,198 @@ mod tests {
         assert_eq!(status_text(&off, now), "Switched off by the machine policy.");
         let never = CommunityStatus { enabled: true, ..CommunityStatus::default() };
         assert!(status_text(&never, now).contains("not downloaded yet"));
+    }
+
+    const OBSIDIAN: &str = "[[rules]]\nname = \"Obsidian\"\nexe = \"Obsidian.exe\"\naction = \"tile\"\nworkspace = \"Notes\"\n\
+        [[rules.windows]]\nname = \"Settings\"\ntitle = { starts_with = \"Einstellungen - \" }\naction = \"float\"\n\
+        [[rules.windows]]\nclass = \"Dialog\"\ntransparency = false\n\
+        [[rules]]\nexe = \"chrome.exe\"\n";
+
+    /// An app with window variants: the list, the app's settings and a card per variant, whose
+    /// behaviour choice starts with "Same as app"; the live check counts the open windows.
+    #[test]
+    fn an_app_with_variants_renders() {
+        let mut d = doc(OBSIDIAN);
+        let windows = vec![
+            rules::OpenWindow {
+                title: "Einstellungen - Obsidian".into(),
+                ..window(1, "Obsidian.exe", "Chrome", None, None)
+            },
+            window(2, "Obsidian.exe", "Dialog", None, None),
+            window(3, "chrome.exe", "Chrome", None, None),
+        ];
+        let live = Live { windows, ..Live::default() };
+        let mut state = UiState { rule_app: Some(AppKey::Exe("obsidian.exe".into())), ..UiState::default() };
+        // Open both variant cards (egui remembers open sections in its context).
+        let egui_ctx = egui::Context::default();
+        theme::install(&egui_ctx);
+        for j in 0..2 {
+            state.highlight = Some(KeyPath::parse(&format!("rules[0].windows[{j}]")));
+            let _ = ts::render_in(&egui_ctx, &mut d, &mut state, &live, page);
+        }
+        let texts = ts::render_in(&egui_ctx, &mut d, &mut state, &live, page);
+        for want in [
+            "Apps (2)",
+            "Obsidian",
+            "Tile · Notes · 2 variants",
+            "chrome",
+            "Window variants (2)",
+            "Settings: When title starts with \"Einstellungen - \" → Float",
+            "When class is \"Dialog\" → Same as app · no transparency",
+            "Same as app",
+            "Matches 2 open windows",
+            "Matches 1 open window",
+            "What happens with these windows",
+        ] {
+            assert!(ts::shows(&texts, want), "{want}: {texts:?}");
+        }
+        assert!(!d.is_dirty(), "rendering changes nothing");
+    }
+
+    fn render_rule(text: &str) -> Vec<String> {
+        let mut d = doc(text);
+        let mut state = UiState::default();
+        let texts = ts::render(&mut d, &mut state, &Live::default(), page);
+        assert!(!d.is_dirty(), "rendering changes nothing: {text}");
+        texts
+    }
+
+    /// Each behaviour shows only what applies to it; keys set without effect are listed with the
+    /// reason instead of being hidden.
+    #[test]
+    fn each_behaviour_shows_what_applies() {
+        let base = "[[rules]]\nexe = \"a.exe\"\n";
+        let ignore = render_rule(&format!("{base}action = \"ignore\"\nworkspace = \"2\"\n"));
+        assert!(ts::shows(&ignore, "Tessera leaves these windows alone."));
+        assert!(!ts::shows(&ignore, "Where they go") && ts::shows(&ignore, "no effect with Ignore"), "{ignore:?}");
+        let scratch = render_rule(&format!("{base}scratchpad = true\n"));
+        assert!(ts::shows(&scratch, "Size and position") && !ts::shows(&scratch, "Where they go"), "{scratch:?}");
+        assert!(!ts::shows(&scratch, "On every workspace"));
+        let float = render_rule(&format!("{base}action = \"float\"\nslot = 1\nworkspace = \"2\"\n"));
+        for want in ["Where they go", "Size and position", "On every workspace", "no effect with Float"] {
+            assert!(ts::shows(&float, want), "{want}: {float:?}");
+        }
+        assert!(ts::shows(&float, "Move it back when it shows up elsewhere"), "placed: {float:?}");
+        let tile = render_rule(&format!("{base}action = \"tile\"\n"));
+        assert!(ts::shows(&tile, "Position in the layout") && !ts::shows(&tile, "Size and position"), "{tile:?}");
+        assert!(!ts::shows(&tile, "Move it back when it shows up elsewhere"), "not placed: {tile:?}");
+        let auto = render_rule(base);
+        assert!(ts::shows(&auto, "Where they go") && ts::shows(&auto, "Position in the layout"), "{auto:?}");
+        let sticky = render_rule(&format!("{base}sticky = true\nworkspace = \"2\"\n"));
+        assert!(ts::shows(&sticky, "no effect with \"On every workspace\""), "{sticky:?}");
+        let more = render_rule(&format!("{base}titlebar = false\naction = \"manage\"\n"));
+        assert!(ts::shows(&more, "More options (2 set)"), "{more:?}");
+    }
+
+    /// A behaviour chosen is one undo step, also when it changes several keys.
+    #[test]
+    fn choosing_a_behaviour_is_one_undo_step() {
+        let mut d = doc("[[rules]]\nexe = \"a.exe\"\nscratchpad = true\naction = \"manage\"\n");
+        let mut state = UiState::default();
+        let live = Live::default();
+        let p = KeyPath::parse("rules[0]");
+        let t = d.user_value(&p).and_then(Value::as_table).cloned().unwrap();
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        choose_behaviour(&mut ctx, &p, &t, Some(Behaviour::Ignore), false);
+        let t = ctx.doc.user_value(&p).and_then(Value::as_table).cloned().unwrap();
+        assert_eq!(app_rules::read_behaviour(&t).behaviour, Behaviour::Ignore);
+        choose_behaviour(&mut ctx, &p, &t, Some(Behaviour::Tile), false);
+        assert_eq!(ctx.doc.user_value(&p.key("action")), Some(&Value::String("tile".into())));
+        assert!(ctx.doc.undo());
+        assert_eq!(ctx.doc.user_value(&p.key("action")), Some(&Value::String("ignore".into())));
+        assert!(ctx.doc.undo());
+        assert_eq!(ctx.doc.user_value(&p.key("scratchpad")), Some(&Value::Boolean(true)), "both keys back");
+        assert_eq!(ctx.doc.user_value(&p.key("action")), Some(&Value::String("manage".into())));
+    }
+
+    /// Several entries of one app: one app in the list with "Combine into one app"; combining is
+    /// one undo step. An unsafe group says why it cannot be combined.
+    #[test]
+    fn combining_the_rules_of_an_app() {
+        let text = "[[rules]]\nexe = \"obs64.exe\"\naction = \"tile\"\n[[rules]]\nexe = \"OBS64.exe\"\ntitle = \"x\"\naction = \"float\"\n";
+        let mut d = doc(text);
+        let mut state = UiState::default();
+        let live = Live::default();
+        let texts = ts::render(&mut d, &mut state, &live, page);
+        for want in ["Apps (1)", "Tile · 2 rules", "obs64 has 2 separate rules.", "Combine into one app"] {
+            assert!(ts::shows(&texts, want), "{want}: {texts:?}");
+        }
+        assert!(!d.is_dirty());
+        let own = d.own_items(&rules_path());
+        let app = app_rules::apps(&own).remove(0);
+        let combined = app_rules::combine(&own, &app.rules).unwrap();
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        combine_now(&mut ctx, &own, &app, combined);
+        let rules = ctx.doc.user_value(&rules_path()).and_then(Value::as_array).cloned().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0]["windows"][0]["action"].as_str(), Some("float"));
+        assert!(matches!(ctx.state.actions.last(), Some(Action::Notice(NoticeKind::Success, _))));
+        assert!(ctx.doc.undo());
+        assert_eq!(ctx.doc.user_value(&rules_path()).and_then(Value::as_array).map(Vec::len), Some(2), "one step");
+        // An ignore that would no longer win: the reason instead of the button.
+        let mut d = doc(
+            "[[rules]]\nexe = \"a.exe\"\naction = \"ignore\"\n[[rules]]\nexe = \"a.exe\"\ntitle = \"x\"\naction = \"tile\"\n",
+        );
+        let texts = ts::render(&mut d, &mut UiState::default(), &live, page);
+        assert!(ts::shows_part(&texts, "Combining would change what happens"), "{texts:?}");
+    }
+
+    /// A variant added to an entry, and a second one, are saved into the file (the patch keeps
+    /// the rest of the text).
+    #[test]
+    fn added_variants_are_saved() {
+        let text = "# chat\n[[rules]]\nexe = \"Discord.exe\" # main\naction = \"tile\"\n";
+        let mut d = doc(text);
+        let vp = KeyPath::parse("rules[0].windows");
+        let w = window(1, "Discord.exe", "Chrome_WidgetWin_1", None, None);
+        d.insert_element(&vp, 0, Value::Table(rules::variant_for_window(&w, VariantBy::Title))).unwrap();
+        let out = d.render().unwrap();
+        assert!(out.starts_with("# chat\n[[rules]]\nexe = \"Discord.exe\" # main\n"), "{out}");
+        let back: Table = toml::from_str(&out).unwrap();
+        assert_eq!(back["rules"][0]["windows"][0]["title"].as_str(), Some("Title"));
+        let rule: tessera_core::rules::Rule = back["rules"][0].clone().try_into().unwrap();
+        assert_eq!(rule.windows.len(), 1);
+        let mut v = rules::variant_for_window(&w, VariantBy::Class);
+        v.insert("action".into(), Value::String("float".into()));
+        d.insert_element(&vp, 1, Value::Table(v)).unwrap();
+        let back: Table = toml::from_str(&d.render().unwrap()).unwrap();
+        assert_eq!(back["rules"][0]["windows"][1]["action"].as_str(), Some("float"));
+    }
+
+    /// An empty configuration: the empty list with its hint, nothing selected.
+    #[test]
+    fn an_empty_configuration_renders() {
+        let texts = render_rule("");
+        assert!(ts::shows(&texts, "Apps (0)"));
+        assert!(ts::shows(&texts, "No app rules yet. Add an app to give its windows a fixed place."), "{texts:?}");
+        assert!(ts::shows(&texts, "Select an app on the left, or add one."));
+    }
+
+    /// A jump to a condition of a window variant (search, problems list) selects its app, opens the
+    /// variant's card and reaches the field.
+    #[test]
+    fn a_jump_to_a_variant_selects_its_app() {
+        let mut d = doc(OBSIDIAN);
+        let mut state = UiState {
+            rule_app: Some(AppKey::Exe("chrome.exe".into())),
+            rule_filter: "chrome".into(),
+            highlight: Some(KeyPath::parse("rules[0].windows[1].class")),
+            ..UiState::default()
+        };
+        let texts = ts::render(&mut d, &mut state, &Live::default(), page);
+        assert_eq!(state.rule_app, Some(AppKey::Exe("obsidian.exe".into())));
+        assert!(state.highlight.is_none(), "the field was reached");
+        assert!(state.rule_filter.is_empty(), "the search does not hide it");
+        assert!(ts::shows(&texts, "Window class"), "{texts:?}");
+        // A jump to an "Other window rule".
+        let mut d =
+            doc("[[rules]]\nexe = \"a.exe\"\n[[rules]]\nclass = \"OperationStatusWindow\"\naction = \"float\"\n");
+        let mut state = UiState { highlight: Some(KeyPath::parse("rules[1]")), ..UiState::default() };
+        let texts = ts::render(&mut d, &mut state, &Live::default(), page);
+        assert_eq!(state.rule_app, Some(AppKey::Rule(1)));
+        assert!(
+            ts::shows(&texts, "Other window rules") && ts::shows(&texts, "class OperationStatusWindow"),
+            "{texts:?}"
+        );
     }
 }
