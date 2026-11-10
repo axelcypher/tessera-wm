@@ -39,6 +39,7 @@ abgelegt und begründet die vergebene Note.
 | 3 – Windows-Daemon (Nachprüfung: Stackbar-Fixes, Minimieren hebt wartendes Zeigen auf) | 10 | 8.8 | **bestanden** | [phase-3-attempt-10.md](phase-3-attempt-10.md) |
 | 3 – Windows-Daemon (Nachtrag, kurz: geänderte Regeln gelten für offene Fenster) | 11 | 8.6 | **bestanden** | [phase-3-attempt-11.md](phase-3-attempt-11.md) |
 | 3 – Windows-Daemon (Nachprüfung: P3v11-N1 bis N3) | 12 | 8.9 | **bestanden** | [phase-3-attempt-12.md](phase-3-attempt-12.md) |
+| 3 – Windows-Daemon (Nachtrag, kurz: Transparenz ohne bleibendes Layering, Desktop-Symbole auf dem erhöhten Desktop; mitgeprüft Phase 5: `nebula`-Helligkeit, Phase 10) | 13 | 8.6 | **bestanden** | [phase-3-attempt-13.md](phase-3-attempt-13.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
@@ -229,6 +230,20 @@ abgelegt und begründet die vergebene Note.
   `unmanaged_window_operation = "op"` oder ohne Vordergrundfenster trifft `close` dann dieses
   Fenster (`daemon/src/manager.rs:1632-1638`). Der Test dazu steht in
   `review-tests/phase-3-attempt-12.rs`.
+- **Nachtrag am 10.11.2026 (Meldungen des Auftraggebers: „Die app flackert bei Benutzung“, „die
+  Helligkeit des Wallpapers schwankt ständig“):** Phase 3, Versuch 13, kurzes Review (8.6),
+  mitgeprüft Phase 5 und 10. Drei Ursachen: Mit `[transparency]` blieb ein Fenster nach dem
+  ersten Fokusverlust geschichtet, OpenGL-Fenster wie die Einstellungs-App flackerten bei jedem
+  Neuzeichnen (jetzt nur geschichtet, solange durchscheinend); auf dem erhöhten Desktop von
+  24H2 legte die geschichtete Symbolansicht mit `opacity` unter 100 einen dunklen Film über das
+  Wallpaper (jetzt trägt der von der Shell geschichtete `SHELLDLL_DefView` den Alpha-Wert; vom
+  Auftraggeber geprüft); `nebula` driftete durch das Rauschen, die Helligkeit des ganzen Bildes
+  schwankte um den Faktor 3 bis 5 (jetzt Kreisbahnen an Ort und Stelle). P3v13-N1 (Mittel: ein
+  beim Stopp hängendes Fenster blieb dauerhaft geschichtet) und P3v13-N2 bis N6 sind danach
+  behoben, Nachprüfung folgt. Die Tests des Reviewers stehen in `daemon/src/win/worker.rs`,
+  `daemon/src/win/icons.rs`, `daemon/src/manager/sim.rs` und `fx/src/win/brightness_tests.rs`.
+  Offen: Klick, Ziehen und Umbenennen der Symbole auf dem erhöhten Desktop sowie ein mögliches
+  Aufblitzen von GPU-Fenstern beim Fokuswechsel (Checkliste in `HANDOFF.md`).
 - **Nachträge am 16.10.2026 nach Meldungen des Auftraggebers:**
   - Stackbar neu gestaltet (Direct2D/DirectWrite, Alpha pro Pixel, runde Tabs, Icons, Akzent nur
     am fokussierten Stapel): Phase 3, Versuch 9 (8.8); P3v9-N1 bis N5 in `cfe3a8b` behoben.
