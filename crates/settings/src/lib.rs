@@ -21,6 +21,7 @@
 //! | [`storage`] | Fingerprints, atomic save with backups, symbolic/hard links, conflict detection. |
 //! | [`raw_text`] | The text of the TOML editor and how saving treats text that was not applied. |
 //! | [`rules`] | Rules from open windows, matcher model, rule preview against open windows. |
+//! | [`app_rules`] | The rules page's apps: grouping of entries, behaviour read/write, which keys apply, "Combine into one app". |
 //! | [`hotkeys`] | Key capture → key combination, bindings (also per application), command search. |
 //! | [`packages`] | Wallpaper/effect packages and their parameters. |
 //! | [`device_layout`] | The RGB device layout: devices on a canvas of the monitors (desktop pixels), zoom, hit tests, snapping, live colours. |
@@ -43,6 +44,7 @@
 //! file that changed on disk since it was loaded is never overwritten silently, and content the
 //! file already has is not written at all.
 
+pub mod app_rules;
 pub mod autostart;
 pub mod backend;
 pub mod choices;

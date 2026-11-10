@@ -1281,10 +1281,13 @@ impl WindowManager {
         if !self.kept_noted.insert((info.exe.to_lowercase(), info.class.clone())) {
             return;
         }
-        let base = self.rules.base_len();
         for &(k, u) in &d.kept {
             let community = self.rules.get(k).and_then(|r| r.name.clone()).unwrap_or_default();
-            let rule = self.rules.get(u).and_then(|r| r.name.clone()).unwrap_or_else(|| format!("rules[{}]", u - base));
+            let rule = self
+                .rules
+                .get(u)
+                .and_then(|r| r.name.clone())
+                .unwrap_or_else(|| self.rules.origin(u).map(|(_, o)| o.path("rules")).unwrap_or_default());
             let missing: Vec<&str> = self.rules.missing_coverage(u, k).iter().map(|f| f.name()).collect();
             tracing::info!(
                 window = %info.describe(),
@@ -1342,7 +1345,14 @@ impl WindowManager {
         self.slow_start.remove(&w);
         self.unmanaged.remove(&w);
         let floating = eligibility == crate::rules::Eligibility::Float;
-        let (community_rules, rules) = self.rules.matched_by_layer(&outcome.matched);
+        let (community_rules, _) = self.rules.matched_by_layer(&outcome.matched);
+        let rules: Vec<String> = outcome
+            .matched
+            .iter()
+            .filter_map(|&i| self.rules.origin(i))
+            .filter(|(base, _)| !base)
+            .map(|(_, o)| o.path("rules"))
+            .collect();
         tracing::debug!(window = %info.describe(), floating, ?community_rules, ?rules, "managing window");
         let visible = info.flags.visible && !info.flags.minimized;
         self.windows.insert(

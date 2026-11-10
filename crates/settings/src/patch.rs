@@ -716,6 +716,33 @@ mod tests {
         KeyPath::parse(s)
     }
 
+    /// Window variants of an app (`[[rules.windows]]` blocks): a changed, an added and a removed
+    /// variant keep the other blocks and their comments; a new variant is written inline.
+    #[test]
+    fn window_variant_blocks_are_patched_in_place() {
+        let text = concat!(
+            "[[rules]]\nname = \"Obsidian\"\nexe = \"Obsidian.exe\"\n\n",
+            "# settings window\n[[rules.windows]]\ntitle = { starts_with = \"Einstellungen - \" }\naction = \"float\"\n\n",
+            "[[rules.windows]]\nclass = \"Popup\"\naction = \"ignore\"\n\n",
+            "[[rules]]\nexe = \"chrome.exe\"\n",
+        );
+        let out = edit(text, |t| {
+            set(t, &p("rules[0].windows[0].action"), Value::String("tile".into())).unwrap();
+            remove(t, &p("rules[0].windows[1]")).unwrap();
+            let variant: Table = toml::from_str("title = \"Find\"\nborder = false").unwrap();
+            let mut chrome = get(t, &p("rules[1]")).and_then(Value::as_table).cloned().unwrap();
+            chrome.insert("windows".into(), Value::Array(vec![Value::Table(variant)]));
+            set(t, &p("rules[1]"), Value::Table(chrome)).unwrap();
+        });
+        let kept =
+            "# settings window\n[[rules.windows]]\ntitle = { starts_with = \"Einstellungen - \" }\naction = \"tile\"";
+        assert!(out.contains(kept), "{out}");
+        assert!(!out.contains("Popup"), "{out}");
+        assert!(out.contains("windows = [{ title = \"Find\", border = false }]"), "{out}");
+        let back: Table = toml::from_str(&out).unwrap();
+        assert_eq!(back["rules"][1]["windows"][0]["title"].as_str(), Some("Find"));
+    }
+
     const COMMENTED: &str = r#"# Tessera configuration
 # (my personal notes)
 

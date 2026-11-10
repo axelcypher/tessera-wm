@@ -18,6 +18,14 @@ such as `-rc.1`.
 
 * New section `[update]`: `enabled` (default `true`), `channel` (`"stable"` or `"prerelease"`,
   default `"stable"`) and `interval_hours` (default `6`, 1–720).
+* `[[rules]]`: new keys `windows` (window variants, `[[rules.windows]]`) and `windows_match`
+  (`"all"`, default, or `"first"`). A rule now holds everything about one application: variants
+  narrow it down by `title` or `class` and override its keys; within one rule a variant's action
+  replaces the rule's action, also `ignore`. Existing files keep working unchanged. Going back to
+  0.1.0 with variants in the user file: 0.1.0 does not know `windows` and runs without the user
+  file ([configuration across versions](docs/installation.md#configuration-across-versions)) —
+  turn the variants into separate rules first (see
+  [docs/configuration.md](docs/configuration.md#window-variants)).
 
 ### Added
 
@@ -29,6 +37,14 @@ such as `-rc.1`.
   closes Tessera and starts it again). A portable copy gets the release page instead.
   `tesserac update status|check|install`, an *Updates* section on the *Daemon* page of the
   settings application, IPC requests `update-status`, `check-for-update` and `install-update`.
+
+### Changed
+
+* Settings, *App rules*: the page lists applications (with icon, search and a summary) next to
+  the selected application. Its editor leads with what happens with the windows (Tessera decides,
+  tile, float, scratchpad, ignore) and where they go, folds the rest into "More options" and hides
+  options that do not apply to the chosen behaviour. Window variants are edited with the
+  application, and separate rules of one application can be combined into one.
 
 ## [0.1.0] — 2026-11-04
 

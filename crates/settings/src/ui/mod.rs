@@ -7,6 +7,7 @@
 //! application happens on the worker thread.
 
 mod advanced;
+mod app_icons;
 mod bar;
 mod custom_layout;
 mod desktop_icons;
