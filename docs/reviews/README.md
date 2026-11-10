@@ -109,8 +109,10 @@ abgelegt und begründet die vergebene Note.
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13-M1, N1–N4) | 2 | 9.0 | **bestanden** | [phase-13-attempt-2.md](phase-13-attempt-2.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13v2-N1 bis N3) | 3 | 9.1 | **bestanden** | [phase-13-attempt-3.md](phase-13-attempt-3.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13v3-N1) | 4 | 9.1 | **bestanden** | [phase-13-attempt-4.md](phase-13-attempt-4.md) |
+| 15 – App-Regeln: Fenstervarianten und App-Seite | 1 | 8.75 | **bestanden** | [phase-15-attempt-1.md](phase-15-attempt-1.md) |
+| 15 – App-Regeln (Nachprüfung: P15-M1, P15-N1 bis N5) | 2 | 9.1 | **bestanden** | [phase-15-attempt-2.md](phase-15-attempt-2.md) |
 
-## Offene Punkte (Stand 16.10.2026)
+## Offene Punkte (Stand 10.11.2026)
 
 - **Phase 1:** Mit 8.5 bestanden. Die niedrigen Befunde sind nach dem Review in `4bcea24`
   behoben, nicht nachgeprüft: RV5-1 (nach Neustart oder Reload blieb ein nativ maximiertes,
@@ -600,6 +602,16 @@ abgelegt und begründet die vergebene Note.
     Stapel-Regel; Einstellungsseite nur auf Rendern getestet.
   - P13-N4: Doku zu Tray-Rückkehr im Modus `hide`, nicht stapelnden Wegen und Workspaces ohne
     Kachelung.
+- **Phase 15:** Versuch 1 (App-Regeln: Fenstervarianten `[[rules.windows]]`, `windows_match`,
+  app-zentrierte Seite *App rules*, Wunsch des Auftraggebers vom 10.11.2026) mit 8.75 bestanden;
+  P15-M1 (Mittel: „Combine“ übernahm `windows_match` eines flachen Eintrags) und P15-N1 bis N5 in
+  `2236d9f` behoben, in Versuch 2 nachgeprüft (9.1; P15-N3 teilweise: ein `geometry`/`sticky`
+  des Apps zählt für die Variante weiterhin nicht). Die niedrigen Befunde aus Versuch 2 sind
+  danach behoben, nicht nachgeprüft: P15v2-N1 (eine Warnung zu den Schlüsseln des Apps erschien
+  zusätzlich je Variante) und P15v2-N2 (`scratchpad = false`/`sticky = false` einer Variante
+  verwarf die Aktion des Apps in den Hinweisen). Offen, niedrig: neue Varianten schreibt die
+  Einstellungsanwendung als Inline-Liste (eine Variante je Zeile), nicht als
+  `[[rules.windows]]`-Blöcke; bestehende Blöcke bleiben erhalten.
 - **RGB-Geräte des Auftraggebers (Stand 15.10.2026, lesend am Rechner ermittelt):** WLED, eine
   eigene QMK-Tastatur mit SignalRGB-Firmware (vermutlich GMMK V2 96 ISO, `320f:505a`), Roccat
   Kone Aimo 16K (`1e7d:2e2c`), Corsair **H115i Platinum** (`1b1c:0c17`, Platinum-Familie; die
