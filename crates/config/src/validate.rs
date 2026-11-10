@@ -248,16 +248,15 @@ fn rules(c: &mut Checker, cfg: &Config) {
     }
     let aliases: BTreeSet<String> =
         cfg.monitors.iter().filter_map(|m| m.name.as_ref().map(|n| n.to_lowercase())).collect();
-    let members = cfg.rules.iter().enumerate().flat_map(|(i, r)| {
-        std::iter::once((format!("rules[{i}]"), Cow::Borrowed(r))).chain(
-            r.windows
-                .iter()
-                .enumerate()
-                .map(move |(j, v)| (format!("rules[{i}].windows[{j}]"), Cow::Owned(own_keys(r, v)))),
-        )
-    });
-    for (path, r) in members {
+    let members =
+        cfg.rules.iter().enumerate().flat_map(|(i, r)| {
+            std::iter::once((format!("rules[{i}]"), Cow::Borrowed(r), None)).chain(r.windows.iter().enumerate().map(
+                move |(j, v)| (format!("rules[{i}].windows[{j}]"), Cow::Owned(own_keys(r, v)), Some(variant_keys(v))),
+            ))
+        });
+    for (path, r, own) in members {
         let r = r.as_ref();
+        let start = c.out.len();
         if let Some(WorkspaceRef::Name(n)) = &r.workspace
             && !names.contains(&n.to_lowercase())
         {
@@ -284,7 +283,43 @@ fn rules(c: &mut Checker, cfg: &Config) {
         }
         stack_group(c, &path, r);
         scratchpad(c, &path, r);
+        // A variant's diagnostics name only keys it sets itself: one about a key it takes from
+        // its app (e.g. the app's `action` with its `scratchpad`) is reported once, for the app.
+        if let Some(keys) = &own {
+            let prefix = format!("{path}.");
+            let mut k = 0;
+            c.out.retain(|d| {
+                k += 1;
+                k <= start
+                    || d.path
+                        .strip_prefix(&prefix)
+                        .is_none_or(|key| keys.iter().any(|own| key == *own || key.starts_with(&format!("{own}."))))
+            });
+        }
     }
+}
+
+/// The keys a window variant sets (its conditions and name aside).
+fn variant_keys(v: &WindowVariant) -> Vec<&'static str> {
+    [
+        ("action", v.action.is_some()),
+        ("workspace", v.workspace.is_some()),
+        ("monitor", v.monitor.is_some()),
+        ("enforce", v.enforce.is_some()),
+        ("slot", v.slot.is_some()),
+        ("stack", v.stack.is_some()),
+        ("geometry", v.geometry.is_some()),
+        ("sticky", v.sticky.is_some()),
+        ("scratchpad", v.scratchpad.is_some()),
+        ("follow", v.follow.is_some()),
+        ("transparency", v.transparency.is_some()),
+        ("border", v.border.is_some()),
+        ("titlebar", v.titlebar.is_some()),
+        ("options", !v.options.is_empty()),
+    ]
+    .into_iter()
+    .filter_map(|(key, set)| set.then_some(key))
+    .collect()
 }
 
 /// The keys a window variant sets, as a rule without conditions, so that the checks of a rule's
@@ -294,7 +329,8 @@ fn rules(c: &mut Checker, cfg: &Config) {
 /// `scratchpad`. So a variant's `stack` is pointed out for an app that floats, and its `slot` for
 /// an app in the scratchpad.
 fn own_keys(rule: &Rule, v: &WindowVariant) -> Rule {
-    let floats = v.geometry.is_some() || v.sticky.is_some() || v.scratchpad.is_some();
+    // As `Rule::effective_action` decides it: `sticky = false` or `scratchpad = false` float nothing.
+    let floats = v.geometry.is_some() || v.sticky == Some(true) || v.scratchpad == Some(true);
     Rule {
         action: v.action.or(if floats { None } else { rule.action }),
         workspace: v.workspace.clone(),
@@ -1666,6 +1702,17 @@ workspace = 0"
              geometry = { width = \"50%\", height = \"50%\" }\n",
         );
         assert!(w.is_empty(), "{w:?}");
+        // P15v2-N1: a warning about the app's own keys is reported once, not again per variant.
+        let w = warnings(
+            "[[rules]]\nexe = \"a.exe\"\naction = \"tile\"\nscratchpad = true\n\
+             [[rules.windows]]\nclass = \"X\"\nborder = false\n[[rules.windows]]\nclass = \"Y\"\nborder = false\n",
+        );
+        assert!(w.len() == 1 && w[0].contains("rules[0].action"), "{w:?}");
+        // P15v2-N2: `scratchpad = false` floats nothing; the app's `ignore` still counts.
+        let w = warnings(
+            "[[rules]]\nexe = \"a.exe\"\naction = \"ignore\"\n[[rules.windows]]\nclass = \"X\"\nscratchpad = false\nstack = \"s\"\n",
+        );
+        assert!(w.len() == 1 && w[0].contains("rules[0].windows[0].stack"), "{w:?}");
     }
 
     /// A rule geometry in pixels so small that percent was probably meant (`99` instead of
