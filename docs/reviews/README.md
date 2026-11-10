@@ -40,6 +40,7 @@ abgelegt und begründet die vergebene Note.
 | 3 – Windows-Daemon (Nachtrag, kurz: geänderte Regeln gelten für offene Fenster) | 11 | 8.6 | **bestanden** | [phase-3-attempt-11.md](phase-3-attempt-11.md) |
 | 3 – Windows-Daemon (Nachprüfung: P3v11-N1 bis N3) | 12 | 8.9 | **bestanden** | [phase-3-attempt-12.md](phase-3-attempt-12.md) |
 | 3 – Windows-Daemon (Nachtrag, kurz: Transparenz ohne bleibendes Layering, Desktop-Symbole auf dem erhöhten Desktop; mitgeprüft Phase 5: `nebula`-Helligkeit, Phase 10) | 13 | 8.6 | **bestanden** | [phase-3-attempt-13.md](phase-3-attempt-13.md) |
+| 3 – Windows-Daemon (Nachprüfung: P3v13-N1 bis N6) | 14 | 9.0 | **bestanden** | [phase-3-attempt-14.md](phase-3-attempt-14.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
@@ -239,9 +240,15 @@ abgelegt und begründet die vergebene Note.
   Wallpaper (jetzt trägt der von der Shell geschichtete `SHELLDLL_DefView` den Alpha-Wert; vom
   Auftraggeber geprüft); `nebula` driftete durch das Rauschen, die Helligkeit des ganzen Bildes
   schwankte um den Faktor 3 bis 5 (jetzt Kreisbahnen an Ort und Stelle). P3v13-N1 (Mittel: ein
-  beim Stopp hängendes Fenster blieb dauerhaft geschichtet) und P3v13-N2 bis N6 sind danach
-  behoben, Nachprüfung folgt. Die Tests des Reviewers stehen in `daemon/src/win/worker.rs`,
-  `daemon/src/win/icons.rs`, `daemon/src/manager/sim.rs` und `fx/src/win/brightness_tests.rs`.
+  beim Stopp hängendes Fenster blieb dauerhaft geschichtet) und P3v13-N2 bis N6 sind in
+  `daafafd`/`68de459` behoben, in Versuch 14 nachgeprüft (9.0, bestanden; N5 nur dokumentiert).
+  Die niedrigen Befunde aus Versuch 14 sind danach behoben, nicht nachgeprüft: P3v14-N1 und N2
+  (ein Fenster, das nicht antwortet, bekommt sofort Alpha 254 statt durchscheinend zu bleiben;
+  vor dem Entfernen des Stils kein Alpha 255 mehr) und P3v14-N3 (engere Grenzen im
+  Helligkeitstest; die Simulation meldet ein gelistetes Fenster, das bei voller Deckkraft
+  geschichtet ist). Die Tests der Reviewer stehen in `daemon/src/win/worker.rs`,
+  `daemon/src/win/icons.rs`, `daemon/src/manager/sim.rs` und `fx/src/win/brightness_tests.rs`
+  sowie in `review-tests/phase-3-attempt-14.rs`.
   Offen: Klick, Ziehen und Umbenennen der Symbole auf dem erhöhten Desktop sowie ein mögliches
   Aufblitzen von GPU-Fenstern beim Fokuswechsel (Checkliste in `HANDOFF.md`).
 - **Nachträge am 16.10.2026 nach Meldungen des Auftraggebers:**
