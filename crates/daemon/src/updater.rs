@@ -25,12 +25,20 @@
 //!    ZIP, a development build) is never replaced: the dialog offers the release page instead.
 //!
 //! What a check found survives restarts in `update.json` in the data directory, so the tray
-//! entry is back at once and a version is announced only once. The thread's decisions are a
+//! entry is back at once and a version is announced only once. Every process of the user can
+//! write that file, so a release read back from it is used only if it names exactly the files
+//! of its tag ([`ReleaseInfo::is_genuine`]); it is checked again before an installation.
+//!
+//! The installer never inherits the rights of an elevated Tessera: it is started with the
+//! user's normal rights, so Windows always asks for administrator rights ([`System::install`]),
+//! and an elevated Tessera refuses `install-update` from processes that are not elevated
+//! (`Manager::authorize_update`). The thread's decisions are a
 //! plain state machine ([`Updater`]) over the [`Http`], [`Clock`] and [`System`] traits, tested
 //! without a network.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -38,8 +46,8 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tessera_config::update::{
-    CHECKSUM_FILE, MAX_API_SIZE, MAX_CHECKSUM_SIZE, MAX_INSTALLER_SIZE, RELEASES_API_URL, RELEASES_PAGE, ReleaseInfo,
-    UpdateActivity, UpdateChannel, UpdateConfig, UpdateStatus, Version, expected_sha256, select_release,
+    CHECKSUM_FILE, MAX_API_SIZE, MAX_CHECKSUM_SIZE, MAX_INSTALLER_SIZE, RELEASES_API_URL, RELEASES_PAGE, REPOSITORY,
+    ReleaseInfo, UpdateActivity, UpdateChannel, UpdateConfig, UpdateStatus, Version, expected_sha256, select_release,
 };
 
 use crate::community::{self, Clock, Http, HttpRequest, Schedule};
@@ -86,10 +94,12 @@ pub trait System: Send {
     fn confirm(&mut self, release: &ReleaseInfo, current: &str, installable: bool) -> Choice;
     /// Opens a web page in the default browser.
     fn open_page(&mut self, url: &str);
-    /// Runs the installer, writing its log to `log`, and waits for it: returns its exit code.
-    /// (When the installation succeeds, the installer usually closes Tessera before this
-    /// returns.)
-    fn install(&mut self, msi: &Path, log: &Path) -> Result<i32, String>;
+    /// Runs the installer with the user's normal rights (also when Tessera runs elevated: Windows
+    /// asks for administrator rights), writing its log to `log`, and waits for it: returns its
+    /// exit code. The file must still have the SHA-256 checksum `sha256` (lower case hex) when
+    /// the installer starts, and must not change until it ended. (When the installation
+    /// succeeds, the installer usually closes Tessera before this returns.)
+    fn install(&mut self, msi: &Path, log: &Path, sha256: &str) -> Result<i32, String>;
 }
 
 /// The system of this platform.
@@ -119,7 +129,7 @@ impl System for Unsupported {
         Choice::Later
     }
     fn open_page(&mut self, _: &str) {}
-    fn install(&mut self, _: &Path, _: &Path) -> Result<i32, String> {
+    fn install(&mut self, _: &Path, _: &Path, _: &str) -> Result<i32, String> {
         Err("updates are only installed on Windows".into())
     }
 }
@@ -183,6 +193,8 @@ pub struct Updater {
     status: UpdateStatus,
     shared: Arc<Mutex<UpdateStatus>>,
     notify: Box<dyn FnMut(UpdateNotice) + Send>,
+    /// Set by [`Handle`] when it sent an installation request, cleared once it was carried out.
+    install_pending: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for Updater {
@@ -233,7 +245,13 @@ impl Updater {
             saved = SavedState::default();
         }
         // After an update (or a change of the channel) the release found may no longer be newer.
-        if saved.release.as_ref().is_some_and(|r| !offered(r, &parsed, config.channel)) {
+        // A release that names other files than those of its tag was not written by Tessera.
+        if let Some(r) = &saved.release
+            && (!offered(r, &parsed, config.channel) || !r.is_genuine())
+        {
+            if !r.is_genuine() {
+                tracing::warn!(path = %paths.state.display(), "the release in the update state is not used");
+            }
             saved.release = None;
         }
         let now = clock.now();
@@ -257,6 +275,7 @@ impl Updater {
             status,
             shared,
             notify,
+            install_pending: Arc::default(),
         };
         if let Some(r) = &updater.saved.release {
             (updater.notify)(UpdateNotice { available: Some(r.version.clone()), announce: false });
@@ -385,6 +404,10 @@ impl Updater {
                 "GitHub refused the request (status {}); the limit of requests per hour may be reached",
                 response.status
             )),
+            404 => Err(format!(
+                "GitHub does not know the releases of {REPOSITORY} (status 404): the repository is not public or \
+                 was renamed"
+            )),
             status => Err(format!("GitHub answered with status {status}")),
         }
     }
@@ -392,7 +415,13 @@ impl Updater {
     /// Installs the release offered: after asking (`confirmed` is `None`, from the tray) or
     /// because the user confirmed `confirmed` elsewhere.
     pub fn install(&mut self, confirmed: Option<String>) {
-        let Some(release) = self.saved.release.clone() else {
+        self.try_install(confirmed);
+        self.status.installs += 1;
+        self.set_activity(UpdateActivity::Idle);
+    }
+
+    fn try_install(&mut self, confirmed: Option<String>) {
+        let Some(release) = self.saved.release.clone().filter(ReleaseInfo::is_genuine) else {
             self.status.install_error = Some("no update is available".into());
             self.publish();
             return;
@@ -405,7 +434,11 @@ impl Updater {
             return;
         }
         let installable = self.status.installable;
-        if confirmed.is_none() {
+        if confirmed.is_some() {
+            // Confirmed elsewhere: a confirmation sent before an installation that failed or was
+            // cancelled does not count for the next one.
+            self.status.install_error = None;
+        } else {
             self.set_activity(UpdateActivity::Asking);
             let choice = self.system.confirm(&release, &self.status.current, installable);
             self.set_activity(UpdateActivity::Idle);
@@ -432,7 +465,6 @@ impl Updater {
             tracing::warn!(version = %release.version, error = %e, "the update was not installed");
         }
         self.status.install_error = result.err();
-        self.set_activity(UpdateActivity::Idle);
     }
 
     fn download_and_install(&mut self, release: &ReleaseInfo) -> Result<(), String> {
@@ -486,7 +518,7 @@ impl Updater {
         let log = self.paths.downloads.join(format!("install-{}.log", release.version));
         self.set_activity(UpdateActivity::Installing);
         tracing::info!(version = %release.version, installer = %path.display(), "installing the update");
-        match self.system.install(&path, &log)? {
+        match self.system.install(&path, &log, &expected)? {
             0 => {
                 tracing::info!(version = %release.version, "the update was installed");
                 Ok(())
@@ -514,6 +546,9 @@ impl Updater {
                 }
             }
         }
+        if name.contains(['/', '\\', ':']) || name.starts_with('.') {
+            return Err(format!("'{name}' is not a file name"));
+        }
         let path = dir.join(name);
         std::fs::write(&path, data).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         Ok(path)
@@ -523,7 +558,10 @@ impl Updater {
         match cmd {
             Cmd::Configure(config) => self.configure(config),
             Cmd::Check => self.check(),
-            Cmd::Install(confirmed) => self.install(confirmed),
+            Cmd::Install(confirmed) => {
+                self.install(confirmed);
+                self.install_pending.store(false, Ordering::SeqCst);
+            }
         }
     }
 
@@ -553,6 +591,8 @@ impl Updater {
 pub struct Handle {
     commands: Sender<Cmd>,
     shared: Arc<Mutex<UpdateStatus>>,
+    /// An installation request was sent and not yet carried out (one at a time).
+    install_pending: Arc<AtomicBool>,
 }
 
 impl Handle {
@@ -572,6 +612,9 @@ impl Handle {
     }
 
     fn idle(&self) -> Result<UpdateStatus, String> {
+        if self.install_pending.load(Ordering::SeqCst) {
+            return Err("an update is being installed".into());
+        }
         let status = self.status();
         match status.activity {
             UpdateActivity::Asking => Err("the update dialog is open".into()),
@@ -586,12 +629,24 @@ impl Handle {
         self.send(Cmd::Check)
     }
 
+    /// Sends an installation request unless one is on its way.
+    fn send_install(&self, confirmed: Option<String>) -> Result<(), String> {
+        if self.install_pending.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            return Err("an update is being installed".into());
+        }
+        let sent = self.send(Cmd::Install(confirmed));
+        if sent.is_err() {
+            self.install_pending.store(false, Ordering::SeqCst);
+        }
+        sent
+    }
+
     /// Asks (the tray) whether to install the release offered.
     pub fn ask(&self) -> Result<(), String> {
         if self.idle()?.available.is_none() {
             return Err("no update is available".into());
         }
-        self.send(Cmd::Install(None))
+        self.send_install(None)
     }
 
     /// Installs `version`, which the user confirmed (`tesserac update install`, the settings
@@ -610,7 +665,7 @@ impl Handle {
                 release.version, release.page
             ));
         }
-        self.send(Cmd::Install(Some(version.to_owned())))?;
+        self.send_install(Some(version.to_owned()))?;
         Ok(format!("downloading Tessera {version}; the installer starts once it is verified"))
     }
 }
@@ -630,15 +685,19 @@ pub fn spawn(
     let current = current.to_owned();
     let shared: Arc<Mutex<UpdateStatus>> = Arc::default();
     let thread_shared = Arc::clone(&shared);
+    let install_pending: Arc<AtomicBool> = Arc::default();
+    let thread_pending = Arc::clone(&install_pending);
     std::thread::Builder::new().name("tessera-updater".into()).spawn(move || {
         let run = AssertUnwindSafe(|| {
-            Updater::new(http, clock, system, paths, config, &current, thread_shared, notify).run(&receiver);
+            let mut updater = Updater::new(http, clock, system, paths, config, &current, thread_shared, notify);
+            updater.install_pending = thread_pending;
+            updater.run(&receiver);
         });
         if catch_unwind(run).is_err() {
             tracing::error!("the updater stopped after an internal error");
         }
     })?;
-    Ok(Handle { commands, shared })
+    Ok(Handle { commands, shared, install_pending })
 }
 
 #[cfg(test)]

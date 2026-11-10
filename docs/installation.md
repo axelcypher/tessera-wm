@@ -282,8 +282,12 @@ cancel the administrator prompt, nothing changes and the update stays offered.
   a compromised release on GitHub.
 * Only a copy installed with the MSI updates itself. The portable zip and builds from source
   are told about new versions too, but get the release page instead of an installation.
-* An elevated Tessera (the scheduled task of [Running elevated](#running-elevated)) may come
-  back without administrator rights after the update, as below.
+* An elevated Tessera (the scheduled task of [Running elevated](#running-elevated)) starts the
+  installer with your normal rights as well, so Windows asks here too; it may come back without
+  administrator rights after the update, as below. While it runs elevated, `tesserac update
+  install` and the settings application need to run elevated too (or use the tray).
+* The checks need the releases on GitHub to be public. For a private repository GitHub answers
+  with 404 and `tesserac update status` says so; install new versions by hand then.
 * What a check found is kept in `%LOCALAPPDATA%\Tessera\update.json`, so a version is announced
   only once and the tray entry is back after a restart.
 

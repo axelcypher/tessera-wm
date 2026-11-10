@@ -109,8 +109,19 @@ abgelegt und begründet die vergebene Note.
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13-M1, N1–N4) | 2 | 9.0 | **bestanden** | [phase-13-attempt-2.md](phase-13-attempt-2.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13v2-N1 bis N3) | 3 | 9.1 | **bestanden** | [phase-13-attempt-3.md](phase-13-attempt-3.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13v3-N1) | 4 | 9.1 | **bestanden** | [phase-13-attempt-4.md](phase-13-attempt-4.md) |
+| 14 – Automatische Updates | 1 | 8.4 | nicht bestanden | [phase-14-attempt-1.md](phase-14-attempt-1.md) |
 
 ## Offene Punkte (Stand 16.10.2026)
+
+- **Phase 14 (Automatische Updates):** Versuch 1 mit 8.4 nicht bestanden. Behoben, Nachprüfung
+  in Versuch 2: P14-H1 (gespeichertes Release wird nur noch genutzt, wenn es genau die Dateien
+  seines Tags nennt; `install-update` von nicht erhöhten Clients wird bei erhöhtem Tessera
+  verweigert; der Installer startet immer mit normalen Rechten; das geprüfte MSI bleibt bis zum
+  Ende der Installation gegen Änderungen gesperrt), P14-N1 (nur eine Installationsanfrage zur
+  Zeit), P14-N2 (`installs`-Zähler, Warte-Logik der CLI), P14-N3 (Release-Seite bei Fehlern),
+  P14-N4 (Tests des Reviews übernommen, dazu Tests für Zähler, 404, Sperre der Datei). P14-M1:
+  das Repository ist privat; die Doku nennt die Voraussetzung, ein 404 wird erklärt. Ob das
+  Repository öffentlich wird, entscheidet der Auftraggeber.
 
 - **Phase 1:** Mit 8.5 bestanden. Die niedrigen Befunde sind nach dem Review in `4bcea24`
   behoben, nicht nachgeprüft: RV5-1 (nach Neustart oder Reload blieb ein nativ maximiertes,

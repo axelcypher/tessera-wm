@@ -40,7 +40,9 @@ every pull request, also on one from a branch of this repository: the pull reque
    repository it also attests the build provenance of the zip and the MSI
    ([below](#build-provenance)).
 
-Tessera's updater (`[update]`, see [configuration.md](configuration.md#update)) relies on this:
+Tessera's updater (`[update]`, see [configuration.md](configuration.md#update)) needs the
+repository to be public (it asks GitHub without credentials; a private repository answers 404)
+and relies on this:
 it offers the newest release whose tag is `v<version>` and that has the files
 `Tessera-<version>-windows-x64.msi` and `SHA256SUMS.txt`, and it compares versions by semantic
 versioning. Raise the version for every release (never publish a new build under a version

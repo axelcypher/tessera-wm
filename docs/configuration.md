@@ -320,7 +320,10 @@ enabled = false
 While `enabled` is locked to `false`, `tesserac update check` and `tesserac update install` are
 refused, the tray offers no update and the settings application shows the switch as locked.
 Installing an update needs administrator rights anyway (Windows asks; the installer is
-per-machine), so users without them cannot install one even when the checks are on.
+per-machine), so users without them cannot install one even when the checks are on. The checks
+need the releases of `axelcypher/tessera-wm` to be public: GitHub answers requests without
+sign-in for a private repository with 404, and Tessera reports that as the reason (it never
+sends credentials).
 
 ### Running elevated
 
@@ -336,9 +339,15 @@ never runs what the file asks for with its own rights:
   credentials) or was itself started elevated, nothing is started (an error is shown) rather
   than starting it with the wrong rights. To start a program elevated on purpose, use a launcher
   such as `gsudo` in the command.
+* **The installer of an update** is started with the user's normal rights too, so Windows asks
+  for administrator rights as it does for an unelevated Tessera.
 * Unelevated processes of the same user can still talk to Tessera. Requests from unelevated
-  clients for `exec`, `reload-configuration`, `load` and `save` are refused (`load`/`save` read
-  and write files with Tessera's rights); run `tesserac` from an elevated terminal for these.
+  clients for `exec`, `reload-configuration`, `load`, `save` and `install-update` are refused
+  (`load`/`save` read and write files with Tessera's rights); run `tesserac` from an elevated
+  terminal for these, or install an update from the tray menu.
+* What the updater keeps in `update.json` (the data directory is writable for the user's
+  processes) is used only if the release names exactly the files of its tag on GitHub, and the
+  verified installer stays locked against changes until the installation ended.
   The file watcher still applies a changed configuration.
 
 What remains is window management itself: an unelevated process that changes the file can change

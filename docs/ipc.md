@@ -110,7 +110,7 @@ Requests are objects with a `type`:
 | `{"type":"desktop-icons"}` | `json`: what Tessera does with the desktop icons (below) |
 | `{"type":"update-status"}` | `json`: the status of the automatic updates (below) |
 | `{"type":"check-for-update"}` | `ok` at once (the check runs in the background), or `error` while an update is being installed, while the machine policy switched the updates off, or when the updater is not running |
-| `{"type":"install-update","version":"0.2.1"}` | `ok` at once (download, verification and installation run in the background), or `error` when `version` is not the version offered, the copy was not installed with the installer, an installation runs already or the policy switched the updates off. The client asks the user first. |
+| `{"type":"install-update","version":"0.2.1"}` | `ok` at once (download, verification and installation run in the background), or `error` when `version` is not the version offered, the copy was not installed with the installer, an installation runs already, the policy switched the updates off, or Tessera runs elevated and the client does not. The client asks the user first. |
 
 `command` takes every command of the [command reference](commands.md) in komorebic syntax, e.g.
 `"move-to-workspace 2"`, `"focus-named-workspace \"my web\""` or `"exec wt.exe"`. Commands that
@@ -157,8 +157,9 @@ properties it would have to look at as well (see `[community_rules]` in
 newest release of the channel that is newer than `current`, `null` when there is none (or no
 check succeeded yet). `checks` counts the checks finished since Tessera started: after
 `check-for-update`, a client waits until it grows and `activity` is no longer `checking`, then
-reads `last_error`. After `install-update` it reads `install_error` once `activity` is `idle`
-again. `installable` is `false` for a copy that was not installed with the installer:
+reads `last_error` (a check that was already running when it asked finishes first). After
+`install-update` it waits until `installs` (requests carried out, also refused or cancelled
+ones) grows, or `activity` is `installing`, and reads `install_error`. `installable` is `false` for a copy that was not installed with the installer:
 
 ```json
 {"status":"json","value":{"current":"0.2.0","enabled":true,"locked":false,"channel":"stable",
@@ -168,7 +169,7 @@ again. `installable` is `false` for a copy that was not installed with the insta
  "installer_url":"https://github.com/axelcypher/tessera-wm/releases/download/v0.2.1/Tessera-0.2.1-windows-x64.msi",
  "installer_size":17240064,"checksums_url":"https://github.com/axelcypher/tessera-wm/releases/download/v0.2.1/SHA256SUMS.txt"},
  "last_check":1763632800,"next_check":1763654400,"last_error":null,"install_error":null,
- "downloaded":0,"total":null,"installable":true,"checks":1,
+ "downloaded":0,"total":null,"installable":true,"checks":1,"installs":0,
  "releases_page":"https://github.com/axelcypher/tessera-wm/releases"}}
 ```
 

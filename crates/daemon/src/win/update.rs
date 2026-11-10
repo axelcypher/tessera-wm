@@ -2,6 +2,7 @@
 //! installer, the dialog that asks before an update is installed, and `msiexec`.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use tessera_config::update::ReleaseInfo;
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
@@ -43,6 +44,34 @@ fn registered() -> bool {
         )
     };
     result.is_ok()
+}
+
+/// Opens `path` so that nobody can change or delete it while the handle is open (only reading is
+/// shared) and checks that its content has the SHA-256 checksum `sha256`.
+fn verified_open(path: &Path, sha256: &str) -> Result<std::fs::File, String> {
+    use sha2::{Digest as _, Sha256};
+    use std::io::Read as _;
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_SHARE_READ: u32 = 1;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 16];
+    loop {
+        let n = file.read(&mut buffer).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if actual != sha256 {
+        return Err(format!("{} changed after it was verified; it was not installed", path.display()));
+    }
+    Ok(file)
 }
 
 /// The text of the dialog.
@@ -112,11 +141,29 @@ impl System for WinUpdateSystem {
         }
     }
 
-    fn install(&mut self, msi: &Path, log: &Path) -> Result<i32, String> {
+    fn install(&mut self, msi: &Path, log: &Path, sha256: &str) -> Result<i32, String> {
+        // The file stays open without write or delete sharing until the installer ended: it cannot
+        // be swapped between the check below and the installation.
+        let _lock = verified_open(msi, sha256)?;
         // The full path: a msiexec.exe elsewhere on the PATH or in the working directory must not
-        // run with administrator rights.
+        // run.
         let system_root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
         let msiexec = system_root.join("System32").join("msiexec.exe");
+        if tessera_common::process::unelevated::current_process_elevated() {
+            // An elevated Tessera starts the installer with the user's normal rights (through the
+            // shell), so that Windows asks for administrator rights as it does otherwise.
+            let (msi, log) = (msi.display().to_string(), log.display().to_string());
+            let args = ["/i", msi.as_str(), "/passive", "/norestart", "/l*v", log.as_str()];
+            let mut child = tessera_common::process::unelevated::spawn_companion(&msiexec, &args)
+                .map_err(|e| format!("cannot start {} with normal rights: {e}", msiexec.display()))?;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(code)) => return Ok(code),
+                    Ok(None) => std::thread::sleep(Duration::from_millis(500)),
+                    Err(e) => return Err(format!("cannot wait for the installer: {e}")),
+                }
+            }
+        }
         let status = std::process::Command::new(&msiexec)
             .arg("/i")
             .arg(msi)
@@ -144,5 +191,26 @@ mod tests {
         assert!(text.starts_with("Tessera 0.2.1 is available. Installed is Tessera 0.2.0."), "{text}");
         assert!(text.contains('…') && text.contains("administrator rights"), "{text}");
         assert!(dialog_text(&release, "0.2.0", false).contains("release page"));
+    }
+
+    #[test]
+    fn the_installer_is_checked_and_locked() {
+        let dir = std::env::temp_dir().join(format!("tessera-win-update-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Tessera-0.2.1-windows-x64.msi");
+        std::fs::write(&path, b"installer").unwrap();
+        let actual: String = {
+            use sha2::{Digest as _, Sha256};
+            Sha256::digest(b"installer").iter().map(|b| format!("{b:02x}")).collect()
+        };
+        assert!(verified_open(&path, &"0".repeat(64)).is_err());
+        let lock = verified_open(&path, &actual).unwrap();
+        assert!(std::fs::write(&path, b"swapped").is_err(), "writing is refused while it is open");
+        assert!(std::fs::remove_file(&path).is_err(), "deleting is refused while it is open");
+        assert_eq!(std::fs::read(&path).unwrap(), b"installer", "reading is shared");
+        drop(lock);
+        std::fs::write(&path, b"swapped").unwrap();
+        assert!(verified_open(&path, &actual).unwrap_err().contains("changed after it was verified"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

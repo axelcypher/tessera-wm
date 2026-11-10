@@ -562,7 +562,9 @@ fn cmd_update_status(json: bool) -> Result<()> {
 }
 
 fn cmd_update_check() -> Result<()> {
-    let before = update_status()?.checks;
+    let status = update_status()?;
+    // A check that runs already finishes first; ours is the one after it.
+    let before = status.checks + u64::from(status.activity == UpdateActivity::Checking);
     expect_ok(send(&Request::CheckForUpdate)?)?;
     let deadline = std::time::Instant::now() + UPDATE_TIMEOUT;
     loop {
@@ -570,7 +572,7 @@ fn cmd_update_check() -> Result<()> {
         let status = update_status()?;
         if status.checks > before && status.activity != UpdateActivity::Checking {
             if let Some(e) = &status.last_error {
-                bail!("the check failed: {e}");
+                bail!("the check failed: {e}\nthe installers are also on {}", status.releases_page);
             }
             match &status.available {
                 Some(r) => outln!(
@@ -625,6 +627,7 @@ fn cmd_update_install(yes: bool) -> Result<()> {
             bail!("not installed (confirm with --yes when there is no terminal to ask on)");
         }
     }
+    let before = status.installs;
     if let Some(message) = expect_ok(send(&Request::InstallUpdate { version: release.version.clone() })?)? {
         errln!("{message}");
     }
@@ -632,19 +635,17 @@ fn cmd_update_install(yes: bool) -> Result<()> {
     loop {
         std::thread::sleep(Duration::from_millis(300));
         let status = update_status()?;
-        match status.activity {
-            UpdateActivity::Installing => {
-                outln!("the installer of Tessera {} runs; it closes Tessera and starts it again", release.version);
-                return Ok(());
+        if status.activity == UpdateActivity::Installing {
+            outln!("the installer of Tessera {} runs; it closes Tessera and starts it again", release.version);
+            return Ok(());
+        }
+        // Finished: the request was carried out (`installs` counts it).
+        if status.installs > before {
+            if let Some(e) = status.install_error {
+                bail!("the update was not installed: {e}");
             }
-            UpdateActivity::Idle => {
-                if let Some(e) = status.install_error {
-                    bail!("the update was not installed: {e}");
-                }
-                outln!("Tessera {} was installed", release.version);
-                return Ok(());
-            }
-            UpdateActivity::Downloading | UpdateActivity::Checking | UpdateActivity::Asking => {}
+            outln!("Tessera {} was installed", release.version);
+            return Ok(());
         }
         if std::time::Instant::now() >= deadline {
             bail!("the download has not finished yet; see `tesserac update status` later");

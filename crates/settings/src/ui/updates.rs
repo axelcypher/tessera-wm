@@ -105,6 +105,12 @@ pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         }
         if let Some(e) = &s.last_error {
             ui.label(RichText::new(format!("The last check failed: {e}")).color(widgets::warning()));
+            ui.horizontal(|ui| {
+                widgets::hint(ui, "A proxy or firewall may block it. The installers are also on the");
+                if ui.link("release page").clicked() {
+                    open_page(ctx, &s.releases_page);
+                }
+            });
         }
         if let Some(e) = &s.install_error {
             ui.label(RichText::new(format!("The update was not installed: {e}")).color(widgets::warning()));

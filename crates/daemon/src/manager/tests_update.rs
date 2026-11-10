@@ -43,6 +43,31 @@ fn the_status_is_answered_without_an_update_thread() {
     assert!(message.contains("not running"), "{message}");
 }
 
+/// An elevated Tessera does not install updates for processes that are not elevated.
+#[test]
+fn an_elevated_tessera_refuses_installations_from_unelevated_clients() {
+    let env = Env::new("update-elevated");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    d.elevated = true;
+    let mut m = env.manager(d);
+    m.start();
+    let medium =
+        tessera_ipc::Peer { pid: Some(42), elevated: Some(false), integrity: Some(tessera_ipc::Integrity::Medium) };
+    for peer in [medium, tessera_ipc::Peer::unknown()] {
+        let Response::Error { message } = ipc_from(&mut m, Request::InstallUpdate { version: "9.9.9".into() }, peer)
+        else {
+            panic!("expected an error")
+        };
+        assert!(message.contains("refused"), "{message}");
+    }
+    let high = tessera_ipc::Peer { pid: Some(43), elevated: Some(true), integrity: Some(tessera_ipc::Integrity::High) };
+    let Response::Error { message } = ipc_from(&mut m, Request::InstallUpdate { version: "9.9.9".into() }, high) else {
+        panic!("expected an error")
+    };
+    assert!(message.contains("not running"), "authorized, then refused for another reason: {message}");
+}
+
 /// A machine policy that switches the updates off refuses checks and installations and hides
 /// what was found.
 #[test]

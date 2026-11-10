@@ -1247,10 +1247,12 @@ impl<P: Platform> Manager<P> {
                 Ok(message) => Response::Ok { message: Some(message) },
                 Err(e) => Response::error(e),
             },
-            Request::InstallUpdate { version } => match self.install_update(&version) {
-                Ok(message) => Response::Ok { message: Some(message) },
-                Err(e) => Response::error(e),
-            },
+            Request::InstallUpdate { version } => {
+                match self.authorize_update(&call.peer).and_then(|()| self.install_update(&version)) {
+                    Ok(message) => Response::Ok { message: Some(message) },
+                    Err(e) => Response::error(e),
+                }
+            }
             Request::Subscribe => Response::error("subscriptions are handled by the IPC server"),
         };
         // Apply the effects before answering so that scripts observe the new state.
@@ -1728,6 +1730,20 @@ impl<P: Platform> Manager<P> {
             Ok(handle) => self.updater = Some(handle),
             Err(e) => tracing::warn!(error = %e, "cannot start the updater"),
         }
+    }
+
+    /// An elevated Tessera installs updates only on behalf of elevated clients or the tray: a
+    /// process without administrator rights must not start an installation as if it had them
+    /// (the installer runs with normal rights and Windows asks anyway, see
+    /// [`crate::updater::System::install`]).
+    fn authorize_update(&self, peer: &Peer) -> Result<(), String> {
+        if !self.platform.elevated() || peer.is_elevated() {
+            return Ok(());
+        }
+        tracing::warn!(pid = ?peer.pid, "refused install-update from an unelevated client");
+        Err("'install-update' was refused: Tessera runs elevated and the request comes from a process that is not \
+             elevated (run tesserac from an elevated terminal, or use the tray menu)"
+            .to_owned())
     }
 
     /// Whether the machine policy sets `[update] enabled`.

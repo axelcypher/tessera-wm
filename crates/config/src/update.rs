@@ -21,6 +21,8 @@ pub const RELEASES_API_URL: &str = "https://api.github.com/repos/axelcypher/tess
 pub const RELEASES_PAGE: &str = "https://github.com/axelcypher/tessera-wm/releases";
 /// Every download address must start with this (an asset of a release of [`REPOSITORY`]).
 pub const DOWNLOAD_PREFIX: &str = "https://github.com/axelcypher/tessera-wm/releases/download/";
+/// The page of a release starts with this.
+pub const RELEASE_PAGE_PREFIX: &str = "https://github.com/axelcypher/tessera-wm/releases/";
 /// The checksum file of a release.
 pub const CHECKSUM_FILE: &str = "SHA256SUMS.txt";
 /// Shortest accepted `interval_hours`.
@@ -195,6 +197,12 @@ pub fn installer_name(version: &str) -> String {
     format!("Tessera-{version}-windows-x64.msi")
 }
 
+/// The download address of the file `file` of the release tagged `tag`.
+#[must_use]
+pub fn download_url(tag: &str, file: &str) -> String {
+    format!("{DOWNLOAD_PREFIX}{tag}/{file}")
+}
+
 /// A release that is newer than the running version.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -221,6 +229,23 @@ pub struct ReleaseInfo {
     pub installer_size: u64,
     /// The download address of [`CHECKSUM_FILE`].
     pub checksums_url: String,
+}
+
+impl ReleaseInfo {
+    /// Whether the release names exactly what [`select_release`] accepts: a normalized version,
+    /// its tag `v<version>`, the installer [`installer_name`] and both files at
+    /// [`download_url`] of that tag, and a page of the repository. A release read back from the
+    /// updater's state file (which every process of the user can write) is used only then.
+    #[must_use]
+    pub fn is_genuine(&self) -> bool {
+        Version::parse(&self.version).is_ok_and(|v| v.to_string() == self.version)
+            && self.tag == format!("v{}", self.version)
+            && self.installer == installer_name(&self.version)
+            && self.installer_url == download_url(&self.tag, &self.installer)
+            && self.checksums_url == download_url(&self.tag, CHECKSUM_FILE)
+            && (self.page == RELEASES_PAGE || self.page.starts_with(RELEASE_PAGE_PREFIX))
+            && !self.page.chars().any(|c| c.is_whitespace() || c == '"')
+    }
 }
 
 /// A release in the GitHub API's answer (only the fields Tessera reads).
@@ -289,7 +314,8 @@ pub fn select_release(json: &[u8], channel: UpdateChannel, current: &Version) ->
         let name = version.to_string();
         let installer = installer_name(&name);
         let asset = |file: &str| {
-            r.assets.iter().find(|a| a.name == file && a.browser_download_url.starts_with(DOWNLOAD_PREFIX))
+            let url = download_url(&r.tag_name, file);
+            r.assets.iter().find(|a| a.name == file && a.browser_download_url == url)
         };
         let (Some(msi), Some(sums)) = (asset(&installer), asset(CHECKSUM_FILE)) else { continue };
         let info = ReleaseInfo {
@@ -297,7 +323,9 @@ pub fn select_release(json: &[u8], channel: UpdateChannel, current: &Version) ->
             tag: r.tag_name.clone(),
             name: r.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("Tessera {version}")),
             notes: cut(r.body.as_deref().unwrap_or("").trim(), MAX_NOTES_LEN),
-            page: if r.html_url.starts_with("https://github.com/") {
+            page: if r.html_url.starts_with(RELEASE_PAGE_PREFIX)
+                && !r.html_url.chars().any(|c| c.is_whitespace() || c == '"')
+            {
                 r.html_url.clone()
             } else {
                 RELEASES_PAGE.to_owned()
@@ -380,6 +408,9 @@ pub struct UpdateStatus {
     pub installable: bool,
     /// Checks finished since the daemon started (successful or not).
     pub checks: u64,
+    /// Installation requests finished since the daemon started (installed, failed, cancelled or
+    /// refused; `install_error` says which).
+    pub installs: u64,
     /// The web page of the releases.
     pub releases_page: String,
 }
@@ -479,6 +510,33 @@ mod tests {
     fn foreign_download_addresses_are_ignored() {
         let mut r = release("v0.2.1", false, false, true);
         r["assets"][0]["browser_download_url"] = "https://example.com/Tessera-0.2.1-windows-x64.msi".into();
+        assert_eq!(select(&[r], UpdateChannel::Stable, "0.2.0"), None);
+    }
+
+    #[test]
+    fn only_genuine_releases_are_trusted() {
+        let r = release("v0.2.1", false, false, true);
+        let json = serde_json::to_vec(&[r]).unwrap_or_default();
+        let Ok(Some(info)) = select_release(&json, UpdateChannel::Stable, &v("0.2.0")) else { panic!("offered") };
+        assert!(info.is_genuine());
+        let bad: [fn(&mut ReleaseInfo); 7] = [
+            |r| r.installer = "..\\evil.msi".into(),
+            |r| r.installer_url = "https://evil.example/Tessera-0.2.1-windows-x64.msi".into(),
+            |r| r.checksums_url = format!("{DOWNLOAD_PREFIX}v9.9.9/SHA256SUMS.txt"),
+            |r| r.tag = "v0.2.2".into(),
+            |r| r.version = "0.2.1+x".into(),
+            |r| r.page = "file:///C:/Windows/System32/cmd.exe".into(),
+            |r| r.page = format!("{RELEASE_PAGE_PREFIX}tag/v0.2.1 \"x"),
+        ];
+        for change in bad {
+            let mut r = info.clone();
+            change(&mut r);
+            assert!(!r.is_genuine(), "{r:?}");
+        }
+        // An asset of another tag is not accepted for this release.
+        let mut r = release("v0.2.1", false, false, true);
+        r["assets"][0]["browser_download_url"] =
+            format!("{DOWNLOAD_PREFIX}v0.1.0/Tessera-0.2.1-windows-x64.msi").into();
         assert_eq!(select(&[r], UpdateChannel::Stable, "0.2.0"), None);
     }
 
