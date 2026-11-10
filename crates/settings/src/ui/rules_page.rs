@@ -397,9 +397,30 @@ fn group_detail(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], app: &App, icon: 
     }
 }
 
+/// [`app_rules::combine`] for the rules as they are, remembered between frames: it tries every
+/// combination of the variants (up to 1 024), which need not happen 60 times a second.
+fn combine_cached(own: &[Value], members: &[usize]) -> Result<app_rules::Combined, String> {
+    type Cached = (Vec<Value>, Vec<usize>, Result<app_rules::Combined, String>);
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<Cached>> = const { std::cell::RefCell::new(None) };
+    }
+    LAST.with(|last| {
+        let mut last = last.borrow_mut();
+        if let Some((rules, m, result)) = last.as_ref()
+            && rules.as_slice() == own
+            && m.as_slice() == members
+        {
+            return result.clone();
+        }
+        let result = app_rules::combine(own, members);
+        *last = Some((own.to_vec(), members.to_vec(), result.clone()));
+        result
+    })
+}
+
 /// "N separate rules" with the button that combines them (or why it cannot).
 fn combine_banner(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], app: &App) {
-    let result = app_rules::combine(own, &app.rules);
+    let result = combine_cached(own, &app.rules);
     widgets::card(ui, |ui| {
         ui.label(format!("{} has {} separate rules.", app.name, app.rules.len()));
         widgets::help_line(

@@ -641,6 +641,13 @@ fn is_table_array(v: &Value) -> bool {
 /// A new item for a value that did not exist before.
 fn new_item(v: &Value, at_root: bool, place: Where, path: &KeyPath, ctx: &mut Ctx<'_>, next: &mut isize) -> Item {
     if place == Where::Nested {
+        // A list of tables (the window variants of a rule) one table per line, so that it stays
+        // readable; still inline, so it cannot end up under the wrong element.
+        if let Value::Array(a) = v
+            && is_table_array(v)
+        {
+            return Item::Value(new_inline_array(a));
+        }
         return Item::Value(to_edit_value(v));
     }
     match v {
@@ -738,7 +745,7 @@ mod tests {
             "# settings window\n[[rules.windows]]\ntitle = { starts_with = \"Einstellungen - \" }\naction = \"tile\"";
         assert!(out.contains(kept), "{out}");
         assert!(!out.contains("Popup"), "{out}");
-        assert!(out.contains("windows = [{ title = \"Find\", border = false }]"), "{out}");
+        assert!(out.contains("windows = [\n    { title = \"Find\", border = false },\n]"), "{out}");
         let back: Table = toml::from_str(&out).unwrap();
         assert_eq!(back["rules"][1]["windows"][0]["title"].as_str(), Some("Find"));
     }
