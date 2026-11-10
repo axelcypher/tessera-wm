@@ -111,8 +111,10 @@ fn course(
 type Case = (&'static str, &'static [(&'static str, f64)], (u32, u32), f32);
 
 /// Brightest over darkest at most, spread at most: what [`nebula_keeps_its_brightness`] allows.
-const MAX_RATIO: f64 = 1.6;
-const MAX_SPREAD: f64 = 0.09;
+const MAX_RATIO: f64 = 1.4;
+const MAX_SPREAD: f64 = 0.07;
+/// The least change of the picture per second, in levels (the slowest case moves 1.37).
+const MIN_MOTION: f64 = 0.5;
 
 /// `nebula` keeps its brightness over the range of its parameters: large clouds (`scale = 1.5`,
 /// an ultrawide and a 16:9 monitor), the default scale, the largest and the smallest clouds,
@@ -142,7 +144,7 @@ fn nebula_keeps_its_brightness() {
         if c.ratio > MAX_RATIO || c.spread > MAX_SPREAD {
             failures.push(format!("{label}: brightness changes by {:.2}x (spread {:.1} %)", c.ratio, c.spread * 100.0));
         }
-        if c.motion < 0.2 {
+        if c.motion < MIN_MOTION {
             failures.push(format!("{label}: the picture hardly moves ({:.2} levels/s)", c.motion));
         }
     }

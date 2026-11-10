@@ -341,23 +341,29 @@ fn set_alpha(layered: &mut HashSet<isize>, raw: isize, alpha: Option<u8>) -> boo
     true
 }
 
-/// Makes a window that Tessera made layered fully opaque and removes the layered style again
-/// (Windows' own advice for a layered window that is opaque again), once the window answers.
-/// Returns `false` if it does not: the window stays as it is and the command waits. It stays
-/// translucent on purpose: if Tessera stops before the window answers, the next start must still
-/// tell it from a window that uses layering itself, and only its translucency does
-/// ([`reset_alpha`]).
+/// Alpha of a window that should be opaque but does not answer yet: looks opaque, and its value
+/// below 255 still marks it as made translucent by Tessera (see [`make_opaque`]).
+const OPAQUE_WAITING: u8 = 254;
+
+/// Makes a window that Tessera made layered opaque and removes the layered style again (Windows'
+/// own advice for a layered window that is opaque again), once the window answers. Returns
+/// `false` if it does not: it gets [`OPAQUE_WAITING`] at once (an attribute change, no message)
+/// and the command waits. Never full opacity while still layered: if Tessera stops before the
+/// window answers, the next start must still tell it from a window that uses layering itself, and
+/// only an alpha below 255 does ([`reset_alpha`]).
 fn make_opaque(layered: &mut HashSet<isize>, raw: isize) -> bool {
     let h = hwnd(raw);
     if !responsive(h) {
+        // SAFETY: attribute change on a window handle that may be stale (fails harmlessly then);
+        // sends the window no message.
+        let _ = unsafe { SetLayeredWindowAttributes(h, COLORREF(0), OPAQUE_WAITING, LWA_ALPHA) };
         return false;
     }
-    // SAFETY: attribute and style changes on a window handle that may be stale (the calls then
-    // fail harmlessly). SetWindowLongPtrW sends WM_STYLECHANGING/WM_STYLECHANGED and could block
-    // on a window that stops responding right after the check: that is why this runs on the
-    // worker thread. RedrawWindow only invalidates (no RDW_UPDATENOW/RDW_ERASENOW).
+    // SAFETY: style changes on a window handle that may be stale (the calls then fail
+    // harmlessly). SetWindowLongPtrW sends WM_STYLECHANGING/WM_STYLECHANGED and could block on a
+    // window that stops responding right after the check: that is why this runs on the worker
+    // thread. RedrawWindow only invalidates (no RDW_UPDATENOW/RDW_ERASENOW).
     unsafe {
-        let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
         layered.remove(&raw);
         if !IsWindow(Some(h)).as_bool() {
             return true;
@@ -658,9 +664,9 @@ mod tests {
         assert!(layered.is_empty());
     }
 
-    /// P3v13-N1: a window that does not answer stays as it is, translucent, also over a stop:
-    /// the next start still knows it as Tessera's by its translucency, and once it answers it is
-    /// opaque and no longer layered.
+    /// P3v13-N1, P3v14-N1: a window that does not answer looks opaque at once but keeps an alpha
+    /// below 255, also over a stop: the next start still knows it as Tessera's by that, and once
+    /// it answers it is no longer layered.
     #[test]
     fn a_window_that_does_not_answer_is_unlayered_once_it_does() {
         use std::sync::mpsc::channel;
@@ -709,15 +715,15 @@ mod tests {
         assert!(set_alpha(&mut layered, raw, Some(110)));
         busy_tx.send(()).unwrap();
         busy_ack_rx.recv().unwrap();
-        // Focused while busy (and Tessera stops): nothing changes.
+        // Focused while busy (and Tessera stops): opaque to the eye, still layered and marked.
         assert!(!set_alpha(&mut layered, raw, None));
-        assert_eq!(alpha(raw), Some(110));
+        assert_eq!(alpha(raw), Some(OPAQUE_WAITING));
         assert!(layered_now(raw));
-        // The next start: translucent, so Tessera's; adopted while the window is still busy.
+        // The next start: alpha below 255, so Tessera's; adopted while the window is still busy.
         let mut next = HashSet::new();
         assert!(!reset_alpha(&mut next, raw));
         assert!(next.contains(&raw));
-        assert_eq!(alpha(raw), Some(110));
+        assert_eq!(alpha(raw), Some(OPAQUE_WAITING));
         // It answers again: the retry finishes the job.
         answer_tx.send(()).unwrap();
         assert!(reset_alpha(&mut next, raw));

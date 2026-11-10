@@ -150,6 +150,9 @@ use crate::style_queue::StyleQueue;
 
 /// Number of window handles applications use (handles are reused).
 const SLOTS: u8 = 8;
+/// The alpha the style worker gives a window that should be opaque but does not answer yet
+/// (`win::worker::OPAQUE_WAITING`).
+const OPAQUE_WAITING: u8 = 254;
 /// The desktop window (`Progman`, explorer.exe): activated by `FocusDesktop`.
 const DESKTOP: WindowId = WindowId(1);
 /// The taskbar (`Shell_TrayWnd`).
@@ -1429,9 +1432,10 @@ impl Sim {
             }
             (Some(o), StyleOp::Alpha(None)) => {
                 if exec.layered.contains(&w) {
-                    // Opaque and no longer layered once the window answers; until then it stays
-                    // translucent (so that a later start still knows it as Tessera's).
+                    // No longer layered once the window answers; until then it looks opaque with
+                    // an alpha below 255 (so that a later start still knows it as Tessera's).
                     if o.hung {
+                        o.alpha = OPAQUE_WAITING;
                         return false;
                     }
                     o.alpha = 255;
@@ -1446,6 +1450,7 @@ impl Sim {
                 if exec.layered.contains(&w) || (o.layered && o.alpha < 255) {
                     exec.layered.insert(w);
                     if o.hung {
+                        o.alpha = OPAQUE_WAITING;
                         return false;
                     }
                     o.alpha = 255;
@@ -2154,6 +2159,11 @@ fn check_restored(sim: &Sim, recovery: Option<&RecoveryState>, context: &str) {
             && !listed(recovery.map(|r| &r.captionless), o)
         {
             problems.push(format!("{w} is still without its title bar: {}", o.describe()));
+        }
+        // A listed window still layered must keep an alpha below 255: at full opacity the next
+        // start could not tell it from a window that uses layering itself (P3v13-N1).
+        if o.layered && o.alpha == 255 && !o.alpha_waived && listed(recovery.map(|r| &r.transparent), o) {
+            problems.push(format!("{w} is layered at full opacity, unknown to the next start: {}", o.describe()));
         }
         if o.alpha < 255 && !o.alpha_waived && listed(recovery.map(|r| &r.transparent), o) {
             continue;
