@@ -253,7 +253,7 @@ fn rules(c: &mut Checker, cfg: &Config) {
             r.windows
                 .iter()
                 .enumerate()
-                .map(move |(j, v)| (format!("rules[{i}].windows[{j}]"), Cow::Owned(own_keys(v)))),
+                .map(move |(j, v)| (format!("rules[{i}].windows[{j}]"), Cow::Owned(own_keys(r, v)))),
         )
     });
     for (path, r) in members {
@@ -287,11 +287,16 @@ fn rules(c: &mut Checker, cfg: &Config) {
     }
 }
 
-/// The keys a window variant sets, as a rule without conditions: the checks of a rule's keys
-/// apply to them (keys the variant takes from its rule are checked with the rule).
-fn own_keys(v: &WindowVariant) -> Rule {
+/// The keys a window variant sets, as a rule without conditions, so that the checks of a rule's
+/// keys apply to them (keys the variant takes from its rule are checked with the rule). The
+/// behaviour comes from the rule where the variant keeps it: the rule's action unless the variant
+/// sets one (or floats its windows with a `geometry`, `sticky` or `scratchpad`), and the rule's
+/// `scratchpad`. So a variant's `stack` is pointed out for an app that floats, and its `slot` for
+/// an app in the scratchpad.
+fn own_keys(rule: &Rule, v: &WindowVariant) -> Rule {
+    let floats = v.geometry.is_some() || v.sticky.is_some() || v.scratchpad.is_some();
     Rule {
-        action: v.action,
+        action: v.action.or(if floats { None } else { rule.action }),
         workspace: v.workspace.clone(),
         monitor: v.monitor.clone(),
         enforce: v.enforce.unwrap_or_default(),
@@ -299,7 +304,7 @@ fn own_keys(v: &WindowVariant) -> Rule {
         stack: v.stack.clone(),
         geometry: v.geometry.clone(),
         sticky: v.sticky,
-        scratchpad: v.scratchpad,
+        scratchpad: v.scratchpad.or(rule.scratchpad),
         follow: v.follow,
         transparency: v.transparency,
         border: v.border,
@@ -1630,31 +1635,15 @@ workspace = 0"
     #[test]
     fn window_variants_are_checked() {
         let e = errors(
-            "[[rules]]
-exe = \"a.exe\"
-[[rules.windows]]
-title = \"x\"
-[[rules.windows]]
-action = \"float\"
-             [[rules.windows]]
-title = { regex = \"(\" }
-",
+            "[[rules]]\nexe = \"a.exe\"\n[[rules.windows]]\ntitle = \"x\"\n[[rules.windows]]\naction = \"float\"\n\
+             [[rules.windows]]\ntitle = { regex = \"(\" }\n",
         );
         assert_eq!(e.len(), 2, "{e:?}");
         assert!(e[0].contains("rules[0].windows[1]") && e[0].contains("no condition"), "{e:?}");
         assert!(e[1].contains("rules[0].windows[2]") && e[1].contains("invalid title regex"), "{e:?}");
         let w = warnings(
-            "[general]
-default_workspaces = [\"main\"]
-[[rules]]
-exe = \"a.exe\"
-workspace = \"main\"
-windows_match = \"first\"
-             [[rules.windows]]
-title = \"Settings\"
-scratchpad = true
-slot = 0
-",
+            "[general]\ndefault_workspaces = [\"main\"]\n[[rules]]\nexe = \"a.exe\"\nworkspace = \"main\"\n\
+             windows_match = \"first\"\n[[rules.windows]]\ntitle = \"Settings\"\nscratchpad = true\nslot = 0\n",
         );
         assert_eq!(w.len(), 2, "{w:?}");
         assert!(w[0].contains("rules[0].windows_match"), "{w:?}");
@@ -1662,15 +1651,21 @@ slot = 0
             w[1].contains("rules[0].windows[0].slot") && w[1].contains("scratchpad"),
             "the variant's own keys: {w:?}"
         );
-        let w = warnings(
-            "[[rules]]
-exe = \"a.exe\"
-[[rules.windows]]
-class = \"Popup\"
-workspace = \"nowhere\"
-",
-        );
+        let w = warnings("[[rules]]\nexe = \"a.exe\"\n[[rules.windows]]\nclass = \"Popup\"\nworkspace = \"nowhere\"\n");
         assert!(w.len() == 1 && w[0].contains("rules[0].windows[0].workspace"), "{w:?}");
+        // The app's behaviour counts where the variant keeps it.
+        let w = warnings(
+            "[[rules]]\nexe = \"a.exe\"\naction = \"float\"\n[[rules.windows]]\nclass = \"X\"\nstack = \"s\"\n",
+        );
+        assert!(w.len() == 1 && w[0].contains("rules[0].windows[0].stack"), "{w:?}");
+        let w = warnings("[[rules]]\nexe = \"a.exe\"\nscratchpad = true\n[[rules.windows]]\nclass = \"X\"\nslot = 1\n");
+        assert!(w.len() == 1 && w[0].contains("rules[0].windows[0].slot"), "{w:?}");
+        // A variant's geometry floats its windows: no "ignored with tile" for an app that tiles.
+        let w = warnings(
+            "[[rules]]\nexe = \"a.exe\"\naction = \"tile\"\n[[rules.windows]]\nclass = \"X\"\n\
+             geometry = { width = \"50%\", height = \"50%\" }\n",
+        );
+        assert!(w.is_empty(), "{w:?}");
     }
 
     /// A rule geometry in pixels so small that percent was probably meant (`99` instead of

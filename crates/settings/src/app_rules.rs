@@ -625,7 +625,9 @@ pub fn combine(rules: &[Value], members: &[usize]) -> Result<Combined, String> {
     for (_, t) in &defaults {
         for (k, v) in *t {
             match k.as_str() {
-                "name" | "exe" | "path" | "enforce" => {}
+                // `windows_match` of a rule without variants has no effect; in the combined rule
+                // it would decide which of the variants apply.
+                "name" | "exe" | "path" | "enforce" | "windows_match" => {}
                 "options" => {
                     for o in v.as_array().into_iter().flatten() {
                         if !options.contains(o) {
@@ -654,6 +656,8 @@ pub fn combine(rules: &[Value], members: &[usize]) -> Result<Combined, String> {
         let mut v: Table = (*t).clone();
         v.remove("exe");
         v.remove("path");
+        // Not a key of a variant (and without effect in a rule without variants).
+        v.remove("windows_match");
         if placed(&v) && !v.contains_key("enforce") && app_always {
             v.insert("enforce".into(), Value::String("initial".into()));
         }
@@ -909,6 +913,28 @@ mod tests {
 
     fn combine_text(text: &str, members: &[usize]) -> Result<Combined, String> {
         combine(&rules(text), members)
+    }
+
+    /// P15-M1, P15-N1: `windows_match` of a flat rule has no effect; it is neither taken into
+    /// the combined rule (where it would apply only the first matching variant) nor kept in a
+    /// variant (which does not accept the key).
+    #[test]
+    fn combining_drops_windows_match_of_flat_rules() {
+        let c = combine_text(
+            "[[rules]]\nexe = \"app.exe\"\nwindows_match = \"first\"\n\
+             [[rules]]\nexe = \"app.exe\"\ntitle = { contains = \"A\" }\nborder = false\nwindows_match = \"first\"\n\
+             [[rules]]\nexe = \"app.exe\"\ntitle = { contains = \"B\" }\naction = \"float\"\n",
+            &[0, 1, 2],
+        )
+        .unwrap();
+        assert!(!c.table.contains_key("windows_match"), "{:?}", c.table);
+        let rule: tessera_core::rules::Rule = Value::Table(c.table.clone()).try_into().unwrap();
+        assert_eq!(rule.windows_match, tessera_core::rules::WindowsMatch::All);
+        // A window matching both variants gets both, as with the flat rules.
+        let set = tessera_core::rules::RuleSet::compile(std::slice::from_ref(&rule)).unwrap();
+        let w = tessera_core::WindowInfo { exe: "app.exe".into(), title: "A B".into(), ..Default::default() };
+        let o = set.evaluate(&w);
+        assert_eq!((o.border, o.action), (false, Some(tessera_core::rules::RuleAction::Float)));
     }
 
     #[test]

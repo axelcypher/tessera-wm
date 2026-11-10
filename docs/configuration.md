@@ -750,6 +750,8 @@ workspace = "Chrome"
   difference: **within one rule, a variant's action replaces the rule's action, also
   `ignore`** (`exe = "Foo.exe"`, `action = "ignore"` with a variant that tiles the main window by
   its class ignores every other window of Foo). An `ignore` of *another* rule still wins.
+  Likewise `action = "manage"` of the rule no longer takes skipped windows (popups, tool
+  windows) for a variant that sets another action; a variant without an action keeps it.
 * `windows_match = "first"` applies only the first variant that matches the window (the rule
   itself still applies); later variants are skipped for it, like the "stop" of a mail filter.
 * A variant that sets `workspace`, `monitor` or `enforce` takes the rule's other placement keys:
