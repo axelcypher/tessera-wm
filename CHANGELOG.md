@@ -46,6 +46,14 @@ such as `-rc.1`.
   options that do not apply to the chosen behaviour. Window variants are edited with the
   application, and separate rules of one application can be combined into one.
 
+### Fixed
+
+* `[transparency]`: windows that draw with OpenGL, Vulkan or DirectX — the settings app among
+  them — flickered with every frame once they had lost the focus a single time. Tessera made a
+  window layered for its translucency and left it layered when it was opaque again; the window
+  is now layered only while it is translucent. A window that version 0.1.0 left layered keeps
+  flickering until it is opened again.
+
 ## [0.1.0] — 2026-11-04
 
 The first published release. What it contains:

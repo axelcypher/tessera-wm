@@ -1429,16 +1429,28 @@ impl Sim {
             }
             (Some(o), StyleOp::Alpha(None)) => {
                 if exec.layered.contains(&w) {
+                    // Opaque at once; the layered style goes once the window answers.
                     o.alpha = 255;
                     o.alpha_waived = false;
+                    if o.hung {
+                        return false;
+                    }
+                    o.layered = false;
+                    exec.layered.remove(&w);
                 }
             }
             (Some(o), StyleOp::ResetAlpha) => {
-                // Opaque again and adopted by the worker.
-                if o.layered {
+                // Only a translucent window counts as Tessera's (adopted, so that a retry
+                // finishes the job); it ends opaque and no longer layered.
+                if exec.layered.contains(&w) || (o.layered && o.alpha < 255) {
                     o.alpha = 255;
                     o.alpha_waived = false;
                     exec.layered.insert(w);
+                    if o.hung {
+                        return false;
+                    }
+                    o.layered = false;
+                    exec.layered.remove(&w);
                 }
             }
             (Some(o), StyleOp::Titlebar(false)) => {
@@ -2123,8 +2135,8 @@ impl World {
     }
 }
 
-/// After a stop: nothing is hidden, minimized, transparent or without its title bar because of
-/// Tessera. The style changes of a window that does not respond wait; the process ends without
+/// After a stop: nothing is hidden, minimized, transparent, layered or without its title bar
+/// because of Tessera. The style changes of a window that does not respond wait; the process ends without
 /// them, so the window must be in the recovery list (the next start makes the changes).
 fn check_restored(sim: &Sim, recovery: Option<&RecoveryState>, context: &str) {
     let listed = |entries: Option<&Vec<tessera_core::snapshot::SessionWindow>>, o: &OsWindow| {
@@ -2153,6 +2165,12 @@ fn check_restored(sim: &Sim, recovery: Option<&RecoveryState>, context: &str) {
         }
         if o.alpha < 255 && !o.alpha_waived {
             problems.push(format!("{w} is still transparent: {}", o.describe()));
+        }
+        // Layered only while translucent (no window starts layered here): programs that draw
+        // with OpenGL, Vulkan or DirectX flicker in a layered window, also at full opacity. A
+        // window that did not respond stays layered (opaque) and listed for the next start.
+        if o.layered && !o.alpha_waived && !listed(recovery.map(|r| &r.transparent), o) {
+            problems.push(format!("{w} is still layered: {}", o.describe()));
         }
     }
     if !problems.is_empty() {

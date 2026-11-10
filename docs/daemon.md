@@ -136,6 +136,12 @@ around the focused window (any width, works on Windows 10, scales with the monit
 
 **Transparency** (`[transparency]`) makes unfocused windows translucent with layered window
 attributes. Windows that use layering themselves (colour keys, per-pixel alpha) are left alone.
+A window is layered only while it is translucent: when it gets the focus (or the transparency
+ends for it) it becomes opaque at once and loses the layered style as soon as it answers, as
+Windows advises for layered windows that are opaque again. Programs that draw with OpenGL,
+Vulkan or DirectX (the settings app, games, many editors) flicker in a layered window, also at
+full opacity. After a crash, the next start gives windows left translucent their normal look
+back; a window left layered at full opacity is not touched, because it may use layering itself.
 
 **Hotkeys** are registered with `RegisterHotKey`. Bindings whose commands are all incremental
 (focus, move, resize, cycling, padding) repeat while the keys are held; everything else fires
