@@ -155,6 +155,9 @@ waren dort noch nicht installiert.
   - [ ] Audio-Trace mit echter Musik (Beat-Treue, Glow bei 100 %/200 %, Last bei ruhender Maus).
 - [ ] **Desktop-Icons:**
   - [ ] Wird `opacity = 40` wirklich halbtransparent, mit Live- und statischem Wallpaper?
+    Erhöhter Desktop (Windows 11 24H2) mit Live-Wallpaper: am 10.11.2026 geprüft
+    (durchscheinend, Wallpaper so hell wie ohne Symbole); offen sind statisches Wallpaper,
+    Windows 10 und Windows 11 vor 24H2.
   - [ ] Funktionieren Klick, Ziehen, Auswahlrahmen und Umbenennen?
   - [ ] Auto-Hide auf leerem Workspace, mit Win+D und F5.
 - [ ] **Community-Regeln:**

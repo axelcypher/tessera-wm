@@ -160,27 +160,33 @@ desktop translucent, hides them on request (`hide-desktop-icons`, `toggle-deskto
 a hotkey) or fades them out while the desktop is not used (`auto_hide`). `tesserac desktop-icons`
 shows what Tessera does with them right now.
 
-**What Tessera changes.** Only one window: Explorer's icon view (`SysListView32` inside
-`SHELLDLL_DefView`, a child of `Progman` or of a `WorkerW`, depending on the Windows build). Nothing
-is loaded into Explorer — no injected code, no hooks. The opacity is the same technique as
-`[transparency]`: the view becomes a layered window (`WS_EX_LAYERED`, possible for child windows
-since Windows 8) with an alpha value. Hiding uses `ShowWindowAsync` on the view; Windows' own
-*Show desktop icons* setting is never changed (Tessera shows the view again only if that setting
-is on and the policy *Hide and disable all items on the desktop*, `NoDesktop`, does not apply).
-Only the icon view is changed, not `SHELLDLL_DefView` or the wallpaper windows (on the raised
-desktop of Windows 11 24H2 and later the live wallpaper is a child of `Progman` directly below
+**What Tessera changes.** Explorer's icon view (`SysListView32` inside `SHELLDLL_DefView`, a
+child of `Progman` or of a `WorkerW`, depending on the Windows build). Nothing is loaded into
+Explorer — no injected code, no hooks. The opacity is the same technique as `[transparency]`: the
+view becomes a layered window (`WS_EX_LAYERED`, possible for child windows since Windows 8) with
+an alpha value. On the raised desktop of Windows 11 24H2 and later the shell itself makes
+`SHELLDLL_DefView` a layered window whose surface carries the transparency between the icons;
+there Tessera gives that window the alpha value instead (only the value, the style stays the
+shell's, and Explorer gets no message). A layered icon view inside it would get a surface of its
+own that Windows draws opaque: its transparent background laid a dark film over the whole
+wallpaper, as dark as the icons were opaque, which came and went with every auto-hide fade
+(0.1.0). Hiding uses `ShowWindowAsync` on the view; Windows' own *Show desktop icons* setting is
+never changed (Tessera shows the view again only if that setting is on and the policy *Hide and
+disable all items on the desktop*, `NoDesktop`, does not apply). The wallpaper windows are never
+changed (on the raised desktop the live wallpaper is a child of `Progman` directly below
 `SHELLDLL_DefView`). Changes that make Windows send messages to Explorer (the layered style) run
 on the style worker after Explorer answered, like every other style change: a busy Explorer
 delays the icons, never window management, and while it does not respond only the latest look
 waits. Fades are ten alpha steps over `fade` seconds.
 
-**Not tried on Windows yet.** The opacity has so far only been checked through the window
-attributes Windows reports back, not on a real desktop: whether Windows 10, Windows 11 before
-24H2 (with and without a wallpaper program that split the desktop) and the raised desktop of
-24H2 draw the translucent icon view as intended (the wallpaper visible through it, clicks, drag
-and drop, the selection frame, renaming) is not known. Hiding does not use the layering. If the
-icons look wrong with an `opacity` below 100 (no change, a dark or filled area instead of the
-wallpaper, icons that do not repaint):
+**Tried on the raised desktop only.** On the raised desktop of Windows 11 24H2 with a live
+wallpaper the translucent icons were checked on a real desktop (10 November 2026): translucent,
+the wallpaper as bright as without icons, no drawing errors. Clicks, drag and drop, the selection
+frame and renaming were not checked yet, nor Windows 10 and Windows 11 before 24H2 (with and
+without a wallpaper program that split the desktop), where the view itself is layered; elsewhere
+the opacity has only been checked through the window attributes Windows reports back. Hiding
+does not use the layering. If the icons look wrong with an `opacity` below 100 (no change, a dark
+or filled area instead of the wallpaper, icons that do not repaint):
 
 * set `opacity = 100`: hiding and auto-hide work without the layering;
 * to get the icons back right away: `tesserac show-desktop-icons` (or the hotkey), or stop

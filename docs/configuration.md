@@ -1498,8 +1498,8 @@ The commands `toggle-desktop-icons`, `show-desktop-icons` and `hide-desktop-icon
 `hidden` sets: a policy that locks `desktop_icons.hidden` (or the whole table) refuses them.
 While Tessera is paused the icons look as Windows draws them. If the opacity cannot be changed on
 a system, the icons are only shown and hidden; `tesserac desktop-icons` shows the reason. The
-opacity has not been tried on Windows yet: if the icons look wrong below 100 %, set
-`opacity = 100` (see [daemon.md](daemon.md#the-desktop-icons)).
+opacity has only been tried on the raised desktop of Windows 11 24H2 so far: if the icons look
+wrong below 100 %, set `opacity = 100` (see [daemon.md](daemon.md#the-desktop-icons)).
 
 ## [rgb]
 

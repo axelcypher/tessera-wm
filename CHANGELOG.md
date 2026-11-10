@@ -53,6 +53,13 @@ such as `-rc.1`.
   window layered for its translucency and left it layered when it was opaque again; the window
   is now layered only while it is translucent. A window that version 0.1.0 left layered keeps
   flickering until it is opened again.
+* `[desktop_icons]` with an `opacity` below 100 on the raised desktop of Windows 11 24H2 and
+  later: whenever the icons were visible, a dark film lay over the whole wallpaper, as dark as
+  the icons were opaque, and with `auto_hide` the wallpaper grew darker and brighter with every
+  fade. Tessera made the icon view a layered window of its own, which Windows draws opaque
+  there. It now gives the opacity to the layered window the shell composes the icons on
+  (`SHELLDLL_DefView`, only its alpha value): the icons are translucent and the wallpaper keeps
+  its brightness (checked on a real desktop).
 
 ## [0.1.0] — 2026-11-04
 
