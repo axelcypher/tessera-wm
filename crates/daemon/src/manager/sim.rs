@@ -1429,12 +1429,13 @@ impl Sim {
             }
             (Some(o), StyleOp::Alpha(None)) => {
                 if exec.layered.contains(&w) {
-                    // Opaque at once; the layered style goes once the window answers.
-                    o.alpha = 255;
-                    o.alpha_waived = false;
+                    // Opaque and no longer layered once the window answers; until then it stays
+                    // translucent (so that a later start still knows it as Tessera's).
                     if o.hung {
                         return false;
                     }
+                    o.alpha = 255;
+                    o.alpha_waived = false;
                     o.layered = false;
                     exec.layered.remove(&w);
                 }
@@ -1443,12 +1444,12 @@ impl Sim {
                 // Only a translucent window counts as Tessera's (adopted, so that a retry
                 // finishes the job); it ends opaque and no longer layered.
                 if exec.layered.contains(&w) || (o.layered && o.alpha < 255) {
-                    o.alpha = 255;
-                    o.alpha_waived = false;
                     exec.layered.insert(w);
                     if o.hung {
                         return false;
                     }
+                    o.alpha = 255;
+                    o.alpha_waived = false;
                     o.layered = false;
                     exec.layered.remove(&w);
                 }
@@ -2168,7 +2169,7 @@ fn check_restored(sim: &Sim, recovery: Option<&RecoveryState>, context: &str) {
         }
         // Layered only while translucent (no window starts layered here): programs that draw
         // with OpenGL, Vulkan or DirectX flicker in a layered window, also at full opacity. A
-        // window that did not respond stays layered (opaque) and listed for the next start.
+        // window that did not respond stays translucent and listed for the next start (above).
         if o.layered && !o.alpha_waived && !listed(recovery.map(|r| &r.transparent), o) {
             problems.push(format!("{w} is still layered: {}", o.describe()));
         }
@@ -3761,6 +3762,29 @@ fn regressions_minimize() {
     for (initial, steps) in sessions {
         run_session(HidingBehaviour::Minimize, initial, steps);
     }
+}
+
+/// P3v13-N1: a translucent window stops answering, Tessera stops (the window stays translucent
+/// and listed), starts again, and the window answers again: at the next stop it is no longer
+/// layered (from review phase 3, attempt 13).
+#[test]
+fn a_window_that_did_not_answer_at_the_stop_loses_its_layering_later() {
+    use Step::*;
+    let steps = [
+        Spawn { slot: 0, kind: Kind::App, variant: 2, share: None },
+        Spawn { slot: 1, kind: Kind::App, variant: 2, share: None },
+        Settle,
+        Click(1),
+        Settle,
+        Hang(0),
+        Stop,
+        Hang(0),
+        Settle,
+        Click(0),
+        Settle,
+        Stop,
+    ];
+    run_session(HidingBehaviour::Hide, &[], &steps);
 }
 
 /// The tests of the phase 3 review, attempt 3 (they use the simulation).

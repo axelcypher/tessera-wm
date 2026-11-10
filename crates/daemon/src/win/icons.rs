@@ -334,7 +334,9 @@ impl IconView {
 
     /// The raised desktop: the opacity is the alpha of the view's layered host `host` (an
     /// attribute change that sends Explorer no message; the style is the shell's). Compared with
-    /// the window, not with the last value set (Explorer may have reset it).
+    /// the window, not with the last value set (Explorer may have reset it). The shell keeps the
+    /// host at full opacity, so a lower alpha is Tessera's, also one this instance lost track of
+    /// (a new view in the same host) — the same rule as [`desktop::restore_icon_host`].
     fn set_host_alpha(&mut self, h: HWND, host: HWND, alpha: u8, timeout_ms: u32, tx: &Sender<Msg>) {
         let Some(current) = desktop::constant_alpha(host) else {
             // A colour key or per-pixel alpha: not a host Tessera can make translucent.
@@ -346,10 +348,6 @@ impl IconView {
         };
         if current == alpha {
             self.host_alpha = alpha < 255;
-            return;
-        }
-        if alpha == 255 && !self.host_alpha {
-            // Not Tessera's alpha: left as the shell set it.
             return;
         }
         // SAFETY: attribute change of the shell's layered window; sends it no message.
@@ -544,15 +542,18 @@ mod tests {
         assert!(!unsupported(&rx));
     }
 
-    /// An alpha the shell set itself is not Tessera's to undo; a host with a colour key cannot
-    /// carry the opacity (only showing and hiding is left, nothing changed).
+    /// P3v13-N6: a translucent host is Tessera's also when this instance lost track of it (a new
+    /// view in the same host): full opacity gives the host its alpha back. A host with a colour
+    /// key cannot carry the opacity (only showing and hiding is left, nothing changed).
     #[test]
-    fn the_shells_own_host_alpha_is_left_alone() {
+    fn a_translucent_host_is_tesseras_and_a_keyed_one_is_left_alone() {
         let _gui = crate::win::gdi_test_lock();
-        let (host, view) = TestWindow::desktop(200, false);
+        let (host, view) = TestWindow::desktop(255, false);
         let (mut icons, tx, rx) = icon_view();
-        assert!(icons.set_alpha(view.0, 255, 200, &tx));
-        assert_eq!(host.alpha(), Some(200));
+        assert!(icons.set_alpha(view.0, 51, 200, &tx));
+        let (mut fresh, fresh_tx, _fresh_rx) = icon_view();
+        assert!(fresh.set_alpha(view.0, 255, 200, &fresh_tx));
+        assert_eq!(host.alpha(), Some(255));
 
         let (keyed, keyed_view) = TestWindow::desktop(255, true);
         assert!(icons.set_alpha(keyed_view.0, 51, 200, &tx));
@@ -560,6 +561,61 @@ mod tests {
         assert!(!keyed_view.layered());
         assert!(unsupported(&rx));
         assert!(!icons.opacity_ok);
+    }
+
+    /// Explorer resets the host's alpha (display change, `TaskbarCreated`): the look read back
+    /// follows the window, the next look sets the alpha again, and full opacity then leaves
+    /// nothing in the recovery list (from review phase 3, attempt 13).
+    #[test]
+    fn explorer_resetting_the_host_alpha() {
+        let _gui = crate::win::gdi_test_lock();
+        let (host, view) = TestWindow::desktop(255, false);
+        let (mut icons, tx, rx) = icon_view();
+        assert!(icons.set_alpha(view.0, 51, 200, &tx));
+        // SAFETY: attributes of our own window (Explorer's reset).
+        unsafe { SetLayeredWindowAttributes(host.0, COLORREF(0), 255, LWA_ALPHA) }.unwrap();
+        assert_eq!(opacity(view.0), 255);
+        assert!(icons.set_alpha(view.0, 51, 200, &tx));
+        assert_eq!(host.alpha(), Some(51));
+        // SAFETY: as above.
+        unsafe { SetLayeredWindowAttributes(host.0, COLORREF(0), 255, LWA_ALPHA) }.unwrap();
+        assert!(icons.set_alpha(view.0, 255, 200, &tx));
+        icons.publish();
+        assert_eq!(changes(&icons.published), IconChanges::default());
+        assert!(!unsupported(&rx));
+    }
+
+    /// The desktop changes under a running instance (the host becomes layered): Tessera's own
+    /// layering of the view is removed first and the opacity moves to the host; when the host is
+    /// no longer layered, the view carries it again (from review phase 3, attempt 13).
+    #[test]
+    fn the_host_becomes_layered_and_plain_again() {
+        let _gui = crate::win::gdi_test_lock();
+        let host = TestWindow::new(w!("SHELLDLL_DefView"), WINDOW_EX_STYLE(0), None);
+        let view = TestWindow::new(w!("TesseraIconsTestView"), WINDOW_EX_STYLE(0), Some(&host));
+        let (mut icons, tx, rx) = icon_view();
+        assert!(icons.set_alpha(view.0, 51, 200, &tx));
+        assert!(view.layered());
+        // SAFETY: style and attributes of our own window.
+        unsafe {
+            let ex = GetWindowLongPtrW(host.0, GWL_EXSTYLE);
+            SetWindowLongPtrW(host.0, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
+            SetLayeredWindowAttributes(host.0, COLORREF(0), 255, LWA_ALPHA).unwrap();
+        }
+        assert!(icons.set_alpha(view.0, 51, 200, &tx));
+        assert!(!view.layered());
+        assert_eq!(host.alpha(), Some(51));
+        // SAFETY: style of our own window.
+        unsafe {
+            let ex = GetWindowLongPtrW(host.0, GWL_EXSTYLE);
+            SetWindowLongPtrW(host.0, GWL_EXSTYLE, ex & !(WS_EX_LAYERED.0 as isize));
+        }
+        assert!(icons.set_alpha(view.0, 51, 200, &tx));
+        assert!(view.layered());
+        assert_eq!(view.alpha(), Some(51));
+        assert!(icons.set_alpha(view.0, 255, 200, &tx));
+        assert!(!view.layered());
+        assert!(!unsupported(&rx));
     }
 
     /// When the opacity turns out not to be possible after the host was changed, the host gets

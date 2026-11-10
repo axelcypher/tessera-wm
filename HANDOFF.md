@@ -153,6 +153,10 @@ waren dort noch nicht installiert.
   - [ ] Bild- und Video-Hintergrund, auch Video nach Standby und über Stunden;
   - [ ] Parallax-Overlay mit echtem Cursor über mehrere Monitore;
   - [ ] Audio-Trace mit echter Musik (Beat-Treue, Glow bei 100 %/200 %, Last bei ruhender Maus).
+- [ ] **Transparenz:** Fokuswechsel zwischen GPU-Fenstern (Chromium, Electron, DirectX) ohne
+  kurzes Aufblitzen beim Wechsel der Ebene; die Einstellungs-App flackert nach einem
+  Fokusverlust nicht mehr (Ursache am 10.11.2026 behoben: Fenster sind nur noch geschichtet,
+  solange sie durchscheinend sind).
 - [ ] **Desktop-Icons:**
   - [ ] Wird `opacity = 40` wirklich halbtransparent, mit Live- und statischem Wallpaper?
     Erhöhter Desktop (Windows 11 24H2) mit Live-Wallpaper: am 10.11.2026 geprüft

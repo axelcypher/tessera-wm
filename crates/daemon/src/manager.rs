@@ -681,8 +681,9 @@ impl<P: Platform> Manager<P> {
             self.platform.set_desktop_icons(Look::NORMAL);
         }
         self.icons.restored();
-        // The windows stay layered (at full opacity) and stay listed: resetting them again
-        // after a crash does nothing. Windows whose title bar is being given back stay listed
+        // The windows stay listed: they are no longer layered once they answered, and resetting
+        // them again after a crash does nothing; one that did not answer stays translucent, so
+        // that the next start resets it. Windows whose title bar is being given back stay listed
         // until that is confirmed (`shutdown` waits for it).
         self.mirror_hidden();
         self.save_recovery();
