@@ -420,32 +420,61 @@ does not know yet, or monitors that changed places).
 ### Rules
 
 Rules give applications a fixed place (monitor, workspace, position in the layout) or change
-how they are managed (`float`, `tile`, `manage`, `ignore`). All matching rules apply in order:
-a later rule overrides what an earlier one set, except that `ignore` always wins. The **⋯**
-menu of a rule moves it up or down (this changes the order), duplicates it or removes it.
+how they are managed. The page shows your rules as **apps**: the list on the left, the selected
+app on the right.
 
-**Create a rule from an open window**: press **Refresh** to get the windows Tessera manages
-right now (Tessera must be running), select one, choose what to match (the executable, the
-window class, both, or the executable and a part of the title), the action, the monitor and the
-workspace (the same values as in a rule of the list; the workspace the window is on now is
-preselected, and the monitor and workspace it is on are marked), whether the window is moved back
-whenever it shows up elsewhere (`enforce = "always"`) and whether Tessera switches to the
-workspace when the window opens (`follow`). The form shows the resulting rule and how many of
-the open windows it matches. **Add rule** appends it to the list.
+**The app list** shows each app with its icon (the program's icon while it runs, else a letter),
+its name (the rule's `name`, else the executable without `.exe`), one summary line (for example
+*Tile · Comms / Comms · 2 variants*) and the sign of its worst problem. The search box filters by
+name, executable, conditions and settings. Rules without an `exe` or `path` condition (for
+example `class = "OperationStatusWindow"`) are listed under *Other window rules*. **➕ Add app**
+adds an app by its executable, or from the list of open windows (refresh it first; Tessera must
+be running); an app that has rules already is selected instead.
 
-Each rule of the list opens into an editor: name, the conditions (an operator — is, contains,
-starts with, ends with, matches regex — the text, *not* and case sensitivity; ▾ next to the
-executable and the class offers those of the open windows), and all other options of the rule
-with labels in everyday words; the stack group is a choice of the groups in use or another
-name. ➕ after a condition adds another condition on the same property: all of them must
-match, and each has its own row with a **⋯** menu (move, remove). Below, the editor lists the
-open windows the rule matches (refresh the window list first). Only conditions that are nested
-deeper are edited as TOML text.
+**An app** starts with its name, its executable condition and a **⋯** menu (duplicate, move up
+or down in the file — the order matters: later rules override earlier ones — and remove), and how
+many open windows it matches. Then the essentials:
+
+* *What happens with its windows*: **Tessera decides** (no action), **Tile**, **Float**,
+  **Scratchpad** or **Ignore**. Each choice is one undo step and writes the keys it needs
+  (`action`, `scratchpad`; Tessera decides removes `geometry` and `sticky`, which would make the
+  windows float).
+* *Where they go*: monitor and workspace, **Move it back when it shows up elsewhere**
+  (`enforce = "always"`) and **Switch to the workspace when it opens** (`follow`), the last two
+  once a monitor or workspace is set.
+* Only what applies to the behaviour follows: the size and position (`geometry`) for Float and
+  Scratchpad, **On every workspace** (`sticky`) for Float, the position in the layout and the
+  stack group for Tile and Tessera decides; Ignore shows nothing else. A key that is set but has
+  no effect with the behaviour is listed with the reason (for example *no effect with Float*) and
+  a **Remove** button.
+* **More options** (collapsed; its title says how many are set): title bar, focus border,
+  transparency when unfocused, **Also take windows Tessera normally skips** (`action =
+  "manage"`; for Float only with a fixed position and size or On every workspace), the
+  compatibility options, the app's own extra conditions (class, title, path) and, with window
+  variants, whether all matching variants apply in order or only the first (`windows_match`).
+
+Conditions have an operator (is, contains, starts with, ends with, matches regex), the text,
+*not* and case sensitivity; ▾ next to the executable and the class offers those of the open
+windows. ➕ after a condition adds another condition on the same property (all of them must
+match); conditions that are nested deeper are edited as TOML text.
+
+**Window variants** (`[[rules.windows]]`) make some windows of the app behave differently: each
+card reads *When title starts with "Settings" → Float*, opens into the same editor (its
+behaviour choice starts with **Same as app**) and says how many open windows it matches; its
+**⋯** menu moves, duplicates or removes it. **➕ Add variant** takes the title or class of an open
+window of the app, or starts empty. A variant needs a title or class condition.
+
+**Several rules of one app** (the same executable written as plain text) are one app in the
+list (*2 rules*); each rule has its own card. **Combine into one app** turns them into one entry:
+the rules without a class or title condition become its settings, the others its window
+variants (one undo step). It is offered only when the result behaves the same; otherwise the
+reason is shown (for example a rule of another app between them that sets the same key, or an
+`ignore` that would no longer win).
 
 Windows that Tessera does not manage (for example because a rule ignores them) are not in the
 window list; type their executable or class instead.
 
-**Community rules** (below the list): komorebi's community application rules, which Tessera
+**Community rules** (a collapsible section below the apps): komorebi's community application rules, which Tessera
 downloads regularly and applies below your rules (see
 [configuration.md](configuration.md#community_rules)). The switch turns them on and off; the
 status line shows how many rules are in use, when they were downloaded and when the next check

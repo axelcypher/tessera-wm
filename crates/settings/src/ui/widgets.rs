@@ -178,10 +178,15 @@ pub(crate) struct UiState {
     pub search: String,
     /// Give the search box the keyboard focus (Ctrl+F).
     pub focus_search: bool,
-    /// Selected open window of the rule builder (window id).
-    pub rule_window: Option<u64>,
-    pub rule_draft: Option<crate::rules::RuleDraft>,
+    /// The app selected on the rules page.
+    pub rule_app: Option<crate::app_rules::AppKey>,
+    /// The search text of the app list.
     pub rule_filter: String,
+    /// The "Add app" picker is open, with the executable typed into it.
+    pub rule_adding: bool,
+    pub rule_new_exe: String,
+    /// The icons of the running apps.
+    pub app_icons: super::app_icons::AppIcons,
     /// The search text of the community rules list.
     pub community_filter: String,
     /// Selected bar widget.
@@ -806,6 +811,28 @@ pub(crate) fn danger_button(ui: &mut Ui, text: &str) -> egui::Response {
     let theme = theme::theme_of(ui.visuals());
     let (p, f) = (theme::of(theme), theme::form_of(theme));
     coloured_button(ui, text, [f.fill, f.fill], None, p.error)
+}
+
+/// A segmented choice (Scry's segmented control): the options side by side, the chosen one on
+/// the accent background; each option's hint is its tooltip. Returns the option clicked (if it is
+/// not the current one) and the response of the whole control.
+pub(crate) fn segmented<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    current: &T,
+    options: &[(T, String, String)],
+) -> (Option<T>, egui::Response) {
+    let mut chosen = None;
+    let inner = ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+        for (value, label, hint) in options {
+            let selected = value == current;
+            let resp = ui.add(egui::Button::selectable(selected, label.as_str())).on_hover_text(hint.as_str());
+            if resp.clicked() && !selected {
+                chosen = Some(value.clone());
+            }
+        }
+    });
+    (chosen, inner.response)
 }
 
 /// Text that is shown as a hint/explanation.

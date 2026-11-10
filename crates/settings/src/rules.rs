@@ -1,6 +1,6 @@
-//! Window rules ("fixed places" for applications): creating rules from the windows that are
-//! currently open, the simple matcher model of the rule editor, summaries and a live preview
-//! of which open windows a rule matches.
+//! Window rules ("fixed places" for applications): new rules and window variants from the
+//! windows that are currently open, the simple matcher model of the rule editor, summaries and a
+//! live preview of which open windows a rule or window variant matches.
 
 use tessera_config::community::Uncovered;
 use tessera_core::rules::{Rule, RuleSet};
@@ -78,117 +78,38 @@ pub fn open_windows(state: &StateSnapshot) -> Vec<OpenWindow> {
     out
 }
 
-/// Which window properties a new rule matches.
+/// A new entry for the application of an open window: its executable (its class when the
+/// window has no executable), nothing else (Tessera decides).
+#[must_use]
+pub fn rule_for_window(w: &OpenWindow) -> Table {
+    let mut t = Table::new();
+    if w.exe.is_empty() {
+        t.insert("class".into(), Value::String(w.class.clone()));
+    } else {
+        t.insert("exe".into(), Value::String(w.exe.clone()));
+    }
+    t
+}
+
+/// What a new window variant of an open window looks at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MatchBy {
-    /// The executable name (all windows of the application).
-    Exe,
-    /// The window class.
+pub enum VariantBy {
+    /// The window's title (exactly).
+    Title,
+    /// The window's class.
     Class,
-    /// Executable and class.
-    ExeAndClass,
-    /// The executable and a part of the title.
-    ExeAndTitle,
 }
 
-impl MatchBy {
-    /// All choices.
-    pub const ALL: [Self; 4] = [Self::Exe, Self::Class, Self::ExeAndClass, Self::ExeAndTitle];
-
-    /// Label for the user interface.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Exe => "Application (executable)",
-            Self::Class => "Window class",
-            Self::ExeAndClass => "Executable and class",
-            Self::ExeAndTitle => "Executable and title text",
-        }
-    }
-}
-
-/// The form for creating a rule from an open window.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RuleDraft {
-    /// Optional rule name.
-    pub name: String,
-    /// What to match.
-    pub match_by: MatchBy,
-    /// Title text for [`MatchBy::ExeAndTitle`] (matched with `contains`).
-    pub title: String,
-    /// `float`, `ignore`, `manage`, `tile` or `None` (default heuristics).
-    pub action: Option<String>,
-    /// Target monitor (index or configured name).
-    pub monitor: Option<Value>,
-    /// Target workspace (name or index).
-    pub workspace: Option<Value>,
-    /// Re-apply the placement whenever the window shows up (not only the first time).
-    pub enforce_always: bool,
-    /// Switch to the workspace when the window opens there.
-    pub follow: bool,
-}
-
-impl RuleDraft {
-    /// A draft for a window: match the executable, keep it where it is now.
-    #[must_use]
-    pub fn for_window(w: &OpenWindow) -> Self {
-        Self {
-            name: String::new(),
-            match_by: if w.exe.is_empty() { MatchBy::Class } else { MatchBy::Exe },
-            title: w.title.chars().take(40).collect(),
-            action: None,
-            monitor: None,
-            workspace: w.workspace.clone().map(Value::String),
-            enforce_always: false,
-            follow: false,
-        }
-    }
-
-    /// The rule as a configuration table.
-    #[must_use]
-    pub fn to_table(&self, w: &OpenWindow) -> Table {
-        let mut t = Table::new();
-        let name = self.name.trim();
-        if !name.is_empty() {
-            t.insert("name".into(), Value::String(name.to_owned()));
-        }
-        let exe = || Value::String(w.exe.clone());
-        let class = || Value::String(w.class.clone());
-        match self.match_by {
-            MatchBy::Exe => {
-                t.insert("exe".into(), exe());
-            }
-            MatchBy::Class => {
-                t.insert("class".into(), class());
-            }
-            MatchBy::ExeAndClass => {
-                t.insert("exe".into(), exe());
-                t.insert("class".into(), class());
-            }
-            MatchBy::ExeAndTitle => {
-                t.insert("exe".into(), exe());
-                let mut p = Table::new();
-                p.insert("contains".into(), Value::String(self.title.clone()));
-                t.insert("title".into(), Value::Table(p));
-            }
-        }
-        if let Some(a) = &self.action {
-            t.insert("action".into(), Value::String(a.clone()));
-        }
-        if let Some(m) = &self.monitor {
-            t.insert("monitor".into(), m.clone());
-        }
-        if let Some(ws) = &self.workspace {
-            t.insert("workspace".into(), ws.clone());
-        }
-        if self.enforce_always && (self.monitor.is_some() || self.workspace.is_some()) {
-            t.insert("enforce".into(), Value::String("always".into()));
-        }
-        if self.follow {
-            t.insert("follow".into(), Value::Boolean(true));
-        }
-        t
-    }
+/// A new window variant for an open window of the app: its title or class (no other key, so it
+/// behaves like the app until it is changed).
+#[must_use]
+pub fn variant_for_window(w: &OpenWindow, by: VariantBy) -> Table {
+    let mut t = Table::new();
+    match by {
+        VariantBy::Title => t.insert("title".into(), Value::String(w.title.clone())),
+        VariantBy::Class => t.insert("class".into(), Value::String(w.class.clone())),
+    };
+    t
 }
 
 /// Operator of a simple string condition.
@@ -301,15 +222,38 @@ fn matcher_text(v: &Value) -> String {
     }
 }
 
-/// A one line description of a rule, e.g. `firefox.exe ▶ workspace web, float`.
+/// The conditions of a rule or variant in one line, e.g. `firefox.exe & title contains "x"`
+/// (`(no condition)` without any).
 #[must_use]
-pub fn summary(rule: &Table) -> String {
+pub fn conditions_text(rule: &Table) -> String {
     let mut conditions = Vec::new();
     for key in ["exe", "class", "title", "path"] {
         if let Some(v) = rule.get(key) {
             conditions.push(if key == "exe" { matcher_text(v) } else { format!("{key} {}", matcher_text(v)) });
         }
     }
+    if conditions.is_empty() { "(no condition)".to_owned() } else { conditions.join(" & ") }
+}
+
+/// The condition of a window variant as the start of its card: `title starts with "x"`,
+/// `class is "y"` (both: joined with "and").
+#[must_use]
+pub fn variant_condition_text(v: &Table) -> String {
+    let mut parts = Vec::new();
+    for key in ["title", "class"] {
+        if let Some(m) = v.get(key) {
+            parts.push(match simple_matcher(m) {
+                Some(m) => format!("{key} {}{} \"{}\"", if m.negate { "not " } else { "" }, m.op.label(), m.text),
+                None => format!("{key} matches {}", crate::value::display_short(m)),
+            });
+        }
+    }
+    if parts.is_empty() { "(no condition)".to_owned() } else { parts.join(" and ") }
+}
+
+/// A one line description of a rule, e.g. `firefox.exe ▶ workspace web, float`.
+#[must_use]
+pub fn summary(rule: &Table) -> String {
     let mut effects = Vec::new();
     if let Some(a) = rule.get("action").and_then(Value::as_str) {
         effects.push(a.to_owned());
@@ -332,7 +276,15 @@ pub fn summary(rule: &Table) -> String {
     if rule.get("scratchpad").and_then(Value::as_bool) == Some(true) {
         effects.push("scratchpad".into());
     }
-    let what = if conditions.is_empty() { "(no condition)".to_owned() } else { conditions.join(" & ") };
+    match rule.get("windows").and_then(Value::as_array).map_or(0, Vec::len) {
+        0 => {}
+        1 => effects.push("1 window variant".into()),
+        n => effects.push(format!("{n} window variants")),
+    }
+    if rule.get("windows_match").and_then(Value::as_str) == Some("first") {
+        effects.push("first matching variant only".into());
+    }
+    let what = conditions_text(rule);
     let summary = if effects.is_empty() { what } else { format!("{what} ▶ {}", effects.join(", ")) };
     match rule.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()) {
         Some(name) => format!("{name}: {summary}"),
@@ -340,24 +292,56 @@ pub fn summary(rule: &Table) -> String {
     }
 }
 
+fn parse_rule(rule: &Table) -> Result<Rule, String> {
+    Value::Table(rule.clone()).try_into().map_err(|e: toml::de::Error| e.message().to_owned())
+}
+
+fn window_info(w: &OpenWindow) -> WindowInfo {
+    WindowInfo { exe: w.exe.clone(), class: w.class.clone(), title: w.title.clone(), ..WindowInfo::default() }
+}
+
 /// Indices of the open windows a rule matches. Errors describe why the rule is invalid.
 pub fn matching_windows(rule: &Table, windows: &[OpenWindow]) -> Result<Vec<usize>, String> {
-    let rule: Rule = Value::Table(rule.clone()).try_into().map_err(|e: toml::de::Error| e.message().to_owned())?;
+    let rule = parse_rule(rule)?;
     let set = RuleSet::compile(std::slice::from_ref(&rule)).map_err(|e| e.to_string())?;
     Ok(windows
         .iter()
         .enumerate()
+        .filter(|(_, w)| !set.evaluate(&window_info(w)).matched.is_empty())
+        .map(|(i, _)| i)
+        .collect())
+}
+
+/// Indices of the open windows the window variant `index` of the entry `rule` applies to: the
+/// windows that match it (the entry's conditions and its own); with `windows_match = "first"`
+/// without the windows an earlier variant takes.
+pub fn variant_matching_windows(rule: &Table, index: usize, windows: &[OpenWindow]) -> Result<Vec<usize>, String> {
+    let parsed = parse_rule(rule)?;
+    // Compiling the whole entry reports the errors of every variant with its position.
+    RuleSet::compile(std::slice::from_ref(&parsed)).map_err(|e| e.to_string())?;
+    let flats = parsed.expand();
+    let Some(flat) = flats.get(index + 1) else { return Err(format!("there is no window variant {}", index + 1)) };
+    let first_only = parsed.windows_match == tessera_core::rules::WindowsMatch::First;
+    let compile = |r: &Rule| RuleSet::compile(std::slice::from_ref(r)).map_err(|e| e.to_string());
+    let own = compile(flat)?;
+    let earlier: Vec<RuleSet> =
+        if first_only { flats[1..=index].iter().map(compile).collect::<Result<_, _>>()? } else { Vec::new() };
+    Ok(windows
+        .iter()
+        .enumerate()
         .filter(|(_, w)| {
-            let info = WindowInfo {
-                exe: w.exe.clone(),
-                class: w.class.clone(),
-                title: w.title.clone(),
-                ..WindowInfo::default()
-            };
-            !set.evaluate(&info).matched.is_empty()
+            let info = window_info(w);
+            !own.evaluate(&info).matched.is_empty() && earlier.iter().all(|e| e.evaluate(&info).matched.is_empty())
         })
         .map(|(i, _)| i)
         .collect())
+}
+
+/// The name the daemon gives the flat rule `index` of an entry (0: the entry, 1…: its window
+/// variants) in its reports: its name, or its conditions.
+fn reported_name(rule: &Table, index: usize) -> Option<String> {
+    let flat = parse_rule(rule).ok()?.expand().into_iter().nth(index)?;
+    Some(flat.name.clone().unwrap_or_else(|| tessera_config::community::describe(&flat)))
 }
 
 /// The community `ignore`s that the daemon reports as still in force for some windows of this
@@ -365,8 +349,15 @@ pub fn matching_windows(rule: &Table, windows: &[OpenWindow]) -> Result<Vec<usiz
 /// conditions).
 #[must_use]
 pub fn uncovered_for<'a>(rule: &Table, uncovered: &'a [Uncovered]) -> Vec<&'a Uncovered> {
-    let Ok(rule) = Value::Table(rule.clone()).try_into::<Rule>() else { return Vec::new() };
-    let by = rule.name.clone().unwrap_or_else(|| tessera_config::community::describe(&rule));
+    let Some(by) = reported_name(rule, 0) else { return Vec::new() };
+    uncovered.iter().filter(|u| u.by == by).collect()
+}
+
+/// [`uncovered_for`] of the window variant `index` of the entry `rule` (named as the daemon names
+/// its flat rule, e.g. `App / Variant`).
+#[must_use]
+pub fn uncovered_for_variant<'a>(rule: &Table, index: usize, uncovered: &'a [Uncovered]) -> Vec<&'a Uncovered> {
+    let Some(by) = reported_name(rule, index + 1) else { return Vec::new() };
     uncovered.iter().filter(|u| u.by == by).collect()
 }
 
@@ -407,17 +398,21 @@ pub fn workspace_names(effective: &Table, state: Option<&StateSnapshot>) -> Vec<
     out
 }
 
-/// The stack groups the rules use (`rules[*].stack`), in the order of the rules, without
+/// The stack groups the rules and their window variants use (`rules[*].stack`,
+/// `rules[*].windows[*].stack`), in the order of the rules, without
 /// surrounding spaces and without repeats (group names ignore case).
 #[must_use]
 pub fn stack_groups(effective: &Table) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for rule in effective.get("rules").and_then(Value::as_array).into_iter().flatten() {
-        let Some(g) = rule.get("stack").and_then(Value::as_str).map(str::trim).filter(|g| !g.is_empty()) else {
-            continue;
-        };
-        if !out.iter().any(|o| o.eq_ignore_ascii_case(g)) {
-            out.push(g.to_owned());
+        let variants = rule.get("windows").and_then(Value::as_array).into_iter().flatten();
+        for entry in std::iter::once(rule).chain(variants) {
+            let Some(g) = entry.get("stack").and_then(Value::as_str).map(str::trim).filter(|g| !g.is_empty()) else {
+                continue;
+            };
+            if !out.iter().any(|o| o.eq_ignore_ascii_case(g)) {
+                out.push(g.to_owned());
+            }
         }
     }
     out
@@ -491,27 +486,68 @@ mod tests {
     fn rule_from_window() {
         let windows = open_windows(&state());
         let firefox = &windows[1];
-        let mut draft = RuleDraft::for_window(firefox);
-        assert_eq!(draft.workspace, Some(Value::String("web".into())));
-        draft.action = Some("float".into());
-        draft.monitor = Some(Value::String("main".into()));
-        draft.enforce_always = true;
-        let t = draft.to_table(firefox);
-        let text = toml::to_string(&t).unwrap();
-        assert_eq!(
-            text,
-            "exe = \"firefox.exe\"\naction = \"float\"\nmonitor = \"main\"\nworkspace = \"web\"\nenforce = \"always\"\n"
-        );
+        let mut t = rule_for_window(firefox);
+        assert_eq!(toml::to_string(&t).unwrap(), "exe = \"firefox.exe\"\n");
         // The rule is valid for the configuration and matches both Firefox windows.
         assert_eq!(matching_windows(&t, &windows).unwrap(), vec![1, 2]);
-        draft.match_by = MatchBy::ExeAndClass;
-        assert_eq!(matching_windows(&draft.to_table(firefox), &windows).unwrap(), vec![1]);
-        draft.match_by = MatchBy::ExeAndTitle;
-        draft.title = "Library".into();
-        let t = draft.to_table(firefox);
-        assert_eq!(t["title"]["contains"].as_str(), Some("Library"));
-        assert_eq!(matching_windows(&t, &windows).unwrap(), vec![2]);
-        assert!(summary(&t).starts_with("firefox.exe & title contains \"Library\" ▶ float"), "{}", summary(&t));
+        let classless = OpenWindow { exe: String::new(), ..firefox.clone() };
+        assert_eq!(toml::to_string(&rule_for_window(&classless)).unwrap(), "class = \"MozillaWindowClass\"\n");
+        // Window variants from the open windows of the app: by title or by class.
+        let library = &windows[2];
+        let by_title = variant_for_window(library, VariantBy::Title);
+        assert_eq!(toml::to_string(&by_title).unwrap(), "title = \"Library\"\n");
+        let mut by_class = variant_for_window(firefox, VariantBy::Class);
+        by_class.insert("action".into(), Value::String("float".into()));
+        t.insert(
+            "windows".into(),
+            Value::Array(vec![Value::Table(by_title.clone()), Value::Table(by_class), Value::Table(by_title)]),
+        );
+        assert_eq!(matching_windows(&t, &windows).unwrap(), vec![1, 2]);
+        assert_eq!(variant_matching_windows(&t, 0, &windows).unwrap(), vec![2]);
+        assert_eq!(variant_matching_windows(&t, 1, &windows).unwrap(), vec![1]);
+        assert_eq!(variant_matching_windows(&t, 2, &windows).unwrap(), vec![2], "every matching variant applies");
+        t.insert("windows_match".into(), Value::String("first".into()));
+        assert!(variant_matching_windows(&t, 2, &windows).unwrap().is_empty(), "only the first one applies");
+        assert!(variant_matching_windows(&t, 3, &windows).is_err());
+        assert_eq!(
+            summary(&t),
+            "firefox.exe ▶ 3 window variants, first matching variant only",
+            "the summary counts the variants"
+        );
+        assert_eq!(
+            variant_condition_text(&toml::from_str("title = { starts_with = \"Ein\" }").unwrap()),
+            "title starts with \"Ein\""
+        );
+        assert_eq!(
+            variant_condition_text(
+                &toml::from_str("class = \"x\"\ntitle = { contains = \"y\", negate = true }").unwrap()
+            ),
+            "title not contains \"y\" and class is \"x\""
+        );
+        // A variant without a condition is an error of the entry.
+        let bad: Table = toml::from_str("exe = \"a.exe\"\n[[windows]]\naction = \"float\"\n").unwrap();
+        assert!(variant_matching_windows(&bad, 0, &windows).is_err());
+        assert!(matching_windows(&bad, &windows).is_err());
+    }
+
+    /// The community `ignore`s of a window variant: the daemon names its flat rule `App / Variant`.
+    #[test]
+    fn uncovered_community_ignores_of_a_variant() {
+        let item = |by: &str| Uncovered {
+            entry: "IntelliJ IDEA".into(),
+            conditions: "class = \"SunAwtDialog\"".into(),
+            by: by.into(),
+            missing: vec!["class".into()],
+        };
+        let reported = [item("IDE"), item("IDE / Dialogs"), item("IDE / windows[1]")];
+        let rule: Table = toml::from_str(
+            "name = \"IDE\"\nexe = \"idea64.exe\"\n[[windows]]\nname = \"Dialogs\"\nclass = \"x\"\n[[windows]]\ntitle = \"y\"\n",
+        )
+        .unwrap();
+        assert_eq!(uncovered_for(&rule, &reported), [&reported[0]]);
+        assert_eq!(uncovered_for_variant(&rule, 0, &reported), [&reported[1]]);
+        assert_eq!(uncovered_for_variant(&rule, 1, &reported), [&reported[2]]);
+        assert!(uncovered_for_variant(&rule, 2, &reported).is_empty());
     }
 
     /// P8v3-N1: the rule editor finds the community `ignore`s the daemon reports for a rule, by
@@ -589,6 +625,13 @@ mod tests {
         .unwrap();
         assert_eq!(stack_groups(&effective), ["chat", "media"]);
         assert!(stack_groups(&Table::new()).is_empty());
+        // The groups of window variants count as well.
+        let with_variants: Table = toml::from_str(
+            "[[rules]]\nexe = \"a.exe\"\nstack = \"chat\"\n[[rules.windows]]\ntitle = \"x\"\nstack = \"tools\"\n\
+             [[rules.windows]]\ntitle = \"y\"\nstack = \"Chat\"\n",
+        )
+        .unwrap();
+        assert_eq!(stack_groups(&with_variants), ["chat", "tools"]);
         let rules = effective["rules"].as_array().unwrap();
         assert_eq!(summary(rules[0].as_table().unwrap()), "Discord.exe ▶ stack chat");
         assert_eq!(summary(rules[4].as_table().unwrap()), "y.exe", "a blank group is not shown");

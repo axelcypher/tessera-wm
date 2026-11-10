@@ -1,5 +1,5 @@
-//! Win32 helpers: console attachment, hard link counts and activating the window of a running
-//! instance.
+//! Win32 helpers: console attachment, hard link counts, the paths of running executables and
+//! activating the window of a running instance.
 
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
@@ -114,7 +114,8 @@ struct Search {
     found: Option<HWND>,
 }
 
-fn process_exe_name(pid: u32) -> Option<String> {
+/// The full path of the executable of the process `pid`.
+fn process_image_path(pid: u32) -> Option<String> {
     // SAFETY: plain query; the handle is closed below.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let mut buf = vec![0u16; 1024];
@@ -124,8 +125,43 @@ fn process_exe_name(pid: u32) -> Option<String> {
     // SAFETY: `handle` was returned by OpenProcess and is closed exactly once.
     let _ = unsafe { CloseHandle(handle) };
     ok.ok()?;
-    let path = String::from_utf16_lossy(&buf[..len as usize]);
+    Some(String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]))
+}
+
+fn process_exe_name(pid: u32) -> Option<String> {
+    let path = process_image_path(pid)?;
     Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned())
+}
+
+/// The full paths of the running executables named `names` (file names, compared ignoring case),
+/// keyed by the lower-case name. Names that no running process has are missing.
+pub(super) fn executable_paths(names: &[String]) -> std::collections::HashMap<String, String> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let wanted: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    let mut out = std::collections::HashMap::new();
+    // SAFETY: a snapshot of the process list; the handle is closed below.
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return out };
+    let mut entry =
+        PROCESSENTRY32W { dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).unwrap_or(0), ..Default::default() };
+    // SAFETY: `entry` is a valid PROCESSENTRY32W with its size set; the snapshot handle is valid.
+    let mut more = unsafe { Process32FirstW(snapshot, &raw mut entry) }.is_ok();
+    while more && out.len() < wanted.len() {
+        let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+        let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
+        if wanted.contains(&name)
+            && !out.contains_key(&name)
+            && let Some(path) = process_image_path(entry.th32ProcessID)
+        {
+            out.insert(name, path);
+        }
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snapshot, &raw mut entry) }.is_ok();
+    }
+    // SAFETY: the snapshot handle was returned by CreateToolhelp32Snapshot and is closed once.
+    let _ = unsafe { CloseHandle(snapshot) };
+    out
 }
 
 unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> BOOL {

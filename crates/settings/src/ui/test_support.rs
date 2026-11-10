@@ -43,6 +43,17 @@ pub(crate) fn render(
 ) -> Vec<String> {
     let egui_ctx = egui::Context::default();
     super::theme::install(&egui_ctx);
+    render_in(&egui_ctx, d, state, live, body)
+}
+
+/// [`render`] in `egui_ctx`, which keeps what egui remembers (open sections) between calls.
+pub(crate) fn render_in(
+    egui_ctx: &egui::Context,
+    d: &mut Document,
+    state: &mut UiState,
+    live: &Live,
+    body: impl Fn(&mut Ui, &mut Ctx<'_>),
+) -> Vec<String> {
     let mut texts = Vec::new();
     for _ in 0..3 {
         let input = egui::RawInput {
