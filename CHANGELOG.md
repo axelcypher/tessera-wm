@@ -14,6 +14,8 @@ such as `-rc.1`.
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-11-10
+
 ### Configuration
 
 * New section `[update]`: `enabled` (default `true`), `channel` (`"stable"` or `"prerelease"`,
