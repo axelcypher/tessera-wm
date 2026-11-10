@@ -617,6 +617,13 @@ fn cmd_update_install(yes: bool) -> Result<()> {
             release.page
         );
     }
+    #[cfg(windows)]
+    if status.elevated && !tessera_common::process::unelevated::current_process_elevated() {
+        bail!(
+            "Tessera runs elevated and installs updates only for elevated clients: run tesserac from an elevated \
+             terminal, or use the tray menu"
+        );
+    }
     if !yes {
         errln!("{} is available (installed: {}).", release.name, status.current);
         if !release.notes.is_empty() {

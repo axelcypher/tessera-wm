@@ -1786,6 +1786,7 @@ impl<P: Platform> Manager<P> {
         s.channel = self.config.update.channel;
         s.interval_hours = self.config.update.interval_hours;
         s.locked = self.update_locked();
+        s.elevated = self.platform.elevated();
         s
     }
 

@@ -406,6 +406,8 @@ pub struct UpdateStatus {
     /// Whether this copy was installed with the installer (only then Tessera can install an
     /// update itself; otherwise it offers the release page).
     pub installable: bool,
+    /// Tessera runs elevated: it installs updates only for elevated clients and from the tray.
+    pub elevated: bool,
     /// Checks finished since the daemon started (successful or not).
     pub checks: u64,
     /// Installation requests finished since the daemon started (installed, failed, cancelled or

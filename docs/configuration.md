@@ -344,11 +344,13 @@ never runs what the file asks for with its own rights:
 * Unelevated processes of the same user can still talk to Tessera. Requests from unelevated
   clients for `exec`, `reload-configuration`, `load`, `save` and `install-update` are refused
   (`load`/`save` read and write files with Tessera's rights); run `tesserac` from an elevated
-  terminal for these, or install an update from the tray menu.
+  terminal for these, or install an update from the tray menu. The file watcher still applies
+  a changed configuration.
 * What the updater keeps in `update.json` (the data directory is writable for the user's
-  processes) is used only if the release names exactly the files of its tag on GitHub, and the
-  verified installer stays locked against changes until the installation ended.
-  The file watcher still applies a changed configuration.
+  processes) is used only if the release names exactly the files of its tag on GitHub. An
+  elevated Tessera downloads the installer to `C:\ProgramData\Tessera\updates`, which only
+  administrators can change (not to the data directory, where a junction could redirect its
+  writes), and the installer stays locked against changes until the installation ended.
 
 What remains is window management itself: an unelevated process that changes the file can change
 how Tessera arranges windows, including elevated ones. Put settings that must not change into

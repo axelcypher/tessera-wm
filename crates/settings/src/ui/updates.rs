@@ -56,6 +56,18 @@ pub(crate) fn activity_line(s: &UpdateStatus) -> Option<String> {
     }
 }
 
+/// Whether this window runs elevated.
+fn own_elevation() -> bool {
+    #[cfg(windows)]
+    {
+        tessera_common::process::unelevated::current_process_elevated()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 fn open_page(ctx: &mut Ctx<'_>, url: &str) {
     if let Err(e) = crate::platform::open_path(std::path::Path::new(url)) {
         ctx.error(format!("Cannot open {url}: {e}"));
@@ -117,6 +129,9 @@ pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         }
         let idle = matches!(s.activity, UpdateActivity::Idle);
         let refused = !s.enabled && s.locked;
+        // An elevated Tessera installs only for elevated clients; it starts this window with
+        // normal rights, so the tray has to do it.
+        let tray_only = s.elevated && !own_elevation();
         ui.horizontal(|ui| {
             let check = ui
                 .add_enabled(idle && !refused, egui::Button::new("Check now"))
@@ -126,8 +141,17 @@ pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             }
             if let Some(r) = &s.available {
                 if s.installable {
-                    if ui.add_enabled(idle && !refused, egui::Button::new(format!("Install {}…", r.version))).clicked()
-                    {
+                    let install = ui
+                        .add_enabled(
+                            idle && !refused && !tray_only,
+                            egui::Button::new(format!("Install {}…", r.version)),
+                        )
+                        .on_disabled_hover_text(if tray_only {
+                            "Tessera runs elevated: install the update from its tray menu."
+                        } else {
+                            "Not now: an update is being checked or installed, or the policy switched updates off."
+                        });
+                    if install.clicked() {
                         ctx.state.update_confirm = Some(r.version.clone());
                     }
                 } else if ui
@@ -144,6 +168,8 @@ pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         });
         if refused {
             widgets::hint(ui, "The machine policy switched the updates off.");
+        } else if tray_only && s.available.is_some() && s.installable {
+            widgets::hint(ui, "Tessera runs elevated: install the update from its tray menu.");
         }
     });
     super::generic::fields(ui, ctx, &path, &KEYS);

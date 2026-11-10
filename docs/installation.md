@@ -284,8 +284,11 @@ cancel the administrator prompt, nothing changes and the update stays offered.
   are told about new versions too, but get the release page instead of an installation.
 * An elevated Tessera (the scheduled task of [Running elevated](#running-elevated)) starts the
   installer with your normal rights as well, so Windows asks here too; it may come back without
-  administrator rights after the update, as below. While it runs elevated, `tesserac update
-  install` and the settings application need to run elevated too (or use the tray).
+  administrator rights after the update, as below. While it runs elevated, install updates from
+  the tray menu (or with `tesserac update install` from an elevated terminal): the settings
+  application runs with normal rights and its *Install* button is off. The installer is then kept
+  in `C:\ProgramData\Tessera\updates` (only administrators can change it) and its log in your
+  temporary folder.
 * The checks need the releases on GitHub to be public. For a private repository GitHub answers
   with 404 and `tesserac update status` says so; install new versions by hand then.
 * What a check found is kept in `%LOCALAPPDATA%\Tessera\update.json`, so a version is announced

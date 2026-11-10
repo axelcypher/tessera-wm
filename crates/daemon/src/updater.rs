@@ -100,6 +100,15 @@ pub trait System: Send {
     /// the installer starts, and must not change until it ended. (When the installation
     /// succeeds, the installer usually closes Tessera before this returns.)
     fn install(&mut self, msi: &Path, log: &Path, sha256: &str) -> Result<i32, String>;
+
+    /// The folders for the installer and its log, given the user's download folder: both are
+    /// `downloads` normally. A Tessera with administrator rights must not write into folders the
+    /// user's processes can change (a junction there would redirect its writes): it keeps the
+    /// installer in a folder only administrators can change and leaves the log (written by the
+    /// installer with the user's rights) to the user's temporary folder.
+    fn folders(&self, downloads: &Path) -> Result<(PathBuf, PathBuf), String> {
+        Ok((downloads.to_path_buf(), downloads.to_path_buf()))
+    }
 }
 
 /// The system of this platform.
@@ -514,8 +523,9 @@ impl Updater {
                  was not installed"
             ));
         }
-        let path = self.write_installer(&release.installer, &msi.body)?;
-        let log = self.paths.downloads.join(format!("install-{}.log", release.version));
+        let (dir, log_dir) = self.system.folders(&self.paths.downloads)?;
+        let path = write_installer(&dir, &release.installer, &msi.body, log_dir == dir)?;
+        let log = log_dir.join(format!("install-{}.log", release.version));
         self.set_activity(UpdateActivity::Installing);
         tracing::info!(version = %release.version, installer = %path.display(), "installing the update");
         match self.system.install(&path, &log, &expected)? {
@@ -530,28 +540,6 @@ impl Updater {
             MSI_CANCELLED => Err("the installation was cancelled".into()),
             code => Err(format!("the installer failed with exit code {code}; see {}", log.display())),
         }
-    }
-
-    /// Writes the verified installer to the download folder, removing older installers.
-    fn write_installer(&self, name: &str, data: &[u8]) -> Result<PathBuf, String> {
-        let dir = &self.paths.downloads;
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let file = entry.file_name().to_string_lossy().into_owned();
-                let old = (file.starts_with("Tessera-") && file.ends_with(".msi"))
-                    || (file.starts_with("install-") && file.ends_with(".log"));
-                if old {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
-        }
-        if name.contains(['/', '\\', ':']) || name.starts_with('.') {
-            return Err(format!("'{name}' is not a file name"));
-        }
-        let path = dir.join(name);
-        std::fs::write(&path, data).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        Ok(path)
     }
 
     fn handle(&mut self, cmd: Cmd) {
@@ -583,6 +571,28 @@ impl Updater {
             }
         }
     }
+}
+
+/// Writes the verified installer to `dir`, removing older installers (and older logs with
+/// `logs`: they are kept in the same folder).
+fn write_installer(dir: &Path, name: &str, data: &[u8], logs: bool) -> Result<PathBuf, String> {
+    if name.contains(['/', '\\', ':']) || name.starts_with('.') {
+        return Err(format!("'{name}' is not a file name"));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let old = (file.starts_with("Tessera-") && file.ends_with(".msi"))
+                || (logs && file.starts_with("install-") && file.ends_with(".log"));
+            if old {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    let path = dir.join(name);
+    std::fs::write(&path, data).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(path)
 }
 
 /// The manager's handle on the update thread. Dropping it ends the thread at its next wake-up

@@ -46,6 +46,11 @@ fn registered() -> bool {
     result.is_ok()
 }
 
+/// Whether `dir` is a real folder (not a junction or symbolic link).
+fn protected_folder(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+}
+
 /// Opens `path` so that nobody can change or delete it while the handle is open (only reading is
 /// shared) and checks that its content has the SHA-256 checksum `sha256`.
 fn verified_open(path: &Path, sha256: &str) -> Result<std::fs::File, String> {
@@ -141,6 +146,23 @@ impl System for WinUpdateSystem {
         }
     }
 
+    fn folders(&self, downloads: &Path) -> Result<(PathBuf, PathBuf), String> {
+        if !tessera_common::process::unelevated::current_process_elevated() {
+            return Ok((downloads.to_path_buf(), downloads.to_path_buf()));
+        }
+        // `C:\ProgramData\Tessera`: created by the installer, only administrators may change it
+        // (see packaging/wix/Tessera.wxs), so nobody without their rights can put a junction
+        // there. Refused if it is a link itself.
+        let machine = tessera_config::paths::machine_dir().ok_or("the machine folder of Tessera is not known")?;
+        if !protected_folder(&machine) {
+            return Err(format!(
+                "{} is missing or a link; an elevated Tessera does not download updates elsewhere",
+                machine.display()
+            ));
+        }
+        Ok((machine.join("updates"), std::env::temp_dir()))
+    }
+
     fn install(&mut self, msi: &Path, log: &Path, sha256: &str) -> Result<i32, String> {
         // The file stays open without write or delete sharing until the installer ended: it cannot
         // be swapped between the check below and the installation.
@@ -191,6 +213,29 @@ mod tests {
         assert!(text.starts_with("Tessera 0.2.1 is available. Installed is Tessera 0.2.0."), "{text}");
         assert!(text.contains('…') && text.contains("administrator rights"), "{text}");
         assert!(dialog_text(&release, "0.2.0", false).contains("release page"));
+    }
+
+    #[test]
+    fn junctions_are_not_protected_folders() {
+        let dir = std::env::temp_dir().join(format!("tessera-win-junction-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let target = dir.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        assert!(protected_folder(&target));
+        assert!(!protected_folder(&dir.join("missing")));
+        let link = dir.join("link");
+        // A directory junction needs no rights (`mklink /J`).
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if made {
+            assert!(!protected_folder(&link), "a junction is not followed");
+        }
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
