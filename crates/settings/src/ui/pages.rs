@@ -212,13 +212,10 @@ pub(crate) fn general(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     ui.add_space(theme::GAP_M);
     ui.separator();
     let open = rest.iter().any(|p| ctx.highlight_inside(p)).then_some(true);
-    eframe::egui::CollapsingHeader::new(RichText::new(s::MORE_OPTIONS).strong().size(widgets::SECTION_SIZE))
-        .id_salt("general-more")
-        .open(open)
-        .show(ui, |ui| {
-            widgets::hint(ui, "Rarely changed options.");
-            generic::section(ui, ctx, &general, &skip);
-        });
+    widgets::more_options(ui, "general-more", s::MORE_OPTIONS, open, |ui| {
+        widgets::hint(ui, "Rarely changed options.");
+        generic::section(ui, ctx, &general, &skip);
+    });
     ui.add_space(theme::GROUP_GAP);
     ui.horizontal(|ui| {
         widgets::hint(ui, "The default workspace names are edited on the");

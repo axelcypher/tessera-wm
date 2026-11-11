@@ -166,3 +166,28 @@ pub(crate) fn shows(texts: &[String], text: &str) -> bool {
 pub(crate) fn shows_part(texts: &[String], part: &str) -> bool {
     texts.iter().any(|t| t.contains(part))
 }
+
+/// The colour a text shape is drawn in.
+pub(crate) fn drawn_color(text: &egui::epaint::TextShape) -> egui::Color32 {
+    let own = text.galley.job.sections.first().map_or(egui::Color32::PLACEHOLDER, |s| s.format.color);
+    match text.override_text_color {
+        Some(c) => c,
+        None if own == egui::Color32::PLACEHOLDER => text.fallback_color,
+        None => own,
+    }
+}
+
+/// The text shapes of `out` with their text, colour and rectangle.
+pub(crate) fn drawn_texts(out: &egui::FullOutput) -> Vec<(String, egui::Color32, egui::Rect)> {
+    shapes(out)
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(text) => Some((
+                text.galley.text().to_owned(),
+                drawn_color(text),
+                egui::Rect::from_min_size(text.pos, text.galley.size()),
+            )),
+            _ => None,
+        })
+        .collect()
+}

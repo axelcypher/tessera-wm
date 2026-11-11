@@ -57,8 +57,8 @@ pub(crate) fn package_combo_with(
 ) {
     let current = ctx.value(path).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
     let shown = match unset {
-        Some(label) if current.is_empty() => label.to_owned(),
-        _ => current.clone(),
+        Some(label) if current.is_empty() => widgets::unset_text(label),
+        _ => RichText::new(current.clone()),
     };
     widgets::combo(path).selected_text(shown).width(200.0).show_ui(ui, |ui| {
         if let Some(label) = unset {
@@ -496,12 +496,9 @@ fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Packa
             let package = ctx
                 .value(&wp.key("scenes").key(name.clone()))
                 .map_or_else(|| name.clone(), |scene| super::scene::background_package(&scene));
-            egui::CollapsingHeader::new(format!("Parameters on this monitor ({name})")).id_salt((&p, "params")).show(
-                ui,
-                |ui| {
-                    params(ui, ctx, &p.key("params"), packages.iter().find(|x| x.name == package));
-                },
-            );
+            widgets::accordion(ui, format!("Parameters on this monitor ({name})"), (&p, "params")).show(ui, |ui| {
+                params(ui, ctx, &p.key("params"), packages.iter().find(|x| x.name == package));
+            });
         }
         if ui
             .button(format!("{} monitor assignment", s::ADD))
@@ -539,7 +536,7 @@ fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Packa
     // Scenes have their own parameters (Scenes tab).
     for name in shown.iter().filter(|n| !n.is_empty() && !scenes.contains(n)) {
         let table = wp.key("params").key(name.clone());
-        egui::CollapsingHeader::new(RichText::new(name).strong()).id_salt(&table).default_open(true).show(ui, |ui| {
+        widgets::accordion(ui, name.as_str(), &table).default_open(true).show(ui, |ui| {
             ui.add_enabled_ui(!ctx.locked(&table), |ui| {
                 params(ui, ctx, &table, packages.iter().find(|p| p.name == *name))
             });
@@ -601,15 +598,15 @@ pub(crate) fn rgb(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             );
         });
         let effect = ctx.value(&rgb.key("effect")).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-        egui::CollapsingHeader::new(format!("Effect parameters ({effect})"))
-            .id_salt("rgb-effect-params")
-            .default_open(true)
-            .show(ui, |ui| {
+        widgets::accordion(ui, format!("Effect parameters ({effect})"), "rgb-effect-params").default_open(true).show(
+            ui,
+            |ui| {
                 let table = rgb.key("effect_params");
                 ui.add_enabled_ui(!ctx.locked(&table), |ui| {
                     params(ui, ctx, &table, effects.iter().find(|p| p.name == effect))
                 });
-            });
+            },
+        );
     }
     generic::section(ui, ctx, &rgb, &["enabled", "source", "effect", "effect_params", "devices"]);
     super::device_layout::lighting_devices(ui, ctx);

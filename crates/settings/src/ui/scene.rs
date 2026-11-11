@@ -1052,7 +1052,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
         } else {
             format!("Background parameters ({background})")
         };
-        egui::CollapsingHeader::new(title).id_salt((&path, "params")).show(ui, |ui| {
+        widgets::accordion(ui, title, (&path, "params")).show(ui, |ui| {
             params(ui, ctx, &path.key("params"), package);
         });
 

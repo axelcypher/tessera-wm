@@ -135,6 +135,12 @@ pub const MOVE_UP: &str = "Move up";
 pub const MOVE_DOWN: &str = "Move down";
 pub const DUPLICATE: &str = "Duplicate";
 pub const MORE_OPTIONS: &str = "More options";
+pub const MORE_OPTIONS_SHOW_HINT: &str = "Show more options";
+pub const MORE_OPTIONS_HIDE_HINT: &str = "Hide these options";
+/// The mark after the label of a field that must be set, and its tooltip.
+pub const REQUIRED_MARK: &str = "*";
+pub const REQUIRED_HINT: &str = "Required";
+pub const REQUIRED_ONE_OF_HINT: &str = "Required: at least one of these conditions";
 pub const EDIT_AS_TOML: &str = "Edit as TOML";
 
 // App rules: stack groups.

@@ -171,11 +171,18 @@ widgets, device layout) draw their content with colours of their own.
   the parser egui uses and tried on a separate drawing context first, so it never stops the
   window.
 * **Rows**: label left in a column of 200 px, the field right, a help line below the field in
-  small text, a line between rows. A row is 32 px high, a row with a help line at most 48 px:
-  the help line stays on one line (up to 560 px wide; a longer one ends in "…" and shows in full
-  when you point at it). Lists (RGB devices, bar widgets, rules, monitors, bindings) are cards
-  with the actions at the right end of their header; nested tables are groups with an edge.
-  *More options* is folded below a line; *Set, but not used* is a box with a dashed edge.
+  small text, a line between rows. Rows have fixed heights, so that they line up on every page:
+  a row is 32 px high, a row with a help line 48 px (the label sits in the line of the field);
+  only lists and nested conditions are taller. The help line stays on one line (up to 560 px
+  wide; a longer one ends in "…" and shows in full when you point at it). Lists (RGB devices,
+  bar widgets, rules, monitors, bindings) are cards with the actions at the right end of their
+  header; nested tables are groups with an edge. Folding sections and the cards of lists have
+  their title semibold in the size of section titles with an arrow that turns down when open.
+  *More options* is a button with an arrow; *Set, but not used* is a box with a dashed edge.
+* **Unset and required values**: a value that is not set in your file (*not set*, *Default
+  (x)*, a default shown in a field) is drawn in the weak colour like a placeholder, a set value
+  in the normal colour. A field that must be set has a small red **\*** after its label (the
+  keys the schema requires, the condition of an app and of a window variant on **App rules**).
 * **Controls**: opaque combo boxes with an arrow, opaque text fields, check boxes and radio
   buttons in the accent colour for true/false settings and choices, **Save** in the accent
   colour, **Discard changes** without a fill, and the buttons that drop changes (*Close without
@@ -216,7 +223,11 @@ widgets, device layout) draw their content with colours of their own.
 | **compact** | | | |
 | height of fields, combo boxes, buttons | 32 px | 26 px | |
 | padding of fields / buttons | 0 × 10 px / 4 × 10 px | 2 × 10 px / 3 × 10 px | |
-| `--row-height` (a row of fields) | 52 px (8 px above and below) | 32 px (3 px above and below) | with a help line at most 48 px |
+| `--row-height` (a row of fields) | 52 px (8 px above and below) | 32 px (3 px above and below) | fixed: `ROW_HEIGHT` 26 px + `ROW_GAP` 6 px; with a help line (`HELP_LINE_HEIGHT` 16 px) 48 px |
+| folding section, card of a list | `details`: text with an arrow | title 15 px Segoe UI Semibold, line arrow 10 px (`ACCORDION_SIZE`, `ACCORDION_CHEVRON`) | one style for all of them |
+| *More options* | `details.advanced` | a button (fill and edge of a button, 26 px) with an arrow | down while hidden, up while shown |
+| unset value | placeholder in `--text-faint` | `--text-dim` in combo boxes, buttons, number and text fields | 4.5:1 on a field |
+| required field | — | a red "\*" of 11.5 px after the label, tooltip *Required* | from the schema's `required` |
 | `--gap` (between widgets) | 8 px | 6 × 4 px | |
 | space between groups | 24 px | 12 px | |
 | content margin | 18 × 28 px | 10 × 14 px | |

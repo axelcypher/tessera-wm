@@ -25,11 +25,21 @@ such as `-rc.1`.
 
 ### Changed
 
+* Settings: unset values are greyed out everywhere ("not set", "Default (…)", empty fields),
+  required fields have a red "*", "More options" looks like a button, section titles stand out,
+  and setting rows follow fixed heights (32 px, 48 px with a help line). The *App rules* page
+  edits the new OR conditions ("All must match / Any one matches") and a variant's path.
 * Minimizing keeps stacks: a window minimized out of a stack returns into that stack when it is
   restored (at its former place, in front and focused), also after a restart of Tessera and if
   the stack was moved to another workspace or monitor meanwhile. Before, it came back as a tile
   of its own. It still gets a tile of its own if none of its former stack mates is tiled any
   more, or if they are on a workspace without tiling.
+
+### Fixed
+
+* Settings, *App rules*: apps without an open window showed a letter instead of their icon; the
+  icon is now found through the rule's path, the registry, Start-menu shortcuts and Store
+  packages too.
 
 ## [0.2.0] — 2026-11-10
 

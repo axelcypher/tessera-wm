@@ -48,13 +48,10 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     // Colours, fonts and sizes: folded, but open for a jump to one of them (search, problems).
     let shown = ["enabled", "position", "height", "monitors", "left", "center", "right", "widgets", "overrides"];
     let open = ctx.highlight_inside(&bar) && !shown.iter().any(|k| ctx.highlight_inside(&bar.key(*k)));
-    egui::CollapsingHeader::new(RichText::new("Appearance").strong().size(widgets::SECTION_SIZE))
-        .id_salt("bar-appearance")
-        .open(open.then_some(true))
-        .show(ui, |ui| {
-            widgets::hint(ui, "Colours, fonts and sizes of the bar.");
-            generic::section(ui, ctx, &bar, &shown);
-        });
+    widgets::accordion(ui, "Appearance", "bar-appearance").open(open.then_some(true)).show(ui, |ui| {
+        widgets::hint(ui, "Colours, fonts and sizes of the bar.");
+        generic::section(ui, ctx, &bar, &shown);
+    });
 }
 
 /// Which monitors show a bar (`bar.monitors`) or an override applies to: the one monitor list
@@ -332,6 +329,7 @@ pub(crate) fn action_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, kind
         ActionForm::Mixed => "Actions and commands".to_owned(),
     };
     let mut chosen: Option<ActionForm> = None;
+    let shown = widgets::value_text(shown, shown_form == ActionForm::BuiltIn);
     widgets::combo((path, "action")).selected_text(shown).width(170.0).show_ui(ui, |ui| {
         let entries = [
             (ActionForm::BuiltIn, s::DEFAULT_SUFFIX, "The widget's built-in behaviour (docs/bar.md, Mouse actions)"),
