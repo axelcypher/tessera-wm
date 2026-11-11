@@ -14,6 +14,14 @@ such as `-rc.1`.
 
 ## [Unreleased]
 
+### Changed
+
+* Minimizing keeps stacks: a window minimized out of a stack returns into that stack when it is
+  restored (at its former place, in front and focused), also after a restart of Tessera and if
+  the stack was moved to another workspace or monitor meanwhile. Before, it came back as a tile
+  of its own. It still gets a tile of its own if none of its former stack mates is tiled any
+  more, or if they are on a workspace without tiling.
+
 ## [0.2.0] — 2026-11-10
 
 ### Configuration

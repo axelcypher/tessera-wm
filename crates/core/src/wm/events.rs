@@ -475,12 +475,21 @@ impl WindowManager {
             }
         };
         let m = self.monitors.get(monitor)?;
+        let ws = m.workspaces.get(workspace);
+        let stack = ws
+            .filter(|_| !floating)
+            .and_then(|ws| ws.containers().get(container))
+            .map(Container::windows)
+            .filter(|windows| windows.len() > 1)
+            .map(<[WindowId]>::to_vec)
+            .unwrap_or_default();
         Some(MinimizedFrom::Workspace {
-            workspace_uid: m.workspaces.get(workspace).map_or(0, |ws| ws.uid.get()),
+            workspace_uid: ws.map_or(0, |ws| ws.uid.get()),
             monitor_id: m.info.id.clone(),
             workspace,
             container,
             floating,
+            stack,
         })
     }
 
@@ -561,7 +570,7 @@ impl WindowManager {
                     self.scratchpad_visible = Some(w);
                 }
             }
-            MinimizedFrom::Workspace { workspace_uid, monitor_id, workspace, container, floating } => {
+            MinimizedFrom::Workspace { workspace_uid, monitor_id, workspace, container, floating, stack } => {
                 // The same workspace wherever it is now; if it was closed, the workspace at its
                 // former index on its former monitor (or the focused monitor).
                 let by_identity = self.monitors.iter().enumerate().find_map(|(mi, m)| {
@@ -572,20 +581,59 @@ impl WindowManager {
                     let wi = self.monitors.get(mi).map_or(0, |m| workspace.min(m.workspaces.len().saturating_sub(1)));
                     (mi, wi)
                 });
-                let snapshot =
-                    if by_identity.is_some() { self.park_snapshots.get(&workspace_uid).cloned() } else { None };
+                let snapshot = if by_identity.is_some() {
+                    self.park_snapshots.get(&workspace_uid).filter(|s| s.iter().any(|(c, _)| c.contains(&w))).cloned()
+                } else {
+                    None
+                };
+                // The park snapshot (it also knows which window was in front) applies while a
+                // stack mate of it is tiled on this workspace; otherwise the window goes back into
+                // its stack, wherever the stack is now (the user may have moved it, and the
+                // snapshot may be one another window of the workspace left before that).
+                let mate_here = |x: &WindowId| {
+                    *x != w
+                        && matches!(self.locate(*x), Some(Location::Tiled { monitor, workspace, .. })
+                            if monitor == mi && workspace == wi)
+                };
+                let snapshot_applies =
+                    snapshot.as_ref().is_some_and(|s| s.iter().any(|(c, _)| c.contains(&w) && c.iter().any(mate_here)));
+                if !floating && !snapshot_applies && self.join_stack(w, &stack) {
+                    return true;
+                }
                 let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) else {
                     return false;
                 };
                 if floating {
                     ws.floating.push(FloatingWindow { id: w, pending_rect: None });
-                } else if let Some(snapshot) = snapshot.filter(|s| s.iter().any(|(c, _)| c.contains(&w))) {
+                } else if let Some(snapshot) = snapshot {
                     insert_by_snapshot(ws, w, &snapshot);
                 } else {
                     ws.insert_container(container, Container::new(w));
                 }
             }
         }
+        true
+    }
+
+    /// Puts `w` back into the stack it left (`stack`: the windows of that stack then, in order):
+    /// into the tiled container of the first former mate that is still tiled, after the windows
+    /// that came before it. `false` if no mate is tiled, or only on a workspace without tiling
+    /// (it draws no stackbars: the window in front would be out of reach).
+    fn join_stack(&mut self, w: WindowId, stack: &[WindowId]) -> bool {
+        let Some(si) = stack.iter().position(|x| *x == w) else { return false };
+        let target = stack.iter().filter(|x| **x != w).find_map(|x| match self.locate(*x) {
+            Some(Location::Tiled { monitor, workspace, container, .. }) => Some((monitor, workspace, container)),
+            _ => None,
+        });
+        let Some((mi, wi, ci)) = target else { return false };
+        let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) else { return false };
+        if !ws.tiling {
+            return false;
+        }
+        let Some(c) = ws.container_mut(ci) else { return false };
+        let earlier = |x: &WindowId| stack.iter().position(|m| m == x).is_some_and(|p| p < si);
+        let at = c.windows().iter().rposition(earlier).map_or(0, |i| i + 1);
+        c.insert(at, w);
         true
     }
 

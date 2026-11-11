@@ -258,6 +258,10 @@ pub enum SessionPlace {
         container: usize,
         /// Whether it was floating.
         floating: bool,
+        /// The windows of its stack, in order and with the window itself (empty for a window
+        /// alone in its container).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stack: Vec<WindowId>,
     },
     /// The sticky windows.
     Sticky,

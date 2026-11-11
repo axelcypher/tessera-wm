@@ -903,6 +903,15 @@ These do not place the window, so it keeps its tile: restoring it from the minim
 its return from another virtual desktop, `toggle-float` back to tiling, a reload of the
 configuration, and your own commands (`move-to-workspace`, `unstack`, ...).
 
+**Minimizing keeps stacks**, with or without a group. A window you minimize out of a stack
+returns into that stack when you restore it: at its former place, in front and focused. If you
+moved the stack meanwhile (`move`, `move-to-workspace`, dragging it to another monitor), the
+window follows it. It joins the first former stack mate that is still tiled, also one you have
+given a tile of its own meanwhile. It gets a tile of its own, at its former position, only if
+none of them is tiled any more (closed, minimized or floating), or if they are on a workspace
+without tiling (it draws no stackbars). Tessera remembers the stack across a restart. A window
+that had a tile of its own returns to a tile of its own.
+
 ### Geometry and sticky windows
 
 `geometry` gives floating windows a fixed size and position relative to the work area:

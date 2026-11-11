@@ -169,6 +169,9 @@ enum MinimizedFrom {
         workspace: usize,
         container: usize,
         floating: bool,
+        /// The windows of its stack at that time, in order and with the window itself (empty for
+        /// a window alone in its container): it returns into the stack of one of them.
+        stack: Vec<WindowId>,
     },
     /// The sticky windows (visible on every workspace).
     Sticky,
@@ -1144,6 +1147,13 @@ impl WindowManager {
         let parked = self.windows.remove(&w).is_some_and(|m| m.parked.is_some());
         if parked {
             self.prune_park_snapshots();
+        }
+        // No longer a stack mate: a new window that gets the handle must not draw a restored
+        // window into its container.
+        for m in self.windows.values_mut() {
+            if let Some(MinimizedFrom::Workspace { stack, .. }) = m.minimized.as_mut().or(m.parked.as_mut()) {
+                stack.retain(|x| *x != w);
+            }
         }
         self.known_visible.remove(&w);
         self.applied.remove(&w);

@@ -20,6 +20,7 @@ abgelegt und begründet die vergebene Note.
 | 1 – tessera-core (Nachprüfung: nur `manage` erzwingt, Drag-Bilder, kurzlebige Fenster) | 11 | 8.8 | **bestanden** | [phase-1-attempt-11.md](phase-1-attempt-11.md) |
 | 1 – tessera-core (Nachtrag, kurz: eigene Layouts mit Zeilen, Resize eigener Layouts) | 12 | 8.9 | **bestanden** | [phase-1-attempt-12.md](phase-1-attempt-12.md) |
 | 1 – tessera-core (Nachtrag, kurz: Regel `scratchpad = true`) | 13 | 8.9 | **bestanden** | [phase-1-attempt-13.md](phase-1-attempt-13.md) |
+| 1 – tessera-core (Nachtrag, kurz: Minimieren erhält Stacks) | 14 | 8.9 | **bestanden** | [phase-1-attempt-14.md](phase-1-attempt-14.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 2 | 8.0 | nicht bestanden | [phase-2-attempt-2.md](phase-2-attempt-2.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | vorläufig angenommen (Entscheidung des Auftraggebers) | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
@@ -117,7 +118,7 @@ abgelegt und begründet die vergebene Note.
 | 15 – App-Regeln: Fenstervarianten und App-Seite | 1 | 8.75 | **bestanden** | [phase-15-attempt-1.md](phase-15-attempt-1.md) |
 | 15 – App-Regeln (Nachprüfung: P15-M1, P15-N1 bis N5) | 2 | 9.1 | **bestanden** | [phase-15-attempt-2.md](phase-15-attempt-2.md) |
 
-## Offene Punkte (Stand 10.11.2026)
+## Offene Punkte (Stand 11.11.2026)
 
 - **Phase 14 (Automatische Updates):** Bestanden (Versuch 2: 8.8, Nachtrag Versuch 3: 8.8).
   P14-H1, N1–N3, P14v2-M1, N1, N2 behoben und nachgeprüft. P14-N4 teilweise (ohne Test:
@@ -217,6 +218,13 @@ abgelegt und begründet die vergebene Note.
   `scratchpad`-Regel zählt), P1v13-N2 (`focus-app` und die Taskleiste zeigen ein verstecktes
   Scratchpad-Fenster wie `toggle-scratchpad`) und P1v13-N3 (dokumentiert, `tesserac check` warnt
   vor `enforce`). Die Tests des Reviewers stehen in `crates/core/src/wm/tests_p1v13.rs`.
+- **Nachtrag am 11.11.2026:** Minimieren erhält Stacks. Ein aus einem Stapel minimiertes Fenster
+  kommt beim Wiederherstellen in den Stapel zurück, auch nach einem Neustart und wenn der Stapel
+  inzwischen verschoben wurde. Phase 1, Versuch 14, kurzes Review (8.9, bestanden; geprüft wurden
+  die uncommitteten Änderungen). Behoben: P1v14-N1 (ein Park-Snapshot gilt nur noch, solange ein
+  Partner aus ihm auf dem Workspace gekachelt ist; sonst folgt das Fenster seinem Stapel) und
+  P1v14-N2 (`forget` entfernt geschlossene Fenster aus den `stack`-Listen). Die Tests des
+  Reviewers stehen in `crates/core/src/wm/tests_p1v14.rs`.
 - **Nachtrag am 03.11.2026 (Meldung des Auftraggebers):** Ein Neuladen mit geänderten `[[rules]]`
   verwaltet sichtbare, bisher ignorierte Fenster sofort (Claude Desktop mit
   `options = ["layered"]`); mit `unmanage` herausgenommene bleiben draußen. Phase 3, Versuch 11,
