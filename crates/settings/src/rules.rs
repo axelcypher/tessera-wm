@@ -218,8 +218,28 @@ fn matcher_text(v: &Value) -> String {
     match simple_matcher(v) {
         Some(m) if m.op == MatchOp::Equals && !m.negate => m.text,
         Some(m) => format!("{}{} \"{}\"", if m.negate { "not " } else { "" }, m.op.label(), m.text),
-        None => crate::value::display_short(v),
+        None => list_text(v, matcher_text).unwrap_or_else(|| crate::value::display_short(v)),
     }
+}
+
+/// The alternatives (`{ any = [...] }`) of a condition, or `None` if it is not such a list.
+#[must_use]
+pub fn any_items(v: &Value) -> Option<&Vec<Value>> {
+    match v {
+        Value::Table(t) if t.len() == 1 => t.get("any").and_then(Value::as_array),
+        _ => None,
+    }
+}
+
+/// A list of conditions in words: `a and b` (all must match) or `a or b` (any), each part
+/// described by `part`; `None` for a value that is not such a list.
+fn list_text(v: &Value, part: fn(&Value) -> String) -> Option<String> {
+    let (items, join) = match v {
+        Value::Array(items) => (items, " and "),
+        other => (any_items(other)?, " or "),
+    };
+    let parts: Vec<String> = items.iter().map(part).collect();
+    Some(if parts.len() > 1 { format!("({})", parts.join(join)) } else { parts.join(join) })
 }
 
 /// The conditions of a rule or variant in one line, e.g. `firefox.exe & title contains "x"`
@@ -236,19 +256,24 @@ pub fn conditions_text(rule: &Table) -> String {
 }
 
 /// The condition of a window variant as the start of its card: `title starts with "x"`,
-/// `class is "y"` (both: joined with "and").
+/// `class is "y"`, `path contains "z"` (several: joined with "and", or with "or" for
+/// `match = "any"`).
 #[must_use]
 pub fn variant_condition_text(v: &Table) -> String {
-    let mut parts = Vec::new();
-    for key in ["title", "class"] {
-        if let Some(m) = v.get(key) {
-            parts.push(match simple_matcher(m) {
-                Some(m) => format!("{key} {}{} \"{}\"", if m.negate { "not " } else { "" }, m.op.label(), m.text),
-                None => format!("{key} matches {}", crate::value::display_short(m)),
-            });
+    fn condition(m: &Value) -> String {
+        match simple_matcher(m) {
+            Some(m) => format!("{}{} \"{}\"", if m.negate { "not " } else { "" }, m.op.label(), m.text),
+            None => list_text(m, condition).unwrap_or_else(|| format!("matches {}", crate::value::display_short(m))),
         }
     }
-    if parts.is_empty() { "(no condition)".to_owned() } else { parts.join(" and ") }
+    let mut parts = Vec::new();
+    for key in ["title", "class", "path"] {
+        if let Some(m) = v.get(key) {
+            parts.push(format!("{key} {}", condition(m)));
+        }
+    }
+    let join = if v.get("match").and_then(Value::as_str) == Some("any") { " or " } else { " and " };
+    if parts.is_empty() { "(no condition)".to_owned() } else { parts.join(join) }
 }
 
 /// A one line description of a rule, e.g. `firefox.exe ▶ workspace web, float`.
@@ -319,29 +344,42 @@ pub fn variant_matching_windows(rule: &Table, index: usize, windows: &[OpenWindo
     let parsed = parse_rule(rule)?;
     // Compiling the whole entry reports the errors of every variant with its position.
     RuleSet::compile(std::slice::from_ref(&parsed)).map_err(|e| e.to_string())?;
-    let flats = parsed.expand();
-    let Some(flat) = flats.get(index + 1) else { return Err(format!("there is no window variant {}", index + 1)) };
+    if index >= parsed.windows.len() {
+        return Err(format!("there is no window variant {}", index + 1));
+    }
+    let flats = parsed.expand().map_err(|_| "too many alternatives".to_owned())?;
     let first_only = parsed.windows_match == tessera_core::rules::WindowsMatch::First;
-    let compile = |r: &Rule| RuleSet::compile(std::slice::from_ref(r)).map_err(|e| e.to_string());
-    let own = compile(flat)?;
-    let earlier: Vec<RuleSet> =
-        if first_only { flats[1..=index].iter().map(compile).collect::<Result<_, _>>()? } else { Vec::new() };
+    // The flat rules of the variant (one per alternative), and with "first" those of the
+    // variants before it.
+    let rules_of = |pick: &dyn Fn(usize) -> bool| -> Result<RuleSet, String> {
+        let picked: Vec<Rule> = flats.iter().filter(|f| f.window.is_some_and(pick)).map(|f| f.rule.clone()).collect();
+        RuleSet::compile(&picked).map_err(|e| e.to_string())
+    };
+    let own = rules_of(&|w| w == index)?;
+    let earlier = if first_only { Some(rules_of(&|w| w < index)?) } else { None };
     Ok(windows
         .iter()
         .enumerate()
         .filter(|(_, w)| {
             let info = window_info(w);
-            !own.evaluate(&info).matched.is_empty() && earlier.iter().all(|e| e.evaluate(&info).matched.is_empty())
+            !own.evaluate(&info).matched.is_empty()
+                && earlier.as_ref().is_none_or(|e| e.evaluate(&info).matched.is_empty())
         })
         .map(|(i, _)| i)
         .collect())
 }
 
-/// The name the daemon gives the flat rule `index` of an entry (0: the entry, 1…: its window
-/// variants) in its reports: its name, or its conditions.
-fn reported_name(rule: &Table, index: usize) -> Option<String> {
-    let flat = parse_rule(rule).ok()?.expand().into_iter().nth(index)?;
-    Some(flat.name.clone().unwrap_or_else(|| tessera_config::community::describe(&flat)))
+/// The names the daemon gives the flat rules of an entry (`window`: `None` for the entry itself,
+/// else its window variant) in its reports: their name, or their conditions (one per
+/// alternative).
+fn reported_names(rule: &Table, window: Option<usize>) -> Vec<String> {
+    let Ok(flats) = parse_rule(rule).map(|r| r.expand()) else { return Vec::new() };
+    flats
+        .into_iter()
+        .flatten()
+        .filter(|f| f.window == window)
+        .map(|f| f.rule.name.clone().unwrap_or_else(|| tessera_config::community::describe(&f.rule)))
+        .collect()
 }
 
 /// The community `ignore`s that the daemon reports as still in force for some windows of this
@@ -349,16 +387,16 @@ fn reported_name(rule: &Table, index: usize) -> Option<String> {
 /// conditions).
 #[must_use]
 pub fn uncovered_for<'a>(rule: &Table, uncovered: &'a [Uncovered]) -> Vec<&'a Uncovered> {
-    let Some(by) = reported_name(rule, 0) else { return Vec::new() };
-    uncovered.iter().filter(|u| u.by == by).collect()
+    let names = reported_names(rule, None);
+    uncovered.iter().filter(|u| names.contains(&u.by)).collect()
 }
 
 /// [`uncovered_for`] of the window variant `index` of the entry `rule` (named as the daemon names
 /// its flat rule, e.g. `App / Variant`).
 #[must_use]
 pub fn uncovered_for_variant<'a>(rule: &Table, index: usize, uncovered: &'a [Uncovered]) -> Vec<&'a Uncovered> {
-    let Some(by) = reported_name(rule, index + 1) else { return Vec::new() };
-    uncovered.iter().filter(|u| u.by == by).collect()
+    let names = reported_names(rule, Some(index));
+    uncovered.iter().filter(|u| names.contains(&u.by)).collect()
 }
 
 /// Workspace names known from the configuration and the running daemon.
@@ -576,6 +614,29 @@ mod tests {
         assert!(matching_windows(&empty, &windows).unwrap_err().contains("no match condition"));
         let bad: Table = toml::from_str("title = { regex = \"(\" }").unwrap();
         assert!(matching_windows(&bad, &windows).is_err());
+    }
+
+    /// Alternatives in words and in the live check: `{ any = [...] }` joins with "or",
+    /// `match = "any"` joins a variant's conditions with "or", a variant may have a path.
+    #[test]
+    fn alternatives_and_paths() {
+        let any: Value = toml::from_str::<Table>("m = { any = [\"a\", { contains = \"b\" }] }").unwrap()["m"].clone();
+        assert_eq!(any_items(&any).map(Vec::len), Some(2));
+        assert!(any_items(&Value::String("a".into())).is_none());
+        let v: Table = toml::from_str("title = { any = [{ contains = \"YouTube\" }, \"Twitch\"] }").unwrap();
+        assert_eq!(variant_condition_text(&v), "title (contains \"YouTube\" or is \"Twitch\")");
+        let v: Table = toml::from_str("match = \"any\"\nclass = \"#32770\"\npath = { contains = \"x\" }").unwrap();
+        assert_eq!(variant_condition_text(&v), "class is \"#32770\" or path contains \"x\"");
+        let rule: Table = toml::from_str("exe = \"a.exe\"\ntitle = [\"x\", { ends_with = \"y\" }]").unwrap();
+        assert_eq!(conditions_text(&rule), "a.exe & title (x and ends with \"y\")");
+        // The live check of a variant with alternatives.
+        let rule: Table = toml::from_str(
+            "exe = \"firefox.exe\"\n[[windows]]\nmatch = \"any\"\nclass = \"MozillaDialogClass\"\ntitle = \"Mozilla Firefox\"\n",
+        )
+        .unwrap();
+        let windows = open_windows(&state());
+        assert_eq!(variant_matching_windows(&rule, 0, &windows).unwrap(), vec![1, 2]);
+        assert!(variant_matching_windows(&rule, 1, &windows).is_err(), "no second variant");
     }
 
     #[test]

@@ -298,6 +298,8 @@ pub fn rule_executables(rule: &Rule) -> Vec<&str> {
             Matcher::Pattern(p) if !p.negate => out.extend(p.equals.as_deref()),
             Matcher::Pattern(_) => {}
             Matcher::All(list) => list.iter().for_each(|m| walk(m, out)),
+            // One of several: not restricted to one of them.
+            Matcher::Any(_) => {}
         }
     }
     let mut out = Vec::new();
@@ -522,6 +524,8 @@ fn example_values(rule: &Rule) -> [Result<Option<String>, ()>; 4] {
                 }
                 Ok(found)
             }
+            // An example of the first alternative.
+            Matcher::Any(any) => any.any.first().map_or(Ok(None), value),
         }
     }
     [&rule.exe, &rule.class, &rule.title, &rule.path].map(|m| m.as_ref().map_or(Ok(None), value))

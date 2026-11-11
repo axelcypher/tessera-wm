@@ -14,6 +14,15 @@ such as `-rc.1`.
 
 ## [Unreleased]
 
+### Configuration
+
+* Rule conditions: `{ any = [...] }` lists alternatives for one property (at least one must
+  match), and the new key `match = "any"` of a rule or window variant makes one of its `class`,
+  `title` and `path` conditions enough (a rule's `exe` must match in any case).
+* Window variants (`[[rules.windows]]`) take a `path` condition, also on its own.
+* Going back to 0.2.0 with one of these in the user file: 0.2.0 does not know them and runs
+  without the user file ([configuration across versions](docs/installation.md#configuration-across-versions)).
+
 ### Changed
 
 * Minimizing keeps stacks: a window minimized out of a stack returns into that stack when it is

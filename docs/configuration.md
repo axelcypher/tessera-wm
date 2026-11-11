@@ -697,6 +697,7 @@ shown next.
 | `exe` | matcher |  | Condition on the executable file name, e.g. `firefox.exe`. |
 | `follow` | bool |  | Switch to the target workspace when the window opens there. |
 | `geometry` | Geometry |  | Fixed geometry for floating windows (implies `action = "float"` if no action is set; with `action = "manage"` the window floats even where the heuristics would ignore it). |
+| `match` | `"all"` \| `"any"` | `"all"` | How the rule's `class`, `title` and `path` conditions combine: all must match, or one is enough. The `exe` must match in any case. See [Alternatives](#alternatives-any). |
 | `monitor` | name or index |  | Monitor the window is placed on (index or configured monitor name). |
 | `name` | string |  | Optional human readable name, used in logs and the settings UI. |
 | `options` | list of `"tray-and-multi-window"` \| `"object-name-change"` \| `"layered"` \| `"slow-start"` \| `"border-overflow"` |  | Compatibility options for applications with unusual window behaviour. |
@@ -708,15 +709,16 @@ shown next.
 | `title` | matcher |  | Condition on the window title. |
 | `titlebar` | bool |  | Keep the title bar (`false` removes it while the window is managed, like komorebi's `remove_titlebar_applications`; `toggle-title-bars` switches the removal on and off). |
 | `transparency` | bool |  | Allow unfocused-window transparency for this window. |
-| `windows` | list of window variants |  | Windows of the application that behave differently, narrowed down by their `title` or `class`. See [Window variants](#window-variants). |
+| `windows` | list of window variants |  | Windows of the application that behave differently, narrowed down by their `title`, `class` or `path`. See [Window variants](#window-variants). |
 | `windows_match` | `"all"` \| `"first"` | `"all"` | Which window variants apply to a window that several of them match: all of them, in order, or only the first. |
 | `workspace` | name or index |  | Workspace the window is placed on (name or index on the target monitor). |
 
 ### Window variants
 
 `[[rules.windows]]` entries narrow the rule down to some of its windows and change what they do.
-A variant has a `title` and/or a `class` condition of its own (at least one), which is added to
-the rule's conditions, and any of the keys `action`, `workspace`, `monitor`, `enforce`, `slot`,
+A variant has a `title`, `class` and/or `path` condition of its own (at least one), which is
+added to the rule's conditions (`match = "any"`: one of the variant's conditions is enough), and
+any of the keys `action`, `workspace`, `monitor`, `enforce`, `slot`,
 `stack`, `geometry`, `sticky`, `scratchpad`, `follow`, `transparency`, `border`, `titlebar`,
 `options` and `name`. Every key the variant does not set comes from the rule.
 
@@ -785,7 +787,37 @@ result behaves the same.
 | `starts_with` | string |  | The value starts with this string. |
 
 * a list of matchers that must all match, e.g.
-  `title = [{ contains = "Meeting" }, { starts_with = "Zoom", negate = true }]`.
+  `title = [{ contains = "Meeting" }, { starts_with = "Zoom", negate = true }]`;
+* `{ any = [...] }`: at least one of the matchers must match, e.g.
+  `title = { any = [{ contains = "YouTube" }, { contains = "Twitch" }, "Netflix"] }`.
+
+### Alternatives (`any`)
+
+Conditions on *one* property offer alternatives with `{ any = [...] }` (see above; lists and
+`any` can be nested). Conditions on *different* properties all have to match by default;
+`match = "any"` makes one of them enough:
+
+```toml
+[[rules]]
+exe = "app.exe"
+action = "tile"
+
+  [[rules.windows]]
+  # Its dialogs by their class, or its settings window by its title.
+  match = "any"
+  class = "#32770"
+  title = { starts_with = "Preferences" }
+  action = "float"
+```
+
+In a rule, `match = "any"` concerns its `class`, `title` and `path`: the `exe` must match in any
+case (`exe = "app.exe"`, `match = "any"`, `class = "Popup"`, `title = "Palette"` are the popups
+and the palette of that application). In a window variant it concerns the variant's own
+conditions; the rule's conditions must match in any case.
+
+Tessera turns alternatives into rules of their own (one per alternative, in the place of the rule
+or variant), so a window that two alternatives match gets the same settings twice. A rule with
+its variants may make at most 64 such rules; `tesserac check` reports a rule with more (split it).
 
 Regular expressions use the [regex](https://docs.rs/regex) syntax and are case-insensitive unless
 `case_sensitive = true`.

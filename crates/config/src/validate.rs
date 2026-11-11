@@ -9,7 +9,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use tessera_core::layout::Layout;
-use tessera_core::rules::{MonitorRef, Rule, RuleSet, WindowVariant, WindowsMatch, WorkspaceRef};
+use tessera_core::rules::{
+    ConditionsMatch, FlatRule, MAX_ALTERNATIVES, MonitorRef, Rule, RuleSet, TooManyAlternatives, WindowVariant,
+    WindowsMatch, WorkspaceRef,
+};
 
 use crate::Config;
 use crate::bar::{BarMonitor, BarMonitorKeyword, BarMonitors, WidgetKind};
@@ -215,16 +218,34 @@ fn rules(c: &mut Checker, cfg: &Config) {
     // Compile every rule and every window variant on its own so that all broken rules are
     // reported, not just the first.
     for (i, rule) in cfg.rules.iter().enumerate() {
-        for (j, flat) in rule.expand().iter().enumerate() {
-            let path = match j.checked_sub(1) {
+        let mut broken: BTreeSet<String> = BTreeSet::new();
+        for (w, v) in rule.windows.iter().enumerate() {
+            if v.class.is_none() && v.title.is_none() && v.path.is_none() {
+                let path = format!("rules[{i}].windows[{w}]");
+                c.error(&path, "the window variant has no condition (set class, title or path)");
+                broken.insert(path);
+            }
+        }
+        let flats = match rule.expand() {
+            Ok(flats) => flats,
+            Err(TooManyAlternatives) => {
+                c.error(
+                    format!("rules[{i}]"),
+                    format!(
+                        "too many alternatives: `any` lists and `match = \"any\"` combine to more than \
+                         {MAX_ALTERNATIVES} rules; split the rule"
+                    ),
+                );
+                continue;
+            }
+        };
+        for FlatRule { window, rule: flat } in &flats {
+            let path = match window {
                 Some(w) => format!("rules[{i}].windows[{w}]"),
                 None => format!("rules[{i}]"),
             };
-            if let Some(v) = j.checked_sub(1).and_then(|w| rule.windows.get(w))
-                && v.class.is_none()
-                && v.title.is_none()
-            {
-                c.error(path, "the window variant has no condition (set class or title)");
+            // Alternatives of one rule or variant share its problems: reported once.
+            if broken.contains(&path) {
                 continue;
             }
             if let Err(e) = RuleSet::compile(std::slice::from_ref(flat)) {
@@ -232,7 +253,29 @@ fn rules(c: &mut Checker, cfg: &Config) {
                 let message = e.to_string();
                 let message =
                     message.strip_prefix("rule 0").map_or_else(|| message.clone(), |rest| format!("rule {i}{rest}"));
-                c.error(path, message);
+                c.error(&path, message);
+                broken.insert(path);
+            }
+        }
+        // `match = "any"` needs two conditions to choose from (the rule's exe always counts).
+        let count = |conditions: [bool; 3]| conditions.iter().filter(|c| **c).count();
+        if rule.conditions == ConditionsMatch::Any
+            && count([rule.class.is_some(), rule.title.is_some(), rule.path.is_some()]) < 2
+        {
+            c.warn(
+                format!("rules[{i}].match"),
+                "\"any\" combines the rule's class, title and path conditions; with fewer than two it has no effect",
+            );
+        }
+        for (w, v) in rule.windows.iter().enumerate() {
+            if v.conditions == ConditionsMatch::Any
+                && count([v.class.is_some(), v.title.is_some(), v.path.is_some()]) < 2
+            {
+                c.warn(
+                    format!("rules[{i}].windows[{w}].match"),
+                    "\"any\" combines the variant's class, title and path conditions; with fewer than two it has no \
+                     effect",
+                );
             }
         }
         if rule.windows_match == WindowsMatch::First && rule.windows.len() < 2 {
@@ -1713,6 +1756,30 @@ workspace = 0"
             "[[rules]]\nexe = \"a.exe\"\naction = \"ignore\"\n[[rules.windows]]\nclass = \"X\"\nscratchpad = false\nstack = \"s\"\n",
         );
         assert!(w.len() == 1 && w[0].contains("rules[0].windows[0].stack"), "{w:?}");
+    }
+
+    /// Alternatives: a broken alternative is reported once for its rule or variant, too many
+    /// alternatives are an error, `match = "any"` with fewer than two conditions has no effect, a
+    /// variant may narrow by its path alone.
+    #[test]
+    fn alternatives_are_checked() {
+        let e = errors(
+            "[[rules]]\nexe = \"a.exe\"\n[[rules.windows]]\ntitle = { any = [{ regex = \"(\" }, { regex = \"[\" }, \"ok\"] }\n",
+        );
+        assert!(e.len() == 1 && e[0].contains("rules[0].windows[0]") && e[0].contains("regex"), "{e:?}");
+        let many: Vec<String> = (0..9).map(|i| format!("\"t{i}\"")).collect();
+        let text =
+            format!("[[rules]]\nexe = \"a.exe\"\ntitle = [{{ any = [{0}] }}, {{ any = [{0}] }}]\n", many.join(", "));
+        let e = errors(&text);
+        assert!(e.len() == 1 && e[0].contains("rules[0]") && e[0].contains("too many alternatives"), "{e:?}");
+        let w = warnings(
+            "[[rules]]\nexe = \"a.exe\"\nmatch = \"any\"\ntitle = \"x\"\n[[rules.windows]]\nmatch = \"any\"\nclass = \"C\"\n",
+        );
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].contains("rules[0].match") && w[1].contains("rules[0].windows[0].match"), "{w:?}");
+        assert!(errors("[[rules]]\nexe = \"a.exe\"\n[[rules.windows]]\npath = { contains = \"x\" }\n").is_empty());
+        let w = warnings("[[rules]]\nexe = \"a.exe\"\nmatch = \"any\"\ntitle = \"x\"\nclass = \"y\"\n");
+        assert!(w.is_empty(), "{w:?}");
     }
 
     /// A rule geometry in pixels so small that percent was probably meant (`99` instead of

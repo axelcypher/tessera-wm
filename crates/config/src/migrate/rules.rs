@@ -170,6 +170,9 @@ fn describe_matcher(m: &Matcher) -> String {
             format!("{neg}{op} {v:?}")
         }
         Matcher::All(list) => list.iter().map(describe_matcher).collect::<Vec<_>>().join(" and "),
+        Matcher::Any(any) => {
+            format!("({})", any.any.iter().map(describe_matcher).collect::<Vec<_>>().join(" or "))
+        }
     }
 }
 

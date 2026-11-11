@@ -349,6 +349,23 @@
       },
       "additionalProperties": false
     },
+    "AnyOf": {
+      "description": "Alternatives of a condition (`{ any = [\"a\", { contains = \"b\" }] }`): at least one must match.",
+      "type": "object",
+      "properties": {
+        "any": {
+          "description": "The alternatives.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Matcher"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "any"
+      ]
+    },
     "AppAction": {
       "description": "What a hotkey does in a given application.",
       "anyOf": [
@@ -1032,6 +1049,21 @@
         }
       },
       "additionalProperties": false
+    },
+    "ConditionsMatch": {
+      "description": "How the conditions of a rule or window variant on different properties combine.",
+      "oneOf": [
+        {
+          "description": "Every condition must match.",
+          "type": "string",
+          "const": "all"
+        },
+        {
+          "description": "At least one condition must match. In a rule this concerns its `class`, `title` and\n`path`; its `exe` must match in any case.",
+          "type": "string",
+          "const": "any"
+        }
+      ]
     },
     "CrossMonitorMove": {
       "description": "What happens when a container is moved past the edge of a monitor.",
@@ -1787,7 +1819,7 @@
       ]
     },
     "Matcher": {
-      "description": "A condition on one window property: a plain string (equals), a [`Pattern`], or a list of\nmatchers that must *all* match.",
+      "description": "A condition on one window property: a plain string (equals), a [`Pattern`], a list of\nmatchers that must *all* match, or `{ any = [...] }`: at least one of them must match.",
       "anyOf": [
         {
           "description": "The value equals the string (case-insensitive).",
@@ -1803,6 +1835,10 @@
           "items": {
             "$ref": "#/$defs/Matcher"
           }
+        },
+        {
+          "description": "At least one matcher of the list must match.",
+          "$ref": "#/$defs/AnyOf"
         }
       ]
     },
@@ -2726,6 +2762,10 @@
             }
           ]
         },
+        "match": {
+          "description": "How the rule's conditions on `class`, `title` and `path` combine: all must match\n(`\"all\"`), or at least one (`\"any\"`). Its `exe` must match in any case.",
+          "$ref": "#/$defs/ConditionsMatch"
+        },
         "monitor": {
           "description": "Monitor the window is placed on (index or configured monitor name).",
           "anyOf": [
@@ -2818,7 +2858,7 @@
           ]
         },
         "windows": {
-          "description": "Window variants: windows of the application that behave differently, narrowed down by\ntheir `title` or `class`. A variant overrides the keys of the rule that it sets; every\nother key comes from the rule.",
+          "description": "Window variants: windows of the application that behave differently, narrowed down by\ntheir `title`, `class` or `path`. A variant overrides the keys of the rule that it sets;\nevery other key comes from the rule.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/WindowVariant"
@@ -4288,7 +4328,7 @@
       ]
     },
     "WindowVariant": {
-      "description": "A window variant of a rule (`[[rules.windows]]`): some windows of the rule's application,\nnarrowed down by their `title` and/or `class`, that behave differently. The variant's\nconditions are added to the rule's; the keys it sets override the rule's, every other key\ncomes from the rule.",
+      "description": "A window variant of a rule (`[[rules.windows]]`): some windows of the rule's application,\nnarrowed down by their `title`, `class` and/or `path`, that behave differently. The variant's\nconditions are added to the rule's; the keys it sets override the rule's, every other key\ncomes from the rule.",
       "type": "object",
       "properties": {
         "action": {
@@ -4349,6 +4389,10 @@
             }
           ]
         },
+        "match": {
+          "description": "How the variant's own conditions combine: all must match (`\"all\"`), or at least one\n(`\"any\"`). The rule's conditions must match in any case.",
+          "$ref": "#/$defs/ConditionsMatch"
+        },
         "monitor": {
           "description": "Monitor the window is placed on (index or configured monitor name).",
           "anyOf": [
@@ -4373,6 +4417,17 @@
           "items": {
             "$ref": "#/$defs/RuleOption"
           }
+        },
+        "path": {
+          "description": "Condition on the full executable path (in addition to the rule's conditions).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Matcher"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "scratchpad": {
           "description": "Send the window to the scratchpad when Tessera manages it.",

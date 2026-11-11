@@ -42,8 +42,8 @@ pub struct Pattern {
     pub case_sensitive: bool,
 }
 
-/// A condition on one window property: a plain string (equals), a [`Pattern`], or a list of
-/// matchers that must *all* match.
+/// A condition on one window property: a plain string (equals), a [`Pattern`], a list of
+/// matchers that must *all* match, or `{ any = [...] }`: at least one of them must match.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Matcher {
@@ -53,6 +53,28 @@ pub enum Matcher {
     Pattern(Pattern),
     /// Every matcher of the list must match.
     All(Vec<Matcher>),
+    /// At least one matcher of the list must match.
+    Any(AnyOf),
+}
+
+/// Alternatives of a condition (`{ any = ["a", { contains = "b" }] }`): at least one must match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AnyOf {
+    /// The alternatives.
+    pub any: Vec<Matcher>,
+}
+
+/// How the conditions of a rule or window variant on different properties combine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConditionsMatch {
+    /// Every condition must match.
+    #[default]
+    All,
+    /// At least one condition must match. In a rule this concerns its `class`, `title` and
+    /// `path`; its `exe` must match in any case.
+    Any,
 }
 
 /// What to do with a matching window.
@@ -337,9 +359,13 @@ pub struct Rule {
     /// all of them, in order (`"all"`), or only the first (`"first"`).
     #[serde(default, skip_serializing_if = "is_default")]
     pub windows_match: WindowsMatch,
+    /// How the rule's conditions on `class`, `title` and `path` combine: all must match
+    /// (`"all"`), or at least one (`"any"`). Its `exe` must match in any case.
+    #[serde(rename = "match", default, skip_serializing_if = "is_default")]
+    pub conditions: ConditionsMatch,
     /// Window variants: windows of the application that behave differently, narrowed down by
-    /// their `title` or `class`. A variant overrides the keys of the rule that it sets; every
-    /// other key comes from the rule.
+    /// their `title`, `class` or `path`. A variant overrides the keys of the rule that it sets;
+    /// every other key comes from the rule.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<WindowVariant>,
 }
@@ -356,7 +382,7 @@ pub enum WindowsMatch {
 }
 
 /// A window variant of a rule (`[[rules.windows]]`): some windows of the rule's application,
-/// narrowed down by their `title` and/or `class`, that behave differently. The variant's
+/// narrowed down by their `title`, `class` and/or `path`, that behave differently. The variant's
 /// conditions are added to the rule's; the keys it sets override the rule's, every other key
 /// comes from the rule.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
@@ -371,6 +397,13 @@ pub struct WindowVariant {
     /// Condition on the window title (in addition to the rule's conditions).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<Matcher>,
+    /// Condition on the full executable path (in addition to the rule's conditions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Matcher>,
+    /// How the variant's own conditions combine: all must match (`"all"`), or at least one
+    /// (`"any"`). The rule's conditions must match in any case.
+    #[serde(rename = "match", default, skip_serializing_if = "is_default")]
+    pub conditions: ConditionsMatch,
     /// How a matching window is managed (replaces the rule's action, also an `ignore`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<RuleAction>,
@@ -444,24 +477,181 @@ fn both(a: Option<&Matcher>, b: Option<&Matcher>) -> Option<Matcher> {
     }
 }
 
-impl Rule {
-    /// The rule as the flat rules the rule engine evaluates: the rule itself (without its
-    /// `windows`), then one rule per window variant with the rule's conditions and the variant's
-    /// (both must match) and the keys the variant sets. A variant that sets `workspace`,
-    /// `monitor` or `enforce` carries the rule's other placement keys, so that `enforce` alone
-    /// applies the rule's placement in the variant's way. A variant is named after the rule and
-    /// itself (`Rule / Variant`, `Rule / windows[1]`).
-    #[must_use]
-    pub fn expand(&self) -> Vec<Self> {
-        let mut out = Vec::with_capacity(1 + self.windows.len());
-        out.push(Self { windows: Vec::new(), windows_match: WindowsMatch::default(), ..self.clone() });
-        for (j, v) in self.windows.iter().enumerate() {
-            out.push(self.variant_rule(j, v));
+/// Most flat rules that one rule with its window variants expands to (see [`Rule::expand`]):
+/// alternatives (`any`, `match = "any"`) multiply.
+pub const MAX_ALTERNATIVES: usize = 64;
+
+/// A rule expands to more than [`MAX_ALTERNATIVES`] flat rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooManyAlternatives;
+
+/// One flat rule of [`Rule::expand`]: the rule itself or one of its window variants, with
+/// conditions that must all match.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlatRule {
+    /// The window variant (index in `windows`) it comes from; `None`: the rule itself.
+    pub window: Option<usize>,
+    /// The flat rule.
+    pub rule: Rule,
+}
+
+/// The conditions of a flat rule, one per property, none of them with alternatives.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Conditions {
+    exe: Option<Matcher>,
+    class: Option<Matcher>,
+    title: Option<Matcher>,
+    path: Option<Matcher>,
+}
+
+impl Conditions {
+    /// Both sets of conditions: every condition of each must match.
+    fn and(&self, other: &Self) -> Self {
+        Self {
+            exe: both(self.exe.as_ref(), other.exe.as_ref()),
+            class: both(self.class.as_ref(), other.class.as_ref()),
+            title: both(self.title.as_ref(), other.title.as_ref()),
+            path: both(self.path.as_ref(), other.path.as_ref()),
         }
-        out
     }
 
-    fn variant_rule(&self, j: usize, v: &WindowVariant) -> Self {
+    fn set(&mut self, field: usize, m: Matcher) {
+        match field {
+            0 => self.exe = Some(m),
+            1 => self.class = Some(m),
+            2 => self.title = Some(m),
+            _ => self.path = Some(m),
+        }
+    }
+}
+
+/// The alternatives of a condition: conditions without `any`, one of which must match (its
+/// disjunctive normal form). `None` for more than [`MAX_ALTERNATIVES`].
+fn alternatives(m: &Matcher) -> Option<Vec<Matcher>> {
+    match m {
+        Matcher::Equals(_) | Matcher::Pattern(_) => Some(vec![m.clone()]),
+        Matcher::All(list) => {
+            let mut acc: Vec<Vec<Matcher>> = vec![Vec::new()];
+            for child in list {
+                let alts = alternatives(child)?;
+                if acc.len().saturating_mul(alts.len()) > MAX_ALTERNATIVES {
+                    return None;
+                }
+                acc = acc
+                    .iter()
+                    .flat_map(|a| {
+                        alts.iter().map(move |b| {
+                            let mut v = a.clone();
+                            v.push(b.clone());
+                            v
+                        })
+                    })
+                    .collect();
+            }
+            Some(acc.into_iter().map(Matcher::All).collect())
+        }
+        // An empty list stays an empty list (an error when the rule is compiled).
+        Matcher::Any(AnyOf { any }) if any.is_empty() => Some(vec![Matcher::All(Vec::new())]),
+        Matcher::Any(AnyOf { any }) => {
+            let mut out = Vec::new();
+            for child in any {
+                out.extend(alternatives(child)?);
+                if out.len() > MAX_ALTERNATIVES {
+                    return None;
+                }
+            }
+            Some(out)
+        }
+    }
+}
+
+/// The alternatives of the conditions `fields` (exe, class, title, path): with `mode = all`
+/// every combination of their alternatives; with `mode = any` each alternative of each condition
+/// marked `optional` on its own, combined with every combination of the others. A property
+/// without a condition adds nothing. `None` for more than [`MAX_ALTERNATIVES`].
+fn combine(fields: [Option<&Matcher>; 4], optional: [bool; 4], mode: ConditionsMatch) -> Option<Vec<Conditions>> {
+    let mut required: Vec<Conditions> = vec![Conditions::default()];
+    let mut any: Vec<Conditions> = Vec::new();
+    for (i, m) in fields.iter().enumerate() {
+        let Some(m) = m else { continue };
+        let alts = alternatives(m)?;
+        if mode == ConditionsMatch::Any && optional[i] {
+            for a in alts {
+                let mut c = Conditions::default();
+                c.set(i, a);
+                any.push(c);
+            }
+        } else {
+            let mut next = Vec::with_capacity(required.len().saturating_mul(alts.len()));
+            for r in &required {
+                for a in &alts {
+                    let mut c = r.clone();
+                    c.set(i, a.clone());
+                    next.push(c);
+                }
+            }
+            required = next;
+        }
+        if required.len().saturating_mul(any.len().max(1)) > MAX_ALTERNATIVES {
+            return None;
+        }
+    }
+    if any.is_empty() {
+        return Some(required);
+    }
+    Some(required.iter().flat_map(|r| any.iter().map(move |a| r.and(a))).collect())
+}
+
+impl Rule {
+    /// The rule as the flat rules the rule engine evaluates, each with conditions that must all
+    /// match: the rule itself (without its `windows`), then its window variants with the rule's
+    /// conditions and the variant's and the keys the variant sets. Alternatives (`any` lists,
+    /// `match = "any"`) become one flat rule each; several of them may match one window, and
+    /// they set the same keys. A variant that sets `workspace`, `monitor` or `enforce` carries
+    /// the rule's other placement keys, so that `enforce` alone applies the rule's placement in
+    /// the variant's way. A variant is named after the rule and itself (`Rule / Variant`,
+    /// `Rule / windows[1]`).
+    ///
+    /// # Errors
+    /// The rule expands to more than [`MAX_ALTERNATIVES`] flat rules.
+    pub fn expand(&self) -> Result<Vec<FlatRule>, TooManyAlternatives> {
+        let fields = [self.exe.as_ref(), self.class.as_ref(), self.title.as_ref(), self.path.as_ref()];
+        let own = combine(fields, [false, true, true, true], self.conditions).ok_or(TooManyAlternatives)?;
+        let base = Self {
+            windows: Vec::new(),
+            windows_match: WindowsMatch::default(),
+            conditions: ConditionsMatch::default(),
+            ..self.clone()
+        };
+        let mut out: Vec<FlatRule> = own
+            .iter()
+            .map(|c| FlatRule {
+                window: None,
+                rule: Self {
+                    exe: c.exe.clone(),
+                    class: c.class.clone(),
+                    title: c.title.clone(),
+                    path: c.path.clone(),
+                    ..base.clone()
+                },
+            })
+            .collect();
+        for (j, v) in self.windows.iter().enumerate() {
+            let fields = [None, v.class.as_ref(), v.title.as_ref(), v.path.as_ref()];
+            let alts = combine(fields, [true; 4], v.conditions).ok_or(TooManyAlternatives)?;
+            if out.len().saturating_add(own.len().saturating_mul(alts.len())) > MAX_ALTERNATIVES {
+                return Err(TooManyAlternatives);
+            }
+            for a in &own {
+                for b in &alts {
+                    out.push(FlatRule { window: Some(j), rule: self.variant_rule(j, v, &a.and(b)) });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn variant_rule(&self, j: usize, v: &WindowVariant, c: &Conditions) -> Self {
         let name = match (&self.name, &v.name) {
             (Some(a), Some(b)) => Some(format!("{a} / {b}")),
             (Some(a), None) => Some(format!("{a} / windows[{j}]")),
@@ -470,10 +660,10 @@ impl Rule {
         let placement = v.workspace.is_some() || v.monitor.is_some() || v.enforce.is_some();
         Self {
             name,
-            exe: self.exe.clone(),
-            class: both(self.class.as_ref(), v.class.as_ref()),
-            title: both(self.title.as_ref(), v.title.as_ref()),
-            path: self.path.clone(),
+            exe: c.exe.clone(),
+            class: c.class.clone(),
+            title: c.title.clone(),
+            path: c.path.clone(),
             action: v.action,
             workspace: if placement { v.workspace.clone().or_else(|| self.workspace.clone()) } else { None },
             monitor: if placement { v.monitor.clone().or_else(|| self.monitor.clone()) } else { None },
@@ -489,9 +679,11 @@ impl Rule {
             titlebar: v.titlebar,
             options: v.options.clone(),
             windows_match: WindowsMatch::default(),
+            conditions: ConditionsMatch::default(),
             windows: Vec::new(),
         }
     }
+
     /// Whether the rule only makes sense for a managed window: it places the window (`workspace`,
     /// `monitor`, `slot`, `stack`, `follow`), gives it a geometry, makes it sticky or sends it to the
     /// scratchpad, sets its border,
@@ -587,7 +779,9 @@ impl Rule {
             match m {
                 Matcher::Equals(_) => (1, 0),
                 Matcher::Pattern(p) => (1, usize::from(p.regex.is_some())),
-                Matcher::All(list) => list.iter().map(count).fold((0, 0), |(a, b), (c, d)| (a + c, b + d)),
+                Matcher::All(list) | Matcher::Any(AnyOf { any: list }) => {
+                    list.iter().map(count).fold((0, 0), |(a, b), (c, d)| (a + c, b + d))
+                }
             }
         }
         [&self.exe, &self.class, &self.title, &self.path]
@@ -613,8 +807,19 @@ pub enum RuleError {
         /// Rule name formatted as ` (name)`, or empty if the rule has no name.
         name: String,
     },
+    /// A rule with its window variants expands to more than [`MAX_ALTERNATIVES`] flat rules.
+    #[error(
+        "rule {index}{name}: too many alternatives (`any` lists and `match = \"any\"` combine to more than \
+         {MAX_ALTERNATIVES} rules)"
+    )]
+    TooManyAlternatives {
+        /// Index of the rule in the configuration.
+        index: usize,
+        /// Rule name formatted as ` (name)`, or empty if the rule has no name.
+        name: String,
+    },
     /// A window variant does not set a condition of its own.
-    #[error("rule {index}{name}: the window variant has no condition (set class or title)")]
+    #[error("rule {index}{name}: the window variant has no condition (set class, title or path)")]
     NoWindowCondition {
         /// Index of the rule in the configuration.
         index: usize,
@@ -1253,14 +1458,15 @@ impl RuleLayer {
         let mut cost = Cost::default();
         let mut title = false;
         let first_only = rule.windows_match == WindowsMatch::First;
-        for (j, flat) in rule.expand().iter().enumerate() {
-            let window = j.checked_sub(1);
+        if let Some(w) = rule.windows.iter().position(|v| v.class.is_none() && v.title.is_none() && v.path.is_none()) {
+            return Err(RuleError::NoWindowCondition { index, name: variant_label(rule, w) });
+        }
+        let flats = rule
+            .expand()
+            .map_err(|TooManyAlternatives| RuleError::TooManyAlternatives { index, name: rule_label(rule) })?;
+        for FlatRule { window, rule: flat } in &flats {
+            let window = *window;
             let name = window.map_or_else(|| rule_label(rule), |w| variant_label(rule, w));
-            if let Some(w) = window
-                && rule.windows.get(w).is_some_and(|v| v.class.is_none() && v.title.is_none())
-            {
-                return Err(RuleError::NoWindowCondition { index, name });
-            }
             let (mut compiled, c, t) = compile_rule(flat, index, name, budget)?;
             compiled.origin.window = window;
             compiled.first_only = window.is_some() && first_only;
@@ -1846,6 +2052,9 @@ fn flatten(
                 flatten(m, field, index, name, limits, out)?;
             }
         }
+        // Flat rules have no alternatives: `Rule::expand` turns them into rules of their own.
+        // A rule compiled without expanding it (`Rule::covers`) does not compile with them.
+        Matcher::Any(_) => return Err(RuleError::InvalidPattern { index, name: name.to_owned(), field: field.name() }),
     }
     Ok(())
 }
