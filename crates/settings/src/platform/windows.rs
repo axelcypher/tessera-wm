@@ -1,12 +1,17 @@
-//! Win32 helpers: console attachment, hard link counts, the paths of running executables and
+//! Win32 helpers: console attachment, hard link counts, finding executables and their icons and
 //! activating the window of a running instance.
 
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM};
+use tessera_common::app_icon::IconImage;
+use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HWND, LPARAM};
 use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, FreeConsole, GetConsoleWindow};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_VALUE_TYPE, RRF_NOEXPAND,
+    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
@@ -14,7 +19,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, MB_ICONERROR, MB_OK, MessageBoxW, SW_RESTORE,
     SetForegroundWindow, ShowWindow,
 };
-use windows::core::{BOOL, HSTRING, PWSTR};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
+
+use super::PathMap;
 
 /// The bit mask of the drive letters in use (bit 0: `A:`), without touching the drives.
 pub(super) fn logical_drives() -> u32 {
@@ -133,28 +140,27 @@ fn process_exe_name(pid: u32) -> Option<String> {
     Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned())
 }
 
-/// The full paths of the running executables named `names` (file names, compared ignoring case),
-/// keyed by the lower-case name. Names that no running process has are missing.
-pub(super) fn executable_paths(names: &[String]) -> std::collections::HashMap<String, String> {
+/// The full paths of the running processes of the executables `names` (lower-case file names),
+/// keyed by name: every process is looked at, so one that cannot be queried (a protected
+/// process) does not hide another instance.
+pub(super) fn running_paths(names: &[String]) -> PathMap {
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     };
-    let wanted: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
-    let mut out = std::collections::HashMap::new();
+    let mut out = PathMap::new();
     // SAFETY: a snapshot of the process list; the handle is closed below.
     let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return out };
     let mut entry =
         PROCESSENTRY32W { dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).unwrap_or(0), ..Default::default() };
     // SAFETY: `entry` is a valid PROCESSENTRY32W with its size set; the snapshot handle is valid.
     let mut more = unsafe { Process32FirstW(snapshot, &raw mut entry) }.is_ok();
-    while more && out.len() < wanted.len() {
+    while more {
         let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
         let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
-        if wanted.contains(&name)
-            && !out.contains_key(&name)
+        if names.contains(&name)
             && let Some(path) = process_image_path(entry.th32ProcessID)
         {
-            out.insert(name, path);
+            add_path(&mut out, name, path);
         }
         // SAFETY: as above.
         more = unsafe { Process32NextW(snapshot, &raw mut entry) }.is_ok();
@@ -162,6 +168,288 @@ pub(super) fn executable_paths(names: &[String]) -> std::collections::HashMap<St
     // SAFETY: the snapshot handle was returned by CreateToolhelp32Snapshot and is closed once.
     let _ = unsafe { CloseHandle(snapshot) };
     out
+}
+
+/// Adds `path` to the paths of `name` unless it is there already.
+fn add_path(map: &mut PathMap, name: String, path: String) {
+    let paths = map.entry(name).or_default();
+    if !paths.iter().any(|p| p.eq_ignore_ascii_case(&path)) {
+        paths.push(path);
+    }
+}
+
+/// The icon of the file `path` (an executable, or an `.ico` file named by a shortcut), unless
+/// it is missing or a shared host whose icon is not the app's.
+pub(super) fn icon_of(path: &str, size: i32) -> Option<IconImage> {
+    if tessera_common::app_icon::is_shared_host(path) || !Path::new(path).is_file() {
+        return None;
+    }
+    tessera_common::app_icon::executable_icon(path, size).or_else(|| package_logo(path, size))
+}
+
+/// The logo of the packaged (Store) app whose executable is `path` (such executables often
+/// have no icon of their own), from the manifest beside it.
+fn package_logo(path: &str, size: i32) -> Option<IconImage> {
+    let dir = Path::new(path).parent()?;
+    let manifest = std::fs::read_to_string(dir.join("AppxManifest.xml")).ok()?;
+    let exe = Path::new(path).file_name()?.to_string_lossy().into_owned();
+    let logo = super::manifest_logo(&manifest, &exe)?;
+    let logo_dir = dir.join(Path::new(&logo.replace('\\', "/")).parent()?);
+    let files: Vec<String> =
+        std::fs::read_dir(&logo_dir).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let px = u32::try_from(size).ok()?;
+    let file = super::best_logo(&logo, &files, px)?;
+    let image = image::open(logo_dir.join(file)).ok()?.to_rgba8();
+    let image = image::imageops::resize(&image, px, px, image::imageops::FilterType::Triangle);
+    let pixels: Vec<u8> = image
+        .pixels()
+        .flat_map(|p| {
+            let [r, g, b, a] = p.0;
+            let pre = |c: u8| u8::try_from(u16::from(c) * u16::from(a) / 255).unwrap_or(c);
+            [pre(b), pre(g), pre(r), a]
+        })
+        .collect();
+    pixels.chunks_exact(4).any(|p| p[3] != 0).then_some(IconImage { size: px, pixels })
+}
+
+const PACKAGES: &str =
+    r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+
+/// The paths of the executables `names` in the folders of the user's packaged (Store) apps.
+pub(super) fn package_paths(names: &[String]) -> PathMap {
+    let mut out = PathMap::new();
+    for package in reg_subkeys(HKEY_CURRENT_USER, PACKAGES) {
+        let key = format!(r"{PACKAGES}\{package}");
+        let Some(root) = reg_string(HKEY_CURRENT_USER, &key, Some("PackageRootFolder")) else { continue };
+        for name in names {
+            let path = Path::new(&root).join(name);
+            if path.is_file() {
+                add_path(&mut out, name.clone(), path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    out
+}
+
+/// The string value `value` (the default value for `None`) of the registry key `sub` under
+/// `root`; `REG_EXPAND_SZ` values are expanded.
+fn reg_string(root: HKEY, sub: &str, value: Option<&str>) -> Option<String> {
+    let sub = HSTRING::from(sub);
+    let value = value.map(HSTRING::from);
+    let value_ptr = value.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr()));
+    let mut buf = vec![0u16; 2048];
+    let mut bytes = u32::try_from(buf.len() * 2).ok()?;
+    let mut kind = REG_VALUE_TYPE::default();
+    // SAFETY: `sub` and `value` are NUL terminated and outlive the call; `buf` provides `bytes`
+    // writable bytes and `bytes` receives the length written. Nothing is expanded by the call.
+    let err = unsafe {
+        RegGetValueW(
+            root,
+            &sub,
+            value_ptr,
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+            Some(&raw mut kind),
+            Some(buf.as_mut_ptr().cast()),
+            Some(&raw mut bytes),
+        )
+    };
+    if err != ERROR_SUCCESS {
+        return None;
+    }
+    let len = (bytes as usize / 2).min(buf.len());
+    let text = String::from_utf16_lossy(&buf[..len]).trim_end_matches('\0').to_owned();
+    Some(if kind == REG_EXPAND_SZ { super::expand_vars(&text, |n| std::env::var(n).ok()) } else { text })
+}
+
+/// The names of the sub keys of `sub` under `root`.
+fn reg_subkeys(root: HKEY, sub: &str) -> Vec<String> {
+    let mut key = HKEY::default();
+    // SAFETY: `sub` is NUL terminated; `key` receives a handle that is closed below.
+    if unsafe { RegOpenKeyExW(root, &HSTRING::from(sub), None, KEY_READ, &raw mut key) } != ERROR_SUCCESS {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for index in 0u32.. {
+        let mut name = [0u16; 256];
+        let mut len = u32::try_from(name.len()).unwrap_or(0);
+        // SAFETY: `name` provides `len` writable UTF-16 units; `len` receives the used length.
+        let err =
+            unsafe { RegEnumKeyExW(key, index, Some(PWSTR(name.as_mut_ptr())), &raw mut len, None, None, None, None) };
+        if err != ERROR_SUCCESS {
+            break;
+        }
+        out.push(String::from_utf16_lossy(&name[..(len as usize).min(name.len())]));
+    }
+    // SAFETY: `key` was opened above and is closed exactly once.
+    let _ = unsafe { RegCloseKey(key) };
+    out
+}
+
+const APP_PATHS: &str = r"Software\Microsoft\Windows\CurrentVersion\App Paths";
+
+/// The paths of the executables `names` registered under `App Paths` (for the user, then for
+/// the machine): where installers record their programs for the "Run" dialog.
+pub(super) fn registered_paths(names: &[String]) -> PathMap {
+    let mut out = PathMap::new();
+    for name in names {
+        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            if let Some(path) =
+                reg_string(root, &format!(r"{APP_PATHS}\{name}"), None).as_deref().and_then(super::path_in)
+                && super::file_name_lower(&path) == *name
+            {
+                add_path(&mut out, name.clone(), path);
+            }
+        }
+    }
+    out
+}
+
+const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+const UNINSTALL_32: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
+
+/// The paths of the executables `names` among the installed programs: an entry's
+/// `DisplayIcon` that is one of them, or one of them in an entry's `InstallLocation`.
+pub(super) fn installed_paths(names: &[String]) -> PathMap {
+    let mut out = PathMap::new();
+    for (root, base) in
+        [(HKEY_CURRENT_USER, UNINSTALL), (HKEY_LOCAL_MACHINE, UNINSTALL), (HKEY_LOCAL_MACHINE, UNINSTALL_32)]
+    {
+        for entry in reg_subkeys(root, base) {
+            let key = format!(r"{base}\{entry}");
+            if let Some(icon) = reg_string(root, &key, Some("DisplayIcon")).as_deref().and_then(super::path_in) {
+                let name = super::file_name_lower(&icon);
+                if names.contains(&name) {
+                    add_path(&mut out, name, icon);
+                }
+            }
+            if let Some(dir) = reg_string(root, &key, Some("InstallLocation")).as_deref().and_then(super::path_in) {
+                for name in names {
+                    let path = Path::new(&dir).join(name);
+                    if path.is_file() {
+                        add_path(&mut out, name.clone(), path.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The paths of the executables `names` that the shortcuts of the Start menu (the user's and
+/// everyone's) start, read without changing them. A Squirrel launcher's shortcut
+/// (`Update.exe --processStart App.exe`) counts for the app it starts: its newest `app-*`
+/// version, then the shortcut's icon.
+pub(super) fn start_menu_paths(names: &[String]) -> PathMap {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+    use windows::Win32::UI::Shell::{
+        FOLDERID_CommonPrograms, FOLDERID_Programs, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+    };
+
+    let mut out = PathMap::new();
+    let mut links = Vec::new();
+    for folder in [FOLDERID_Programs, FOLDERID_CommonPrograms] {
+        // SAFETY: a known folder id; the returned string is freed below.
+        let Ok(path) = (unsafe { SHGetKnownFolderPath(&raw const folder, KF_FLAG_DEFAULT, None) }) else { continue };
+        // SAFETY: `path` is a NUL-terminated string from the shell.
+        let dir = unsafe { path.to_string() }.ok();
+        // SAFETY: allocated by SHGetKnownFolderPath with the COM allocator; freed once.
+        unsafe { CoTaskMemFree(Some(path.0.cast())) };
+        if let Some(dir) = dir {
+            collect_links(Path::new(&dir), 0, &mut links);
+        }
+    }
+    // SAFETY: initializes COM for this (background) thread; balanced below when it succeeded.
+    let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    for link in links {
+        let Some(shortcut) = read_shortcut(&link) else { continue };
+        let target = super::file_name_lower(&shortcut.target);
+        if names.contains(&target) {
+            add_path(&mut out, target, shortcut.target.clone());
+        }
+        if let Some(app) = super::process_start_arg(&shortcut.args).filter(|a| names.contains(a)) {
+            for path in squirrel_paths(&shortcut.target, &app) {
+                add_path(&mut out, app.clone(), path);
+            }
+            if !shortcut.icon.is_empty() {
+                add_path(&mut out, app, shortcut.icon);
+            }
+        }
+    }
+    if initialized {
+        // SAFETY: balances the successful CoInitializeEx above.
+        unsafe { CoUninitialize() };
+    }
+    out
+}
+
+/// The `.lnk` files under `dir`, at most a few folders deep.
+fn collect_links(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() && depth < 4 {
+            collect_links(&path, depth + 1, out);
+        } else if kind.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+            out.push(path);
+        }
+    }
+}
+
+/// What a shortcut starts.
+struct Shortcut {
+    target: String,
+    args: String,
+    icon: String,
+}
+
+/// Reads the shortcut `link` (COM must be initialized on this thread). The link is not
+/// resolved, so a missing target is not searched for and the file is not written.
+fn read_shortcut(link: &Path) -> Option<Shortcut> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::Interface;
+
+    let text = |buf: &[u16]| {
+        let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..len])
+    };
+    // SAFETY: the shell's in-process shortcut object, used on this thread only; every buffer
+    // is passed with its length.
+    unsafe {
+        let shell_link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file: IPersistFile = shell_link.cast().ok()?;
+        file.Load(&HSTRING::from(link.as_os_str()), STGM_READ).ok()?;
+        let mut target = [0u16; 1024];
+        shell_link.GetPath(&mut target, std::ptr::null_mut(), 0).ok()?;
+        let mut args = [0u16; 1024];
+        let _ = shell_link.GetArguments(&mut args);
+        let mut icon = [0u16; 1024];
+        let mut index = 0i32;
+        let _ = shell_link.GetIconLocation(&mut icon, &raw mut index);
+        let target = text(&target);
+        let icon = super::expand_vars(&text(&icon), |n| std::env::var(n).ok());
+        (!target.is_empty()).then(|| Shortcut { target, args: text(&args), icon })
+    }
+}
+
+/// The executable `app` in the version folders (`app-1.2.3`) beside the Squirrel launcher
+/// `launcher`, newest first.
+fn squirrel_paths(launcher: &str, app: &str) -> Vec<String> {
+    let Some(dir) = Path::new(launcher).parent() else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let folders: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("app-"))
+        .collect();
+    super::newest_first(folders)
+        .into_iter()
+        .map(|f| dir.join(f).join(app))
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
 }
 
 unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> BOOL {

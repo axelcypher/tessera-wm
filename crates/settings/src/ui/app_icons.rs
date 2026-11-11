@@ -1,20 +1,56 @@
-//! The icons of the apps on the *App rules* page: the icon of a running executable, read on a
-//! background thread (the file may be on a slow drive) once per executable and kept as a texture.
-//! Apps that do not run get a letter tile instead (drawn by the page).
+//! The icons of the apps on the *App rules* page, read on a background thread (the files may be
+//! on a slow drive) and kept as textures. Every app of the list asks for its icon, whether it
+//! runs or not: the executable is looked for in the rule's own `path`, the running processes,
+//! the registry and the Start menu (`crate::platform::app_icons`). An app whose icon is not
+//! found gets a letter tile (drawn by the page) and is asked for again later: when it starts or
+//! its rule names another path, else after a wait that doubles with every attempt.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use tessera_common::app_icon::IconImage;
+use toml::{Table, Value};
+
+use crate::app_rules::{self, App};
+use crate::platform::IconQuery;
+use crate::rules::{self, MatchOp, OpenWindow};
 
 /// The size the icons are read at (they are drawn at 22 px; twice that for high DPI).
 const ICON_SIZE: i32 = 48;
 
+/// The wait before a missing icon is looked for again the first time; it doubles with every
+/// further attempt, up to [`RETRY_MAX`].
+const RETRY_FIRST: Duration = Duration::from_secs(30);
+/// The longest wait between two attempts.
+const RETRY_MAX: Duration = Duration::from_secs(16 * 60);
+
+/// An app of the page whose icon is wanted.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct IconRequest {
+    /// The executable's file name in lower case (the key of the icon).
+    pub exe: String,
+    /// Full paths of the executable named by the app's rules.
+    pub paths: Vec<String>,
+    /// Whether a window of the app is open.
+    pub running: bool,
+}
+
+/// What was known when an icon was last looked for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Attempt {
+    /// The attempts that found nothing so far.
+    failed: u32,
+    /// The paths of the request.
+    paths: Vec<String>,
+    /// Whether the app ran.
+    running: bool,
+}
+
 enum Slot {
-    Pending,
-    Missing,
+    Pending(Attempt),
+    Missing(Attempt, Instant),
     Ready(egui::TextureHandle),
 }
 
@@ -43,14 +79,27 @@ impl AppIcons {
         }
     }
 
-    /// Takes the icons the background thread has read, and starts reading the icons of the
-    /// running executables `running` that are not known yet (one batch at a time).
-    pub(crate) fn update(&mut self, ctx: &egui::Context, running: &[String]) {
+    /// The texture of the app `app` (whose entries are in `own`), if it was read.
+    pub(crate) fn of_app(&self, own: &[Value], app: &App) -> Option<&egui::TextureHandle> {
+        icon_key(own, app).and_then(|k| self.get(&k))
+    }
+
+    /// Takes the icons the background thread has read, and starts reading the icons of `wanted`
+    /// that are not known yet or are due for another attempt (one batch at a time).
+    pub(crate) fn update(&mut self, ctx: &egui::Context, wanted: &[IconRequest]) {
+        self.update_at(ctx, wanted, Instant::now());
+    }
+
+    fn update_at(&mut self, ctx: &egui::Context, wanted: &[IconRequest], now: Instant) {
         if let Some(rx) = &self.loading {
             match rx.try_recv() {
                 Ok(batch) => {
                     for (name, icon) in batch {
-                        let slot = icon.map_or(Slot::Missing, |i| Slot::Ready(texture(ctx, &name, &i)));
+                        let slot = match (icon, self.icons.remove(&name)) {
+                            (Some(i), _) => Slot::Ready(texture(ctx, &name, &i)),
+                            (None, Some(Slot::Pending(a))) => Slot::Missing(Attempt { failed: a.failed + 1, ..a }, now),
+                            (None, _) => Slot::Missing(Attempt { failed: 1, ..Attempt::default() }, now),
+                        };
                         self.icons.insert(name, slot);
                     }
                     self.loading = None;
@@ -62,27 +111,52 @@ impl AppIcons {
                 Err(TryRecvError::Disconnected) => {
                     self.loading = None;
                     for slot in self.icons.values_mut() {
-                        if matches!(slot, Slot::Pending) {
-                            *slot = Slot::Missing;
+                        if let Slot::Pending(a) = slot {
+                            *slot = Slot::Missing(Attempt { failed: a.failed + 1, ..std::mem::take(a) }, now);
                         }
                     }
                 }
             }
         }
-        let mut wanted: Vec<String> =
-            running.iter().map(|n| n.to_lowercase()).filter(|n| !n.is_empty() && !self.icons.contains_key(n)).collect();
-        wanted.sort_unstable();
-        wanted.dedup();
-        if wanted.is_empty() {
+        let mut due: Vec<&IconRequest> = Vec::new();
+        let mut next: Option<Duration> = None;
+        for request in wanted {
+            if request.exe.is_empty() || due.iter().any(|d| d.exe == request.exe) {
+                continue;
+            }
+            match self.icons.get(&request.exe) {
+                None => due.push(request),
+                Some(Slot::Missing(last, at)) => {
+                    let waited = now.saturating_duration_since(*at);
+                    if retry_due(last, waited, request) {
+                        due.push(request);
+                    } else {
+                        let left = backoff(last.failed).saturating_sub(waited);
+                        next = Some(next.map_or(left, |n| n.min(left)));
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        if due.is_empty() {
+            if let Some(left) = next {
+                ctx.request_repaint_after(left);
+            }
             return;
         }
-        for n in &wanted {
-            self.icons.insert(n.clone(), Slot::Pending);
+        let queries: Vec<IconQuery> =
+            due.iter().map(|r| IconQuery { exe: r.exe.clone(), paths: r.paths.clone() }).collect();
+        for r in &due {
+            let failed = match self.icons.get(&r.exe) {
+                Some(Slot::Missing(a, _)) => a.failed,
+                _ => 0,
+            };
+            let attempt = Attempt { failed, paths: r.paths.clone(), running: r.running };
+            self.icons.insert(r.exe.clone(), Slot::Pending(attempt));
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        let names = wanted.clone();
         let spawned = std::thread::Builder::new().name("app-icons".into()).spawn(move || {
-            let _ = tx.send(crate::platform::running_app_icons(&names, ICON_SIZE));
+            let _ = tx.send(crate::platform::app_icons(&queries, ICON_SIZE));
         });
         match spawned {
             Ok(_) => {
@@ -91,12 +165,100 @@ impl AppIcons {
             }
             Err(e) => {
                 tracing::warn!("cannot read the application icons: {e}");
-                for n in wanted {
-                    self.icons.insert(n, Slot::Missing);
+                for slot in self.icons.values_mut() {
+                    if let Slot::Pending(a) = slot {
+                        *slot = Slot::Missing(Attempt { failed: a.failed + 1, ..std::mem::take(a) }, now);
+                    }
                 }
             }
         }
     }
+}
+
+/// The wait after `failed` attempts that found nothing: [`RETRY_FIRST`], doubling with every
+/// further attempt up to [`RETRY_MAX`].
+fn backoff(failed: u32) -> Duration {
+    let doublings = failed.saturating_sub(1).min(10);
+    RETRY_FIRST.saturating_mul(1 << doublings).min(RETRY_MAX)
+}
+
+/// Whether an icon that `last` did not find is looked for again after `waited`: when the app
+/// has started since, when its rules name a path that was not tried, or after the back-off.
+fn retry_due(last: &Attempt, waited: Duration, now: &IconRequest) -> bool {
+    (now.running && !last.running)
+        || now.paths.iter().any(|p| !last.paths.contains(p))
+        || waited >= backoff(last.failed)
+}
+
+/// The icons the apps `apps` (whose entries are in `own`) ask for; `windows` are the open
+/// windows (empty while the daemon does not run).
+pub(crate) fn requests(own: &[Value], apps: &[App], windows: &[OpenWindow]) -> Vec<IconRequest> {
+    let mut out: Vec<IconRequest> = Vec::new();
+    for app in apps {
+        let Some(exe) = icon_key(own, app) else { continue };
+        let paths: Vec<String> = app_paths(own, app).into_iter().filter(|p| file_name_is(p, &exe)).collect();
+        let running = windows.iter().any(|w| w.exe.eq_ignore_ascii_case(&exe));
+        match out.iter_mut().find(|r| r.exe == exe) {
+            Some(r) => {
+                r.running |= running;
+                for p in paths {
+                    if !r.paths.contains(&p) {
+                        r.paths.push(p);
+                    }
+                }
+            }
+            None => out.push(IconRequest { exe, paths, running }),
+        }
+    }
+    out
+}
+
+/// The key of the icon of `app`: its executable in lower case, else the file name of the full
+/// path its rule names.
+pub(crate) fn icon_key(own: &[Value], app: &App) -> Option<String> {
+    if let Some(exe) = app.exe.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+        return Some(exe.to_lowercase());
+    }
+    if app.other {
+        return None;
+    }
+    app_paths(own, app).first().map(|p| file_name(p).to_lowercase()).filter(|n| !n.is_empty())
+}
+
+/// The full paths the entries of `app` name exactly, in file order.
+fn app_paths(own: &[Value], app: &App) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for i in &app.rules {
+        if let Some(p) = own.get(*i).and_then(Value::as_table).and_then(rule_path)
+            && !out.contains(&p)
+        {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// The full path the `path` condition of the rule `t` names exactly: a plain string or a single
+/// `equals`, not negated, that is a full path (`C:\…` or `\\server\…`).
+pub(crate) fn rule_path(t: &Table) -> Option<String> {
+    let m = rules::simple_matcher(t.get("path")?)?;
+    if m.op != MatchOp::Equals || m.negate {
+        return None;
+    }
+    let p = m.text.trim();
+    let b = p.as_bytes();
+    let drive = b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/');
+    let unc = p.starts_with(r"\\") && p.len() > 2;
+    ((drive || unc) && !file_name(p).is_empty()).then(|| p.to_owned())
+}
+
+/// The file name of a path (`\` or `/` separated).
+fn file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or_default()
+}
+
+fn file_name_is(path: &str, exe: &str) -> bool {
+    file_name(path).eq_ignore_ascii_case(exe) || app_rules::exe_stem(file_name(path)).eq_ignore_ascii_case(exe)
 }
 
 /// A texture of premultiplied BGRA pixels.
@@ -117,21 +279,139 @@ mod tests {
 
     use super::*;
 
+    fn rules_of(text: &str) -> Vec<Value> {
+        let t: Table = toml::from_str(text).unwrap();
+        t.get("rules").and_then(Value::as_array).cloned().unwrap_or_default()
+    }
+
+    fn request(exe: &str) -> IconRequest {
+        IconRequest { exe: exe.into(), ..IconRequest::default() }
+    }
+
     #[test]
     fn icons_become_textures() {
         let ctx = egui::Context::default();
         let mut icons = AppIcons::default();
         let (tx, rx) = std::sync::mpsc::channel();
         icons.loading = Some(rx);
-        icons.icons.insert("a.exe".into(), Slot::Pending);
+        icons.icons.insert("a.exe".into(), Slot::Pending(Attempt::default()));
+        icons.icons.insert("b.exe".into(), Slot::Pending(Attempt { failed: 2, ..Attempt::default() }));
         let pixel = IconImage { size: 1, pixels: vec![10, 20, 30, 255] };
         tx.send(vec![("a.exe".into(), Some(pixel)), ("b.exe".into(), None)]).unwrap();
-        icons.update(&ctx, &[]);
+        let now = Instant::now();
+        icons.update_at(&ctx, &[], now);
         assert!(icons.get("A.EXE").is_some(), "ignoring case");
         assert!(icons.get("b.exe").is_none());
+        assert!(matches!(icons.icons.get("b.exe"), Some(Slot::Missing(a, _)) if a.failed == 3), "one more failure");
         assert!(icons.loading.is_none());
-        // Nothing to read: no thread.
-        icons.update(&ctx, &["a.exe".into(), "B.exe".into()]);
+        // Nothing due: no thread.
+        icons.update_at(&ctx, &[request("a.exe"), request("b.exe")], now + Duration::from_secs(1));
         assert!(icons.loading.is_none());
+        assert!(matches!(icons.icons.get("b.exe"), Some(Slot::Missing(..))));
+    }
+
+    #[test]
+    fn missing_icons_are_asked_for_again_when_due() {
+        let ctx = egui::Context::default();
+        let mut icons = AppIcons::default();
+        let at = Instant::now();
+        icons.icons.insert("b.exe".into(), Slot::Missing(Attempt { failed: 1, ..Attempt::default() }, at));
+        icons.update_at(&ctx, &[request("b.exe")], at + Duration::from_secs(5));
+        assert!(icons.loading.is_none(), "too early");
+        icons.update_at(&ctx, &[request("b.exe")], at + RETRY_FIRST);
+        assert!(icons.loading.is_some(), "after the back-off");
+        assert!(matches!(icons.icons.get("b.exe"), Some(Slot::Pending(a)) if a.failed == 1));
+    }
+
+    #[test]
+    fn the_wait_doubles_up_to_a_limit() {
+        assert_eq!(backoff(0), RETRY_FIRST);
+        assert_eq!(backoff(1), RETRY_FIRST);
+        assert_eq!(backoff(2), RETRY_FIRST * 2);
+        assert_eq!(backoff(3), RETRY_FIRST * 4);
+        assert_eq!(backoff(6), RETRY_MAX);
+        assert_eq!(backoff(u32::MAX), RETRY_MAX);
+    }
+
+    #[test]
+    fn a_started_app_or_a_new_path_is_retried_at_once() {
+        let last = Attempt { failed: 4, paths: vec![r"C:\a\b.exe".into()], running: false };
+        let same = IconRequest { exe: "b.exe".into(), paths: vec![r"C:\a\b.exe".into()], running: false };
+        assert!(!retry_due(&last, Duration::from_secs(1), &same));
+        assert!(retry_due(&last, backoff(4), &same));
+        assert!(retry_due(&last, Duration::ZERO, &IconRequest { running: true, ..same.clone() }), "started");
+        let moved = IconRequest { paths: vec![r"D:\b.exe".into()], ..same.clone() };
+        assert!(retry_due(&last, Duration::ZERO, &moved), "another path");
+        let still_running = Attempt { running: true, ..last };
+        assert!(!retry_due(&still_running, Duration::ZERO, &IconRequest { running: true, ..same }));
+    }
+
+    #[test]
+    fn rule_paths_are_plain_full_paths() {
+        let path = |v: &str| rule_path(&toml::from_str::<Table>(&format!("path = {v}")).unwrap());
+        assert_eq!(path(r"'C:\Apps\x.exe'").as_deref(), Some(r"C:\Apps\x.exe"));
+        assert_eq!(path(r"{ equals = 'D:/x.exe' }").as_deref(), Some("D:/x.exe"));
+        assert_eq!(path(r"'\\server\share\x.exe'").as_deref(), Some(r"\\server\share\x.exe"));
+        assert_eq!(path(r"{ starts_with = 'C:' }"), None, "not exact");
+        assert_eq!(path(r"{ equals = 'C:\x.exe', negate = true }"), None, "negated");
+        assert_eq!(path("'x.exe'"), None, "not a full path");
+        assert_eq!(path(r"'C:\Apps\'"), None, "no file");
+        assert_eq!(path(r"['C:\a.exe', 'C:\b.exe']"), None, "a list");
+        assert_eq!(rule_path(&Table::new()), None);
+    }
+
+    #[test]
+    fn every_app_asks_for_its_icon() {
+        let own = rules_of(
+            r#"
+            [[rules]]
+            exe = "Discord.exe"
+            [[rules]]
+            exe = "discord.exe"
+            path = 'C:\Apps\Discord.exe'
+            [[rules]]
+            exe = "chrome.exe"
+            path = { starts_with = "C:" }
+            [[rules]]
+            exe = "obs64.exe"
+            path = 'C:\Other\notobs.exe'
+            [[rules]]
+            path = 'C:\Tools\Tool.exe'
+            [[rules]]
+            class = "Dialog"
+            "#,
+        );
+        let apps = app_rules::apps(&own);
+        let window = OpenWindow {
+            id: 1,
+            exe: "Chrome.exe".into(),
+            class: String::new(),
+            title: String::new(),
+            location: String::new(),
+            monitor: None,
+            workspace: None,
+            floating: false,
+        };
+        let mut got = requests(&own, &apps, &[window]);
+        got.sort_by(|a, b| a.exe.cmp(&b.exe));
+        let want = |exe: &str, paths: &[&str], running| IconRequest {
+            exe: exe.into(),
+            paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+            running,
+        };
+        assert_eq!(
+            got,
+            [
+                want("chrome.exe", &[], true),
+                want("discord.exe", &[r"C:\Apps\Discord.exe"], false),
+                want("obs64.exe", &[], false),
+                want("tool.exe", &[r"C:\Tools\Tool.exe"], false),
+            ],
+            "running apps and the others; a path of another file is not used; no icon for window rules"
+        );
+        let tool = apps.iter().find(|a| a.exe.is_none() && !a.other).unwrap();
+        assert_eq!(icon_key(&own, tool).as_deref(), Some("tool.exe"));
+        let other = apps.iter().find(|a| a.other).unwrap();
+        assert_eq!(icon_key(&own, other), None);
     }
 }
