@@ -14,6 +14,8 @@ such as `-rc.1`.
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-11-12
+
 ### Configuration
 
 * Rule conditions: `{ any = [...] }` lists alternatives for one property (at least one must
