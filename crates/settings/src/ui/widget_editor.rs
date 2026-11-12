@@ -143,7 +143,7 @@ fn slider(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: f32, range: (
         .logarithmic(logarithmic)
         .max_decimals(2)
         .suffix(suffix);
-    let resp = ui.add(slider);
+    let resp = widgets::add_value(ui, widgets::is_unset(ctx, path), slider);
     if resp.changed() && v.to_bits() != current.to_bits() {
         ctx.set(path, rounded(v, 3));
     }
@@ -158,6 +158,7 @@ const UNIT: (f32, f32) = (0.0, 1.0);
 /// A combo box of fixed choices stored as text.
 fn choice(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &str, options: &[(&str, &str)]) {
     let shown = options.iter().find(|(v, _)| *v == current).map_or(current, |(_, label)| *label);
+    let shown = widgets::value_text(shown, widgets::is_unset(ctx, path));
     widgets::combo(path).selected_text(shown).width(200.0).show_ui(ui, |ui| {
         for (value, label) in options {
             if ui.selectable_label(*value == current, *label).clicked() && *value != current {
@@ -542,11 +543,14 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
                 let mut pos = w.position;
                 let mut changed = false;
                 let mut stopped = false;
+                let unset = widgets::is_unset(ctx, &p);
                 ui.horizontal(|ui| {
                     for (v, axis) in pos.iter_mut().zip(["x", "y"]) {
                         let before = *v;
                         // Outside 0–1 is off the monitor; a value outside the range stays until edited.
-                        let resp = ui.add(
+                        let resp = widgets::add_value(
+                            ui,
+                            unset,
                             egui::DragValue::new(v)
                                 .range(POSITION_RANGE.0..=POSITION_RANGE.1)
                                 .clamp_existing_to_range(false)
@@ -577,20 +581,26 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             |ui, ctx| {
                 let named = w.direction.name();
                 let shown = named.map_or_else(|| format!("{}°", w.direction.degrees()), str::to_owned);
-                widgets::combo((path, "direction")).selected_text(shown).show_ui(ui, |ui| {
-                    for name in ["left", "right", "up", "down"] {
-                        if ui.selectable_label(named == Some(name), name).clicked() && named != Some(name) {
-                            ctx.set(&p, Value::String(name.to_owned()));
+                let unset = widgets::is_unset(ctx, &p);
+                widgets::combo((path, "direction")).selected_text(widgets::value_text(shown, unset)).show_ui(
+                    ui,
+                    |ui| {
+                        for name in ["left", "right", "up", "down"] {
+                            if ui.selectable_label(named == Some(name), name).clicked() && named != Some(name) {
+                                ctx.set(&p, Value::String(name.to_owned()));
+                            }
                         }
-                    }
-                    if ui.selectable_label(named.is_none(), "angle").clicked() && named.is_some() {
-                        ctx.set(&p, Value::Float(f64::from(w.direction.degrees())));
-                    }
-                });
+                        if ui.selectable_label(named.is_none(), "angle").clicked() && named.is_some() {
+                            ctx.set(&p, Value::Float(f64::from(w.direction.degrees())));
+                        }
+                    },
+                );
                 if let TraceDirection::Degrees(_) = w.direction {
                     let before = w.direction.degrees();
                     let mut deg = before;
-                    let resp = ui.add(
+                    let resp = widgets::add_value(
+                        ui,
+                        unset,
                         egui::DragValue::new(&mut deg)
                             .range(0.0..=359.9)
                             .clamp_existing_to_range(false)

@@ -954,11 +954,14 @@ fn pair(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: [f32; 2], label
     let mut v = current.map(f64::from);
     let mut changed = false;
     let mut stopped = false;
+    let unset = widgets::is_unset(ctx, path);
     ui.horizontal(|ui| {
         for (value, label) in v.iter_mut().zip(labels) {
             let before = *value;
             // A value outside the range stays as it is until it is edited.
-            let resp = ui.add(
+            let resp = widgets::add_value(
+                ui,
+                unset,
                 egui::DragValue::new(value)
                     .speed(1.0)
                     .range(min..=100_000.0)
@@ -1125,7 +1128,9 @@ fn geometry_rows(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, item: &Item, re
     row(ui, ctx, &p, "Rotation", "Clockwise, in degrees, around the centre.", |ui, ctx| {
         let before = f64::from(item.rotation());
         let mut v = before;
-        let resp = ui.add(
+        let resp = widgets::add_value(
+            ui,
+            widgets::is_unset(ctx, &p),
             egui::DragValue::new(&mut v)
                 .speed(0.5)
                 .range(-360.0..=360.0)
@@ -1169,7 +1174,8 @@ fn geometry_rows(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, item: &Item, re
     let p = path.key("layout");
     row(ui, ctx, &p, "LED shape", "How the LEDs are spread over the rectangle.", |ui, ctx| {
         let current = item.device.layout;
-        widgets::combo(&p).width(200.0).selected_text(layout_name(current)).show_ui(ui, |ui| {
+        let shown = widgets::value_text(layout_name(current), widgets::is_unset(ctx, &p));
+        widgets::combo(&p).width(200.0).selected_text(shown).show_ui(ui, |ui| {
             for (shape, name, help) in SHAPES {
                 let disabled = shape == LedLayout::Custom && item.device.leds.is_empty() && current != shape;
                 let resp = ui.add_enabled(!disabled, egui::Button::selectable(current == shape, name));

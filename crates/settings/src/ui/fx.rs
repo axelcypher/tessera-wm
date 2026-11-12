@@ -58,11 +58,12 @@ pub(crate) fn package_combo_with(
     let current = ctx.value(path).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
     let shown = match unset {
         Some(label) if current.is_empty() => widgets::unset_text(label),
-        _ => RichText::new(current.clone()),
+        // A default (e.g. the built-in wallpaper) the file does not set: in the weak colour.
+        _ => widgets::value_text(current.clone(), widgets::is_unset(ctx, path)),
     };
     widgets::combo(path).selected_text(shown).width(200.0).show_ui(ui, |ui| {
         if let Some(label) = unset {
-            if ui.selectable_label(current.is_empty(), label).clicked() && !current.is_empty() {
+            if ui.selectable_label(current.is_empty(), widgets::unset_text(label)).clicked() && !current.is_empty() {
                 ctx.reset(path);
             }
             ui.separator();
@@ -147,6 +148,8 @@ fn store_number(ctx: &mut Ctx<'_>, path: &KeyPath, resp: &egui::Response, change
 
 fn param_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ParamSpec) {
     let current = ctx.value(path).or_else(|| spec.default.clone());
+    // The manifest's default (or nothing) while the file does not set it: in the weak colour.
+    let unset = widgets::is_unset(ctx, path);
     match spec.ty {
         ParamType::Float => {
             let old = current.as_ref().and_then(value::as_f64).unwrap_or(0.0);
@@ -160,9 +163,11 @@ fn param_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ParamSpec
                     if let Some(step) = spec.step.filter(|s| *s > 0.0) {
                         slider = slider.step_by(step);
                     }
-                    ui.add(slider)
+                    widgets::add_value(ui, unset, slider)
                 }
-                None => ui.add(
+                None => widgets::add_value(
+                    ui,
+                    unset,
                     egui::DragValue::new(&mut v)
                         .speed(spec.step.unwrap_or(0.01))
                         .max_decimals(3)
@@ -178,7 +183,9 @@ fn param_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ParamSpec
             let resp = match slider_range(spec) {
                 Some((lo, hi)) => {
                     let step = spec.step.filter(|s| *s >= 1.0).unwrap_or(1.0).round();
-                    ui.add(
+                    widgets::add_value(
+                        ui,
+                        unset,
                         egui::Slider::new(&mut v, lo.round() as i64..=hi.round() as i64)
                             .clamping(egui::SliderClamping::Edits)
                             .step_by(step),
@@ -187,7 +194,9 @@ fn param_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ParamSpec
                 None => {
                     let lo = spec.min.map_or(i64::MIN, |m| m.round() as i64);
                     let hi = spec.max.map_or(i64::MAX, |m| m.round() as i64);
-                    ui.add(
+                    widgets::add_value(
+                        ui,
+                        unset,
                         egui::DragValue::new(&mut v)
                             .speed(spec.step.unwrap_or(0.1))
                             .range(lo..=hi)
@@ -220,8 +229,8 @@ fn param_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ParamSpec
             let mut changed = false;
             ui.horizontal(|ui| {
                 for v in &mut values {
-                    changed |=
-                        ui.add(egui::DragValue::new(v).speed(spec.step.unwrap_or(0.01)).max_decimals(3)).changed();
+                    let drag = egui::DragValue::new(v).speed(spec.step.unwrap_or(0.01)).max_decimals(3);
+                    changed |= widgets::add_value(ui, unset, drag).changed();
                 }
             });
             if changed {
@@ -331,9 +340,11 @@ fn span_combo(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, choices: &[SpanCho
     let current = ctx.value(path);
     let selected = span_choice(choices, current.as_ref());
     let text = selected.and_then(|i| choices.get(i)).map_or("(unknown value)", |c| c.0);
+    let text = widgets::value_text(text, widgets::is_unset(ctx, path));
     widgets::combo((path, "span")).selected_text(text).width(220.0).show_ui(ui, |ui| {
         for (i, choice) in choices.iter().enumerate() {
-            if ui.selectable_label(selected == Some(i), choice.0).clicked() && selected != Some(i) {
+            let label = widgets::value_text(choice.0, choice.1.is_none());
+            if ui.selectable_label(selected == Some(i), label).clicked() && selected != Some(i) {
                 match choice.1 {
                     Some(value) => ctx.set(path, value()),
                     None => ctx.reset(path),
@@ -466,6 +477,10 @@ fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Packa
             let p = list.index(i);
             ui.horizontal(|ui| {
                 ui.label("Monitor");
+                // Required by the schema (the entry is for this monitor).
+                if widgets::is_required(ctx, &p.key("monitor")) {
+                    widgets::required_mark(ui, s::REQUIRED_HINT);
+                }
                 // The connected monitors by index and name ("Other value…" for another index).
                 let monitor = p.key("monitor");
                 match schema.node_at(&monitor, Some(ctx.doc.user())) {
@@ -806,5 +821,82 @@ mod tests {
         assert_eq!(span_choice(&MONITOR_SPANS, Some(&s("desktop"))), Some(2));
         assert_eq!(GLOBAL_SPANS[1].1.map(|f| f()), Some(s("desktop")), "written as in the docs");
         assert!(MONITOR_SPANS[0].1.is_none(), "removes the override");
+    }
+
+    /// A package with one decimal parameter `speed` (default 0.25, no range: a number field) and
+    /// one with a range (a slider).
+    fn speed_package() -> Package {
+        let spec = |id: &str, max: Option<f64>| ParamSpec {
+            id: id.into(),
+            ty: ParamType::Float,
+            default: Some(Value::Float(0.25)),
+            min: max.map(|_| 0.0),
+            max,
+            step: None,
+            label: id.into(),
+            description: String::new(),
+        };
+        Package {
+            name: "aurora".into(),
+            description: String::new(),
+            params: vec![spec("speed", None), spec("glow", Some(1.0))],
+            error: None,
+        }
+    }
+
+    /// P6v12-M1: a parameter the file does not set shows the manifest's default in the weak
+    /// colour (number field and slider), a set one in the normal colour; rendering changes
+    /// nothing. Also the span of the wallpaper (its default) and a monitor's "spanned like the
+    /// others".
+    #[test]
+    fn unset_parameters_and_spans_are_weak() {
+        use crate::ui::test_support::{drawn_texts, frame, themed};
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let p = crate::ui::theme::of(theme);
+            let egui_ctx = themed(theme);
+            let colours = |text: &str| {
+                let mut d = doc(text);
+                let mut state = UiState::default();
+                let live = Live::default();
+                let pkg = speed_package();
+                let mut out = None;
+                for _ in 0..3 {
+                    out = Some(frame(&egui_ctx, Vec::new(), |ui| {
+                        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+                        params(ui, &mut ctx, &KeyPath::parse("wallpaper.params.aurora"), Some(&pkg));
+                        span_combo(ui, &mut ctx, &KeyPath::parse("wallpaper.span"), &GLOBAL_SPANS);
+                    }));
+                }
+                assert!(!d.is_dirty(), "rendering changes nothing");
+                drawn_texts(&out.unwrap())
+            };
+            let all = |texts: &[(String, egui::Color32, egui::Rect)], text: &str| -> Vec<egui::Color32> {
+                let found: Vec<_> = texts.iter().filter(|(t, _, _)| t == text).map(|(_, c, _)| *c).collect();
+                assert!(!found.is_empty(), "{text}: {texts:?}");
+                found
+            };
+            let unset = colours("");
+            assert!(all(&unset, "0.25").iter().all(|c| *c == p.weak), "{theme:?}: unset parameters");
+            assert!(all(&unset, GLOBAL_SPANS[0].0).iter().all(|c| *c == p.weak), "{theme:?}: unset span");
+            let set = colours("[wallpaper]\nspan = false\n[wallpaper.params.aurora]\nspeed = 0.25\nglow = 0.25\n");
+            assert!(all(&set, "0.25").iter().all(|c| *c == p.widget_text), "{theme:?}: set parameters");
+            assert!(all(&set, GLOBAL_SPANS[0].0).iter().all(|c| *c == p.widget_text), "{theme:?}: set span");
+        }
+    }
+
+    /// P6v12-N1: the monitor of a `[[wallpaper.monitors]]` entry (required by the schema) has the
+    /// required mark; the RGB devices mark `name` and `backend` (two per device when shown).
+    #[test]
+    fn required_keys_of_the_fx_pages_are_marked() {
+        let mut d = doc("[[wallpaper.monitors]]\nmonitor = 0\nwallpaper = \"aurora\"\n");
+        let mut state = UiState::default();
+        let texts = render(&mut d, &mut state, &Live::default(), wallpaper);
+        assert!(shows(&texts, "Monitor") && shows(&texts, crate::strings::REQUIRED_MARK), "{texts:?}");
+        assert!(!d.is_dirty());
+        let mut d = doc("[[rgb.devices]]\nname = \"strip\"\nbackend = \"wled\"\nhost = \"10.0.0.2\"\n");
+        let texts = render(&mut d, &mut state, &Live::default(), rgb);
+        let marks = texts.iter().filter(|t| *t == crate::strings::REQUIRED_MARK).count();
+        assert!(marks == 0 || marks == 2, "{marks}: {texts:?}");
+        assert!(!d.is_dirty());
     }
 }

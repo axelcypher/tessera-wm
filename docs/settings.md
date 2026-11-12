@@ -180,9 +180,14 @@ widgets, device layout) draw their content with colours of their own.
   their title semibold in the size of section titles with an arrow that turns down when open.
   *More options* is a button with an arrow; *Set, but not used* is a box with a dashed edge.
 * **Unset and required values**: a value that is not set in your file (*not set*, *Default
-  (x)*, a default shown in a field) is drawn in the weak colour like a placeholder, a set value
-  in the normal colour. A field that must be set has a small red **\*** after its label (the
-  keys the schema requires, the condition of an app and of a window variant on **App rules**).
+  (x)*, a default shown in a field, a slider or a choice, on every page: also the wallpaper and
+  effect parameters, scenes, wallpaper widgets, the RGB device inspector and the desktop icons)
+  is drawn in the weak colour like a placeholder, a set value in the normal colour. Check boxes
+  are the exception: they show the value that applies (ticked or not) the same way whether your
+  file sets it or not; **Reset** after them says that it is set. A field that must be set has a
+  small red **\*** after its label (the keys the schema requires, such as the monitor of a
+  wallpaper assignment and the key that enters a hotkey mode, and the condition of an app and of
+  a window variant on **App rules**).
 * **Controls**: opaque combo boxes with an arrow, opaque text fields, check boxes and radio
   buttons in the accent colour for true/false settings and choices, **Save** in the accent
   colour, **Discard changes** without a fill, and the buttons that drop changes (*Close without

@@ -336,6 +336,7 @@ pub(crate) fn action_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, kind
             (ActionForm::Nothing, "nothing", "The button does nothing"),
         ];
         for (f, label, hint) in entries {
+            let label = widgets::value_text(label, f == ActionForm::BuiltIn);
             if ui.selectable_label(shown_form == f, label).on_hover_text(hint).clicked() {
                 chosen = Some(f);
             }

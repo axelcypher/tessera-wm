@@ -601,34 +601,35 @@ fn modes(ui: &mut Ui, ctx: &mut Ctx<'_>) {
 /// The settings and bindings of the mode at `mp`.
 fn mode_body(ui: &mut Ui, ctx: &mut Ctx<'_>, mp: &KeyPath, locked: bool) {
     ui.add_enabled_ui(!locked, |ui| {
-        egui::Grid::new((mp, "mode")).num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label("Enter with");
-            ui.horizontal(|ui| {
-                let enter = ctx.value(&mp.key("enter")).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-                key_field(ui, ctx, CaptureTarget::Value(mp.key("enter")), &enter, &mp.key("enter"));
-                widgets::problem_icon(ui, ctx, &mp.key("enter"));
+        // Rows like those of the other pages (`enter` is required: it has the mark); neither has
+        // **Reset** (a mode needs its key, and the exits are edited in the list).
+        let opts = widgets::RowOpts { without_reset: true, ..widgets::RowOpts::default() };
+        widgets::grid(ui, (mp, "mode"), |ui| {
+            let enter_path = mp.key("enter");
+            widgets::row_with(ui, ctx, &enter_path, "Enter with", opts, |ui, ctx| {
+                let enter = ctx.value(&enter_path).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+                key_field(ui, ctx, CaptureTarget::Value(enter_path.clone()), &enter, &enter_path);
             });
-            ui.end_row();
-            ui.label("Leave with");
-            ui.vertical(|ui| {
-                let exits = ctx.doc.own_items(&mp.key("exit"));
-                let len = exits.len();
-                for (i, e) in exits.iter().enumerate() {
-                    let ep = mp.key("exit").index(i);
-                    ui.horizontal(|ui| {
-                        let text = e.as_str().unwrap_or_default().to_owned();
-                        key_field(ui, ctx, CaptureTarget::Value(ep.clone()), &text, &ep);
-                        widgets::problem_icon(ui, ctx, &ep);
-                        if let Some(op) = widgets::element_menu(ui, i, len) {
-                            widgets::apply_element_op(ctx, &mp.key("exit"), i, op);
-                        }
-                    });
-                }
-                if ui.small_button(s::ADD).clicked() {
-                    ctx.insert(&mp.key("exit"), len, Value::String("escape".into()));
-                }
+            widgets::row_with(ui, ctx, &mp.key("exit"), "Leave with", opts, |ui, ctx| {
+                ui.vertical(|ui| {
+                    let exits = ctx.doc.own_items(&mp.key("exit"));
+                    let len = exits.len();
+                    for (i, e) in exits.iter().enumerate() {
+                        let ep = mp.key("exit").index(i);
+                        ui.horizontal(|ui| {
+                            let text = e.as_str().unwrap_or_default().to_owned();
+                            key_field(ui, ctx, CaptureTarget::Value(ep.clone()), &text, &ep);
+                            widgets::problem_icon(ui, ctx, &ep);
+                            if let Some(op) = widgets::element_menu(ui, i, len) {
+                                widgets::apply_element_op(ctx, &mp.key("exit"), i, op);
+                            }
+                        });
+                    }
+                    if ui.small_button(s::ADD).clicked() {
+                        ctx.insert(&mp.key("exit"), len, Value::String("escape".into()));
+                    }
+                });
             });
-            ui.end_row();
         });
         generic::fields(ui, ctx, mp, &["oneshot"]);
         ui.label(RichText::new("Bindings in this mode").strong());
@@ -969,5 +970,34 @@ mod tests {
         assert!(matches_filter("ALT", "alt+h", &v));
         assert!(matches_filter("left", "alt+h", &v));
         assert!(!matches_filter("right", "alt+h", &v));
+    }
+
+    /// P6v12-N1, N3: the settings of a mode are rows of the field grid (32 px apart, like the
+    /// other pages) and "Enter with" (required by the schema) has the required mark.
+    #[test]
+    fn mode_settings_are_field_rows_with_the_required_mark() {
+        use crate::ui::test_support::{drawn_texts, frame, themed};
+        let mut d = doc("[hotkeys.modes.resize]\nenter = \"alt+r\"\nexit = [\"escape\"]\n");
+        let mut state = UiState::default();
+        let live = Live::default();
+        let egui_ctx = themed(egui::Theme::Dark);
+        let mp = KeyPath::parse("hotkeys.modes.resize");
+        let mut out = None;
+        for _ in 0..3 {
+            out = Some(frame(&egui_ctx, Vec::new(), |ui| {
+                let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+                mode_body(ui, &mut ctx, &mp, false);
+            }));
+        }
+        assert!(!d.is_dirty(), "rendering changes nothing");
+        let texts = drawn_texts(&out.unwrap());
+        let at = |text: &str| texts.iter().find(|(t, _, _)| t == text).map(|(_, _, r)| *r).unwrap();
+        let (enter, leave) = (at("Enter with"), at("Leave with"));
+        let pitch = crate::ui::theme::ROW_HEIGHT + crate::ui::theme::ROW_GAP;
+        assert!((leave.top() - enter.top() - pitch).abs() <= 1.0, "{enter:?} {leave:?}");
+        let marks: Vec<_> = texts.iter().filter(|(t, _, _)| t == s::REQUIRED_MARK).collect();
+        assert_eq!(marks.len(), 1, "only enter is required: {texts:?}");
+        assert!((marks[0].2.center().y - enter.center().y).abs() < 8.0, "after Enter with");
+        assert!(!texts.iter().any(|(t, _, _)| t == s::RESET), "no Reset for the key of a mode");
     }
 }

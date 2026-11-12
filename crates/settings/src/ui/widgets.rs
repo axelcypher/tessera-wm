@@ -536,7 +536,7 @@ pub(crate) fn row_with_help(
     description: Option<&str>,
     editor: impl FnOnce(&mut Ui, &mut Ctx<'_>),
 ) {
-    field_row(ui, ctx, path, text, help, description, None, editor);
+    row_with(ui, ctx, path, text, RowOpts { help, description, ..RowOpts::default() }, editor);
 }
 
 /// [`row`] of a value that must be set although the schema does not say so (one of several
@@ -550,23 +550,34 @@ pub(crate) fn required_row(
     hint: &str,
     editor: impl FnOnce(&mut Ui, &mut Ctx<'_>),
 ) {
-    field_row(ui, ctx, path, text, None, description, Some(hint), editor);
+    row_with(ui, ctx, path, text, RowOpts { description, required: Some(hint), ..RowOpts::default() }, editor);
+}
+
+/// What a row of [`row_with`] shows besides its label and editor.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RowOpts<'a> {
+    /// A help line below the editor (the row is then [`theme::ROW_HELP_HEIGHT`] high).
+    pub help: Option<&'a str>,
+    /// The documentation, as the tooltip of the label.
+    pub description: Option<&'a str>,
+    /// The required mark with this tooltip (`None`: the keys the schema requires).
+    pub required: Option<&'a str>,
+    /// No **Reset** after the editor (a value that must stay, e.g. the key that enters a mode).
+    pub without_reset: bool,
 }
 
 /// A row of a [`grid`] in one of the fixed heights ([`theme::ROW_HEIGHT`], with a help line
 /// [`theme::ROW_HELP_HEIGHT`]): the label in the first line, the editor with its status, and the
 /// help line below it.
-#[allow(clippy::too_many_arguments)]
-fn field_row(
+pub(crate) fn row_with(
     ui: &mut Ui,
     ctx: &mut Ctx<'_>,
     path: &KeyPath,
     text: &str,
-    help: Option<&str>,
-    description: Option<&str>,
-    required: Option<&str>,
+    opts: RowOpts<'_>,
     editor: impl FnOnce(&mut Ui, &mut Ctx<'_>),
 ) {
+    let RowOpts { help, description, required, without_reset } = opts;
     let height = if help.is_some() { theme::ROW_HELP_HEIGHT } else { theme::ROW_HEIGHT };
     // The label in the first line of the row (the grid centres its cells vertically).
     ui.vertical(|ui| {
@@ -589,7 +600,7 @@ fn field_row(
             ui.spacing_mut().item_spacing.y = spacing;
             ui.set_min_height(theme::ROW_HEIGHT);
             ui.add_enabled_ui(!locked, |ui| editor(ui, ctx));
-            status(ui, ctx, path);
+            status_with(ui, ctx, path, !without_reset);
         });
         if let Some(help) = help {
             row_help_line(ui, help);
@@ -1094,10 +1105,10 @@ pub(crate) fn edit_float(
     }
 }
 
-/// Adds `widget` (a number field) with its text in the weak colour while the value is `unset`
-/// (normal under the pointer). Always in a scope of its own, so that its id stays the same when
-/// the value becomes set while it is edited.
-fn add_value(ui: &mut Ui, unset: bool, widget: impl egui::Widget) -> egui::Response {
+/// Adds `widget` (a number field or a slider) with its text in the weak colour while the value
+/// is `unset` (normal under the pointer). Always in a scope of its own, so that its id stays the
+/// same when the value becomes set while it is edited.
+pub(crate) fn add_value(ui: &mut Ui, unset: bool, widget: impl egui::Widget) -> egui::Response {
     ui.scope(|ui| {
         if unset {
             let weak = ui.visuals().weak_text_color();

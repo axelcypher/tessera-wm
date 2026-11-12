@@ -388,4 +388,35 @@ mod tests {
         assert_eq!(Page::for_path(&KeyPath::parse("future_section.x")), Page::Other);
         assert_eq!(Page::for_path(&KeyPath::root()), Page::Advanced);
     }
+
+    /// Pages render without changing the document, with unset values everywhere and with some
+    /// set (review phase 6, attempt 12).
+    #[test]
+    fn pages_render_without_changes() {
+        use crate::ui::test_support::{doc, render};
+        use crate::ui::widgets::{Live, UiState};
+        type PageFn = fn(&mut Ui, &mut Ctx<'_>);
+        let pages: [(&str, PageFn); 8] = [
+            ("general", general),
+            ("layout", layout),
+            ("appearance", appearance),
+            ("bar", super::super::bar::page),
+            ("wallpaper", super::super::fx::wallpaper),
+            ("rgb", super::super::fx::rgb),
+            ("hotkeys", super::super::hotkeys_page::page),
+            ("desktop icons", super::super::desktop_icons::editor),
+        ];
+        let texts = [
+            "",
+            "[general]\nresize_delta = 30\n[bar]\nposition = \"bottom\"\n[hotkeys.modes.resize]\nenter = \"alt+r\"\n",
+        ];
+        for text in texts {
+            for (name, page) in pages {
+                let mut d = doc(text);
+                let mut state = UiState::default();
+                let _ = render(&mut d, &mut state, &Live::default(), page);
+                assert!(!d.is_dirty(), "{name} with {text:?}");
+            }
+        }
+    }
 }

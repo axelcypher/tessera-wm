@@ -765,6 +765,11 @@ mod tests {
             // number fields as well (4.5:1, not only the 3:1 of disabled text).
             let c = contrast(v.weak_text_color(), v.widgets.inactive.weak_bg_fill);
             assert!(c >= 4.5, "{theme:?}: an unset value in a combo box or button: {c:.2}:1");
+            // `RichText::weak` keeps its colour under the pointer and while pressed.
+            let c = contrast(v.weak_text_color(), v.widgets.hovered.weak_bg_fill);
+            assert!(c >= 4.5, "{theme:?}: an unset value under the pointer: {c:.2}:1");
+            let c = contrast(v.weak_text_color(), v.widgets.active.weak_bg_fill);
+            assert!(c >= 3.0, "{theme:?}: an unset value while pressed: {c:.2}:1");
             for (state, w) in [("inactive", &v.widgets.inactive), ("hovered", &v.widgets.hovered)] {
                 let c = contrast(w.fg_stroke.color, w.weak_bg_fill);
                 assert!(c >= 4.5, "{theme:?}: the text of a {state} combo box or button: {c:.2}:1");
