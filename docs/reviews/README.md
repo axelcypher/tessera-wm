@@ -50,6 +50,7 @@ abgelegt und begründet die vergebene Note.
 | 4 – Statusleiste tessera-bar (Nachprüfung: P4v5-N1) | 6 | 8.9 | **bestanden** | [phase-4-attempt-6.md](phase-4-attempt-6.md) |
 | 4 – Statusleiste tessera-bar (Nachtrag, kurz: Widget `taskbar`, `focus-window`) | 7 | 8.8 | **bestanden** | [phase-4-attempt-7.md](phase-4-attempt-7.md) |
 | 4 – Statusleiste tessera-bar (Nachprüfung, kurz: P4v7-N1 bis N3) | 8 | 8.9 | **bestanden** | [phase-4-attempt-8.md](phase-4-attempt-8.md) |
+| 4 – Statusleiste tessera-bar (Nachtrag, kurz: Widget `lyrics`, synchronisierte Liedtexte) | 9 | 8.8 | **bestanden** | [phase-4-attempt-9.md](phase-4-attempt-9.md) |
 | 5 – Animierte Wallpaper und RGB | 1 | 7.1 | nicht bestanden | [phase-5-attempt-1.md](phase-5-attempt-1.md) |
 | 5 – Animierte Wallpaper und RGB | 2 | 8.5 | **bestanden** | [phase-5-attempt-2.md](phase-5-attempt-2.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: QMK, Roccat, Corsair, HID, Szenen) | 3 | 8.2 | nicht bestanden | [phase-5-attempt-3.md](phase-5-attempt-3.md) |
@@ -94,6 +95,8 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v3-N1 bis N3) | 4 | 8.9 | **bestanden** | [phase-9-attempt-4.md](phase-9-attempt-4.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: P9v4-N1/N2) | 5 | 8.9 | **bestanden** | [phase-9-attempt-5.md](phase-9-attempt-5.md) |
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v5-N1/N2) | 6 | 9.0 | **bestanden** | [phase-9-attempt-6.md](phase-9-attempt-6.md) |
+| 9 – Wallpaper-Widgets (Nachtrag, kurz: `band`, `smoothing`, `[wallpaper] audio_device`) | 7 | 8.3 | nicht bestanden | [phase-9-attempt-7.md](phase-9-attempt-7.md) |
+| 9 – Wallpaper-Widgets (Nachprüfung: P9v7-N1 bis N4) | 8 | 8.8 | **bestanden** | [phase-9-attempt-8.md](phase-9-attempt-8.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
@@ -125,6 +128,19 @@ abgelegt und begründet die vergebene Note.
 
 ## Offene Punkte (Stand 12.11.2026)
 
+- **Phase 4, Nachtrag Widget `lyrics` (Versuch 9):** Mit 8.8 bestanden. P4v9-N1 bis N6 (alle
+  niedrig: winzige Wiedergaberaten, absurde LRC-Zeitstempel, spät gemeldete Titellänge, Abfragen
+  im Pausenzustand, fehlende Tests für Anzeige und Validierung, Doku-Kleinigkeiten und Tooltip bei
+  Netzfehlern) sind vor dem Commit `ce9cb5d` behoben, nicht nachgeprüft; die Fälle der
+  Review-Tests stehen jetzt als Regressionstests in `lyrics.rs`, `lrc.rs`, `widget.rs` und
+  `validate.rs`. Live-Test mit echten Playern steht aus.
+- **Phase 9, Nachtrag `band`, `smoothing`, `[wallpaper] audio_device` (Versuche 7/8):** Versuch 7
+  mit 8.3 nicht bestanden (P9v7-N1: Band-Beats auf geglätteten Pegeln verpasst), nach dem Umbau
+  (Band-Onsets in der Analyse) Versuch 8 mit 8.8 bestanden. P9v8-N1 bis N4 (alle niedrig: leise
+  Hi-Hats ehrlich dokumentiert, Vibrato an Bandkanten pulst nicht mehr, Offbeat-Bass-Aussage
+  korrigiert, Gerät bleibt bei kurz unlesbarem Namen) danach behoben, nicht nachgeprüft; die
+  Review-Tests laufen als `crates/fx/tests/review_p9a7.rs` und `review_p9a8.rs`. Live-Test mit
+  echtem Loopback-Audio und echten Geräten steht aus.
 - **Phase 14 (Automatische Updates):** Bestanden (Versuch 2: 8.8, Nachtrag Versuch 3: 8.8).
   P14-H1, N1–N3, P14v2-M1, N1, N2 behoben und nachgeprüft. P14-N4 teilweise (ohne Test:
   `WinHttp::download`, Balloon-Klick, CLI-Ablauf). P14-M1: das Repository ist privat; die Doku
