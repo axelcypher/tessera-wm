@@ -1316,6 +1316,9 @@ fn wallpaper_widgets(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
     if shown.iter().any(|x| x.uses_audio()) && !w.audio {
         c.warn("wallpaper.audio", "audio = false: audio widgets get no sound and stay flat");
     }
+    if !w.audio && !w.audio_device.trim().is_empty() {
+        c.warn("wallpaper.audio_device", "audio = false: no audio is captured, from this device or any other");
+    }
     for (i, x) in w.widgets.iter().enumerate() {
         let base = format!("wallpaper.widgets[{i}]");
         let f = |v: f32| f64::from(v);
@@ -1331,6 +1334,7 @@ fn wallpaper_widgets(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
         for (key, v) in [
             ("sensitivity", x.sensitivity),
             ("jitter", x.jitter),
+            ("smoothing", x.smoothing),
             ("silence_threshold", x.silence_threshold),
             ("glow", x.glow),
             ("opacity", x.opacity),
@@ -2209,6 +2213,25 @@ icon_size = 64"
         let many = "[[wallpaper.widgets]]\nenabled = false\n".repeat(17);
         assert!(errors(&many).iter().any(|x| x.contains("at most 16 widgets")));
         assert!(warnings(&many).is_empty(), "disabled widgets need nothing");
+    }
+
+    /// `band`, `smoothing` and `[wallpaper] audio_device`: a band name, 0–1, any text (empty
+    /// is the default device).
+    #[test]
+    fn audio_trace_bands_smoothing_and_the_audio_device() {
+        let ok = "[wallpaper]\nenabled = true\naudio_device = \"  Speakers \"\n[[wallpaper.widgets]]\n\
+                  band = \"bass\"\nsmoothing = 0.4\n";
+        assert!(errors(ok).is_empty() && warnings(ok).is_empty(), "{:?} {:?}", errors(ok), warnings(ok));
+        let cfg = crate::parse_str(ok, "test").unwrap();
+        assert_eq!(cfg.wallpaper.audio_device, "  Speakers ");
+        assert_eq!(cfg.wallpaper.widgets[0].band, crate::widget::TraceBand::Bass);
+        let e = errors("[[wallpaper.widgets]]\nsmoothing = 1.5\n");
+        assert!(e.iter().any(|x| x.contains("wallpaper.widgets[0].smoothing: must be between")), "{e:?}");
+        let err = crate::parse_str("[[wallpaper.widgets]]\nband = \"sub\"\n", "test").unwrap_err().to_string();
+        assert!(err.contains("unknown variant `sub`"), "{err}");
+        let w = warnings("[wallpaper]\naudio = false\naudio_device = \"USB\"\n");
+        assert!(w.iter().any(|x| x.starts_with("warning: wallpaper.audio_device: ")), "{w:?}");
+        assert!(warnings("[wallpaper]\naudio = false\naudio_device = \" \"\n").is_empty());
     }
 
     #[test]

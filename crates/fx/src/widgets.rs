@@ -239,7 +239,17 @@ impl Widgets {
     pub fn update(&mut self, now: Instant, audio: &AudioFrame) {
         let dt = self.last.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32());
         self.last = Some(now);
-        let input = AudioInput { level: audio.level, raw_level: audio.raw_level, beats: audio.beats, beat: audio.beat };
+        let input = AudioInput {
+            level: audio.level,
+            bass: audio.bass,
+            mid: audio.mid,
+            treble: audio.treble,
+            raw_level: audio.raw_level,
+            beats: audio.beats,
+            beat: audio.beat,
+            band_beats: audio.band_beats,
+            band_beat: audio.band_beat,
+        };
         for r in &mut self.running {
             let size = [r.plan.area[2], r.plan.area[3]];
             r.trace.step(dt, &input, size);
@@ -505,7 +515,7 @@ mod tests {
                 let audio = if (250..400).contains(&frame) {
                     AudioInput { beats, ..AudioInput::default() }
                 } else {
-                    AudioInput { level: 0.7, raw_level: 0.6, beats, beat: 1.0 }
+                    AudioInput { level: 0.7, raw_level: 0.6, beats, beat: 1.0, ..AudioInput::default() }
                 };
                 trace.step(1.0 / 60.0, &audio, size);
             }
@@ -562,6 +572,24 @@ mod tests {
         assert!(widgets.wants_overlay(Some(60)), "an animating widget always");
         run(&mut widgets, &mut now, 8.0, &AudioFrame::default());
         assert!(!widgets.animating() && !widgets.wants_overlay(Some(30)));
+    }
+
+    /// The renderer hands the band levels to the trace: `band = "bass"` follows the bass.
+    #[test]
+    fn widgets_follow_their_band() {
+        let mut widgets = Widgets::default();
+        widgets.sync(&[plan(0, 0, [0.0, 0.0, 1920.0, 1080.0], |w| {
+            w.mode = tessera_config::widget::TraceMode::Level;
+            w.band = tessera_config::widget::TraceBand::Bass;
+            w.jitter = 0.0;
+        })]);
+        let mut now = Instant::now();
+        let audio =
+            AudioFrame { level: 0.2, bass: 0.8, mid: 0.1, treble: 0.1, raw_level: 0.6, ..AudioFrame::default() };
+        run(&mut widgets, &mut now, 0.5, &audio);
+        let (capsules, _) = drawn(&mut widgets);
+        let dot = capsules.last().unwrap();
+        assert!((dot.a[1] - (540.0 - 0.8 * 0.12 * 1080.0)).abs() < 0.5, "{dot:?}");
     }
 
     #[test]

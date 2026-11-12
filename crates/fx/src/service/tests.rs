@@ -601,6 +601,21 @@ fn audio_capture_follows_consumers() {
     assert_eq!(out.audio, Some(true), "audio reactive effect");
 }
 
+/// `[wallpaper] audio_device` reaches the capture (trimmed) when it changes, so that a running
+/// capture restarts with the new device.
+#[test]
+fn the_audio_device_reaches_the_capture() {
+    let mut f = Fixture::new("[wallpaper]\nenabled = true\ndefault = \"spectrum\"\n");
+    assert_eq!(f.service.emitted.audio_device.as_deref(), Some(""), "the default device");
+    let text = "[wallpaper]\nenabled = true\ndefault = \"spectrum\"\naudio_device = \" USB \"\n";
+    let out = f.input(Input::Config(Ok(Box::new(config(text)))));
+    assert_eq!((out.audio_device.as_deref(), out.audio), (Some("USB"), None), "capture stays on, with the device");
+    let out = f.input(Input::Config(Ok(Box::new(config(text)))));
+    assert_eq!(out.audio_device, None, "unchanged");
+    let out = f.input(Input::Config(Ok(Box::new(config("[wallpaper]\nenabled = true\ndefault = \"spectrum\"\n")))));
+    assert_eq!(out.audio_device.as_deref(), Some(""), "back to the default device");
+}
+
 #[test]
 fn lists_status_and_devices() {
     let mut f = Fixture::new(ENABLED);

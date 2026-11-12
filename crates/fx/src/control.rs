@@ -65,6 +65,12 @@ pub trait Platform {
     fn windows(&mut self, config: WindowConfig);
     /// Start or stop audio capture.
     fn audio(&mut self, enabled: bool);
+    /// The output device to capture (`[wallpaper] audio_device`, trimmed; empty = the default
+    /// one), given before [`Self::audio`]. A running capture restarts with a new one. Platforms
+    /// that cannot choose a device ignore it.
+    fn audio_device(&mut self, device: &str) {
+        let _ = device;
+    }
 }
 
 /// Loads the configuration for a reload, like [`tessera_config::load_with_fallback`]: the
@@ -270,6 +276,9 @@ impl<P: Platform> Controller<P> {
         }
         if let Some(plan) = outputs.plan {
             self.platform.plan(plan);
+        }
+        if let Some(device) = outputs.audio_device {
+            self.platform.audio_device(&device);
         }
         if let Some(audio) = outputs.audio {
             self.platform.audio(audio);

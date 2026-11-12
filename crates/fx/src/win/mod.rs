@@ -86,6 +86,10 @@ impl Platform for WinPlatform {
     fn audio(&mut self, enabled: bool) {
         self.audio.set_enabled(enabled);
     }
+
+    fn audio_device(&mut self, device: &str) {
+        self.audio.set_device(device);
+    }
 }
 
 /// The internal compiler process (`tessera-fx --compile-shader <target>`): compiles the source

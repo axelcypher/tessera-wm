@@ -122,6 +122,9 @@ pub struct Outputs {
     pub windows: Option<WindowConfig>,
     /// Audio capture on/off.
     pub audio: Option<bool>,
+    /// The output device to capture (`[wallpaper] audio_device`, trimmed; empty = the default
+    /// one).
+    pub audio_device: Option<String>,
     /// Package search directories to watch for hot reload (recursively; directories that do
     /// not exist yet are watched for their creation).
     pub watch: Option<Vec<PathBuf>>,
@@ -153,6 +156,7 @@ struct Emitted {
     plan: Option<RenderPlan>,
     windows: Option<WindowConfig>,
     audio: Option<bool>,
+    audio_device: Option<String>,
     watch: Option<Vec<PathBuf>>,
     wallpapers: Option<Vec<(usize, String)>>,
     effect: Option<Option<String>>,
@@ -1164,11 +1168,21 @@ impl Service {
             self.emitted.plan = Some(plan.clone());
             out.plan = Some(plan);
         }
+        self.emit_audio_device(&mut out);
         if self.emitted.audio != Some(audio) {
             self.emitted.audio = Some(audio);
             out.audio = Some(audio);
         }
         out
+    }
+
+    /// Emits `[wallpaper] audio_device` (trimmed) when it changed.
+    fn emit_audio_device(&mut self, out: &mut Outputs) {
+        let device = self.wallpaper.audio_device.trim();
+        if self.emitted.audio_device.as_deref() != Some(device) {
+            self.emitted.audio_device = Some(device.to_owned());
+            out.audio_device = Some(device.to_owned());
+        }
     }
 
     /// Computes the desired outputs and emits what changed.
@@ -1304,6 +1318,7 @@ impl Service {
             self.emitted.windows = Some(windows);
             out.windows = Some(windows);
         }
+        self.emit_audio_device(&mut out);
         if self.emitted.audio != Some(audio) {
             self.emitted.audio = Some(audio);
             out.audio = Some(audio);

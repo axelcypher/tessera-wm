@@ -22,6 +22,12 @@ such as `-rc.1`.
 * Window variants (`[[rules.windows]]`) take a `path` condition, also on its own.
 * Bar: new widget type `lyrics` with the keys `offset_ms`, `online`, `lyrics_dir`, `reveal` and
   `fallback` in `[bar.widgets.<name>]`.
+* Audio trace widgets (`kind = "audio-trace"`): `band` (`"all"`, `"bass"`, `"mid"`, `"treble"`)
+  picks the part of the sound that drives the line, and `smoothing` (0–1) calms the loudness that
+  `mode = "level"` and the jitter follow. The defaults behave as before.
+* `[wallpaper] audio_device` picks the output device whose sound is captured (a part of its name
+  or its endpoint id; empty = the default device as before). It applies to every audio reactive
+  wallpaper, effect and widget.
 * Going back to 0.2.0 with one of these in the user file: 0.2.0 does not know them and runs
   without the user file ([configuration across versions](docs/installation.md#configuration-across-versions)).
 
@@ -33,6 +39,15 @@ such as `-rc.1`.
   followed. Lyrics come from local `.lrc` files, a cache in `%LOCALAPPDATA%\Tessera\lyrics` or
   [LRCLIB](https://lrclib.net); with `online = true` (the default) the title, artist, album and
   length of the track are sent to lrclib.net ([docs/bar.md](docs/bar.md#lyrics-05-s)).
+* Audio trace: with a band, the line pulses on the onsets the audio analysis finds in that part
+  of the spectrum (every clear rise, also a kick drum under a held bass note or a hi-hat right
+  after a snare drum), so `band = "bass"` pulses on kick drums, `"treble"` on the hi-hats. Soft
+  hi-hats need a higher sensitivity (0.7–0.8 is recommended for the treble), a bass line of its
+  own pulses only in part, and the mids also pulse on the click of a kick drum. The settings'
+  *Widgets* tab has **Listens to** and **Smoothing**, and the preview follows both.
+* Audio capture of a chosen output device (`[wallpaper] audio_device`). `tesserac fx status`
+  lists the active output devices (`audio.capture.devices`). If no active device matches, the
+  default one is captured; the status (`audio.capture.warning`) and the log say so.
 
 ### Changed
 

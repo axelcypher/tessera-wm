@@ -3154,6 +3154,31 @@
       "type": "string",
       "pattern": "^\\s*([01]?[0-9]|2[0-3]):[0-5][0-9]\\s*$|^\\s*24:00\\s*$"
     },
+    "TraceBand": {
+      "description": "Which part of the spectrum drives an audio trace.",
+      "oneOf": [
+        {
+          "description": "The whole spectrum: the overall loudness, and the beat detection of the audio analysis.",
+          "type": "string",
+          "const": "all"
+        },
+        {
+          "description": "The bass (40–260 Hz): kick drums and bass notes.",
+          "type": "string",
+          "const": "bass"
+        },
+        {
+          "description": "The mids (260 Hz–3.6 kHz): voices, snare drums and most instruments.",
+          "type": "string",
+          "const": "mid"
+        },
+        {
+          "description": "The treble (3.6–16 kHz): hi-hats and cymbals.",
+          "type": "string",
+          "const": "treble"
+        }
+      ]
+    },
     "TraceDirection": {
       "description": "Where the line travels: \"left\", \"right\", \"up\", \"down\" or an angle in degrees (counterclockwise from right: 0 = right, 90 = up)",
       "anyOf": [
@@ -3188,7 +3213,7 @@
           "const": "beat"
         },
         {
-          "description": "The dot follows the smoothed loudness.",
+          "description": "The dot follows the smoothed loudness (of `band`).",
           "type": "string",
           "const": "level"
         }
@@ -3277,6 +3302,10 @@
           "description": "Capture system audio for audio reactive wallpapers (and audio widgets).",
           "type": "boolean",
           "default": true
+        },
+        "audio_device": {
+          "description": "The output device whose sound is captured: a part of its name as Windows shows it (e.g.\n`\"Speakers\"` or `\"USB\"`, not case sensitive) or its full endpoint id; empty = the default\noutput device. `tesserac fx status` lists the names of the active output devices\n(`audio.capture.devices`). It applies to everything audio reactive (one capture feeds\nevery wallpaper and widget). When no active output device matches, the default one is\ncaptured and a warning is logged.",
+          "type": "string"
         },
         "default": {
           "description": "Wallpaper used for monitors without an explicit assignment.",
@@ -3601,6 +3630,11 @@
           "format": "float",
           "default": 0.11999999731779099
         },
+        "band": {
+          "description": "`audio-trace`: which part of the spectrum drives the line: `\"all\"` (the overall loudness\nand the beat detection of the audio analysis), `\"bass\"`, `\"mid\"` or `\"treble\"` (that\nband's level; in `\"beat\"` mode every clear rise of the band is a beat, so `\"bass\"` pulses\non kick drums, `\"treble\"` on hi-hats; for the treble a `sensitivity` of 0.7-0.8 is\nrecommended).",
+          "$ref": "#/$defs/TraceBand",
+          "default": "all"
+        },
         "color": {
           "description": "`audio-trace`: colour of the line and the dot (with alpha).",
           "$ref": "#/$defs/Color",
@@ -3697,6 +3731,12 @@
           "type": "number",
           "format": "float",
           "default": 4.0
+        },
+        "smoothing": {
+          "description": "`audio-trace`: extra smoothing of the level that the `\"level\"` mode and the jitter follow\n(0.0–1.0; 0 = none, 1 = a time constant of half a second). Beats are not delayed.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
         },
         "speed": {
           "description": "`audio-trace`: how fast the line travels, in monitor widths per second (0.01–2.0; 0.2\ncrosses the whole width in 5 seconds).",

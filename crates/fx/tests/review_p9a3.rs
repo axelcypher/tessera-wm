@@ -678,7 +678,7 @@ fn run(size: [f32; 2], speed: f32, angle: f32, position: [f32; 2], beat: f32) ->
             beats += 1;
             next += beat;
         }
-        trace.step(dt, &AudioInput { level: 0.7, raw_level: 0.6, beats, beat: 1.0 }, size);
+        trace.step(dt, &AudioInput { level: 0.7, raw_level: 0.6, beats, beat: 1.0, ..AudioInput::default() }, size);
         most = most.max(trace.len());
     }
     let mut segments = Vec::new();

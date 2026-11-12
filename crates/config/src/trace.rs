@@ -9,6 +9,14 @@
 //! the baseline) scaled by its strength, with a little loudness jitter in between; in
 //! [`TraceMode::Level`] the dot follows the loudness.
 //!
+//! `band` chooses the part of the spectrum: with [`TraceBand::All`] the level is the overall
+//! loudness and the beats come from the beat detection of the audio analysis. With a band
+//! (bass, mid, treble) the level is that band's level and the beats are the onsets the analysis
+//! finds in that band ([`AudioInput::band_beats`]: every clear rise of the band, without the
+//! rules for the beat). Either way a beat needs the strength `(1 − sensitivity) / 2`.
+//! `smoothing` adds an exponential smoothing of the level that the level mode and the jitter
+//! follow (frame rate independent); the beats are not smoothed.
+//!
 //! Silence (loudness below `silence_threshold`) brings the dot back to the baseline, so the line
 //! goes flat. After `silence_timeout` seconds of silence no samples are added any more and the
 //! rest of the line travels out ([`TraceState`]: drawing → silent → stopped → idle). Only audio
@@ -33,7 +41,8 @@ use std::f32::consts::PI;
 use serde::Serialize;
 
 use crate::widget::{
-    AMPLITUDE_RANGE, DotAfterSilence, POSITION_RANGE, SILENCE_TIMEOUT_RANGE, SPEED_RANGE, TraceMode, WallpaperWidget,
+    AMPLITUDE_RANGE, DotAfterSilence, POSITION_RANGE, SILENCE_TIMEOUT_RANGE, SPEED_RANGE, TraceBand, TraceMode,
+    WallpaperWidget,
 };
 
 /// Duration of one heart beat pulse in seconds.
@@ -75,6 +84,8 @@ const JITTER_SCALE: f32 = 0.15;
 const MAX_PULSES: usize = 8;
 /// The longest silence counted. A new trace starts with it: it has heard nothing.
 const SILENT_MAX: f32 = 1.0e6;
+/// The time constant of `smoothing = 1`, in seconds (it is linear in `smoothing`).
+pub const SMOOTHING_SECONDS: f32 = 0.5;
 
 fn finite_clamp(v: f32, lo: f32, hi: f32, default: f32) -> f32 {
     if v.is_finite() { v.clamp(lo, hi) } else { default }
@@ -137,10 +148,14 @@ pub struct TraceSettings {
     pub amplitude: f32,
     /// What moves the dot.
     pub mode: TraceMode,
+    /// The part of the spectrum that drives the dot.
+    pub band: TraceBand,
     /// 0..1.
     pub sensitivity: f32,
     /// 0..1.
     pub jitter: f32,
+    /// 0..1 (times [`SMOOTHING_SECONDS`] is the time constant).
+    pub smoothing: f32,
     /// Loudness (0..1) below which it counts as silence.
     pub silence_threshold: f32,
     /// Seconds of silence until the line stops.
@@ -168,8 +183,10 @@ impl TraceSettings {
             speed: finite_clamp(w.speed, SPEED_RANGE.0, SPEED_RANGE.1, d.speed),
             amplitude: finite_clamp(w.amplitude, AMPLITUDE_RANGE.0, AMPLITUDE_RANGE.1, d.amplitude),
             mode: w.mode,
+            band: w.band,
             sensitivity: finite_clamp(w.sensitivity, 0.0, 1.0, d.sensitivity),
             jitter: finite_clamp(w.jitter, 0.0, 1.0, d.jitter),
+            smoothing: finite_clamp(w.smoothing, 0.0, 1.0, d.smoothing),
             silence_threshold: finite_clamp(w.silence_threshold, 0.0, 1.0, d.silence_threshold),
             silence_timeout: finite_clamp(
                 w.silence_timeout,
@@ -206,6 +223,12 @@ impl TraceSettings {
 pub struct AudioInput {
     /// Smoothed, normalized loudness (0..1), for the level mode and the jitter.
     pub level: f32,
+    /// Smoothed, normalized level of the bass (0..1, 40–260 Hz).
+    pub bass: f32,
+    /// Smoothed, normalized level of the mids (0..1, 260 Hz–3.6 kHz).
+    pub mid: f32,
+    /// Smoothed, normalized level of the treble (0..1, 3.6–16 kHz).
+    pub treble: f32,
     /// Momentary loudness without normalization (0..1 over -60..0 dBFS), for the silence
     /// detection.
     pub raw_level: f32,
@@ -213,6 +236,36 @@ pub struct AudioInput {
     pub beats: u32,
     /// Strength of the latest beat (0..1).
     pub beat: f32,
+    /// Number of onsets detected so far in the bass, the mids and the treble (a change means a
+    /// new one), for `band`.
+    pub band_beats: [u32; 3],
+    /// Strength of the latest onset of the bass, the mids and the treble (0..1).
+    pub band_beat: [f32; 3],
+}
+
+impl AudioInput {
+    /// The level of `band` (`level` for [`TraceBand::All`]).
+    #[must_use]
+    pub const fn band_level(&self, band: TraceBand) -> f32 {
+        match band {
+            TraceBand::All => self.level,
+            TraceBand::Bass => self.bass,
+            TraceBand::Mid => self.mid,
+            TraceBand::Treble => self.treble,
+        }
+    }
+
+    /// The beat counter and the strength of the latest beat of `band` (`beats` and `beat` for
+    /// [`TraceBand::All`]).
+    #[must_use]
+    pub const fn band_onsets(&self, band: TraceBand) -> (u32, f32) {
+        match band {
+            TraceBand::All => (self.beats, self.beat),
+            TraceBand::Bass => (self.band_beats[0], self.band_beat[0]),
+            TraceBand::Mid => (self.band_beats[1], self.band_beat[1]),
+            TraceBand::Treble => (self.band_beats[2], self.band_beat[2]),
+        }
+    }
 }
 
 /// The phase of a trace.
@@ -275,6 +328,11 @@ pub struct Trace {
     next_sample: f64,
     pulses: Vec<(f64, f32)>,
     last_beats: Option<u32>,
+    /// Pulses started so far.
+    pulse_count: u64,
+    /// The level of the band at the end of the last step (before the smoothing).
+    drive: f32,
+    /// The level the level mode and the jitter follow (after the smoothing).
     level: f32,
     gate: f32,
     silent_for: f32,
@@ -295,6 +353,8 @@ impl Trace {
             next_sample: 0.0,
             pulses: Vec::new(),
             last_beats: None,
+            pulse_count: 0,
+            drive: 0.0,
             level: 0.0,
             gate: 0.0,
             silent_for: SILENT_MAX,
@@ -313,6 +373,10 @@ impl Trace {
     /// Changes the settings and keeps the line. A stopped line does not start again without
     /// audio, not even when `silence_timeout` grows beyond the silence so far.
     pub fn set_settings(&mut self, settings: TraceSettings) {
+        if settings.band != self.settings.band {
+            // Another counter: its next change is a beat, not the change of counter.
+            self.last_beats = None;
+        }
         self.settings = settings;
     }
 
@@ -338,6 +402,12 @@ impl Trace {
     #[must_use]
     pub const fn silent_for(&self) -> f32 {
         self.silent_for
+    }
+
+    /// The number of pulses started so far (beat mode).
+    #[must_use]
+    pub const fn pulse_count(&self) -> u64 {
+        self.pulse_count
     }
 
     /// The current displacement of the dot (-1..1, relative to the amplitude).
@@ -381,24 +451,24 @@ impl Trace {
     }
 
     /// Advances the simulation by `dt` seconds (at most [`MAX_STEP`], in sub-steps of at most
-    /// `SUB_STEP`) with the audio of this frame, on a monitor of `size` pixels. The loudness
-    /// changes linearly from the previous frame's over the step.
+    /// `SUB_STEP`) with the audio of this frame, on a monitor of `size` pixels. The level of the
+    /// band changes linearly from the previous frame's over the step.
     pub fn step(&mut self, dt: f32, input: &AudioInput, size: [f32; 2]) {
         let dt = finite_clamp(dt, 0.0, MAX_STEP, 0.0);
         let start = self.time;
-        let level0 = self.level;
-        let level1 = finite_clamp(input.level, 0.0, 1.0, 0.0);
+        let drive0 = self.drive;
+        let drive1 = finite_clamp(input.band_level(self.settings.band), 0.0, 1.0, 0.0);
         // At least one (possibly empty) sub-step, so that a beat is noticed at once.
         let n = (dt / SUB_STEP).ceil().max(1.0) as u32;
         for k in 1..=n {
             let f = k as f32 / n as f32;
-            let sub = AudioInput { level: level0 + (level1 - level0) * f, ..*input };
-            self.advance(start + f64::from(dt) * f64::from(k) / f64::from(n), &sub, size);
+            let drive = drive0 + (drive1 - drive0) * f;
+            self.advance(start + f64::from(dt) * f64::from(k) / f64::from(n), input, drive, size);
         }
     }
 
-    /// One sub-step, to the time `t1`.
-    fn advance(&mut self, t1: f64, input: &AudioInput, size: [f32; 2]) {
+    /// One sub-step, to the time `t1`, with the band level `drive` at its end.
+    fn advance(&mut self, t1: f64, input: &AudioInput, drive: f32, size: [f32; 2]) {
         let s = self.settings;
         let t0 = self.time;
         let dt = ((t1 - t0) as f32).max(0.0);
@@ -406,20 +476,29 @@ impl Trace {
         let loud = raw > 0.0 && raw >= s.silence_threshold;
         self.silent_for = if loud { 0.0 } else { (self.silent_for + dt).min(SILENT_MAX) };
 
-        // A new beat starts a pulse (only while audio plays).
-        let new_beat = self.last_beats.is_some_and(|b| b != input.beats);
-        self.last_beats = Some(input.beats);
-        let strength = finite_clamp(input.beat, 0.0, 1.0, 0.0);
+        // A new beat starts a pulse (only while audio plays): a beat of the analysis for the
+        // whole spectrum, an onset of the band otherwise.
+        let (beats, strength) = input.band_onsets(s.band);
+        let new_beat = self.last_beats.is_some_and(|b| b != beats);
+        self.last_beats = Some(beats);
+        let strength = finite_clamp(strength, 0.0, 1.0, 0.0);
         if s.mode == TraceMode::Beat && loud && new_beat && strength >= s.min_beat() {
             if self.pulses.len() >= MAX_PULSES {
                 self.pulses.remove(0);
             }
             self.pulses.push((t0, s.pulse_height(strength)));
+            self.pulse_count += 1;
         }
         self.pulses.retain(|(start, _)| t0 - start < f64::from(PULSE_SECONDS));
 
+        // The level, smoothed with the time constant of `smoothing` (none at 0).
+        let level0 = self.level;
+        let level1 = if s.smoothing > 0.0 {
+            level0 + (drive - level0) * (1.0 - (-dt / (s.smoothing * SMOOTHING_SECONDS)).exp())
+        } else {
+            drive
+        };
         // The gate eases the dot to the baseline in silence and back when audio returns.
-        let (level0, level1) = (self.level, finite_clamp(input.level, 0.0, 1.0, 0.0));
         let tau = if loud { GATE_OPEN_SECONDS } else { GATE_CLOSE_SECONDS };
         let gate0 = self.gate;
         let gate1 = gate0 + (f32::from(u8::from(loud)) - gate0) * (1.0 - (-dt / tau).exp());
@@ -468,6 +547,7 @@ impl Trace {
         }
         self.emitting = emitting;
         self.time = t1;
+        self.drive = drive;
         self.level = level1;
         self.gate = gate1;
         self.displacement = if emitting { self.displacement_at(t1, level1, gate1) } else { 0.0 };
@@ -572,7 +652,10 @@ impl Trace {
 }
 
 /// A made-up audio signal for previews: 112 beats per minute of varying strength for 9 seconds,
-/// then 9 seconds of silence (which stops the line), and again.
+/// then 9 seconds of silence (which stops the line), and again. The bands have instruments of
+/// their own (levels and onsets), so that every `band` draws: a kick drum on every beat in the
+/// bass, a snare drum on every second beat in the mids and a hi-hat between the beats in the
+/// treble.
 #[must_use]
 pub fn simulated_input(t: f64) -> AudioInput {
     const PERIOD: f64 = 18.0;
@@ -581,19 +664,52 @@ pub fn simulated_input(t: f64) -> AudioInput {
     let t = t.max(0.0);
     let cycle = (t / PERIOD).floor();
     let local = t - cycle * PERIOD;
+    // Per cycle: 17 beats (kicks), 8 snares (every second beat) and 17 hi-hats (between them).
+    let per_cycle = (MUSIC / BEAT).ceil();
+    let snares_per_cycle = (per_cycle / 2.0).floor();
     if local >= MUSIC {
-        return AudioInput { beats: ((cycle + 1.0) * (MUSIC / BEAT).ceil()) as u32, ..AudioInput::default() };
+        let kicks = ((cycle + 1.0) * per_cycle) as u32;
+        let snares = ((cycle + 1.0) * snares_per_cycle) as u32;
+        return AudioInput { beats: kicks, band_beats: [kicks, snares, kicks], ..AudioInput::default() };
     }
     let n = (local / BEAT).floor();
-    let beats = (cycle * (MUSIC / BEAT).ceil() + n) as u32 + 1;
+    let beats = (cycle * per_cycle + n) as u32 + 1;
     // Accents on the first of four beats, a weaker off beat now and then.
     let strength = match n as u32 % 4 {
         0 => 1.0,
         2 => 0.7,
         _ => 0.45,
     };
-    let level = 0.55 + 0.25 * (2.0 * std::f64::consts::PI * local / 4.0).sin() as f32;
-    AudioInput { level, raw_level: 0.6, beats, beat: strength }
+    let swell = (2.0 * std::f64::consts::PI * local / 4.0).sin() as f32;
+    let level = 0.55 + 0.25 * swell;
+    // A hit: up within 20 ms, then an exponential decay with the time constant `decay`.
+    let hit = |since: f64, decay: f64| -> f32 {
+        if since < 0.0 {
+            0.0
+        } else if since < 0.02 {
+            (since / 0.02) as f32
+        } else {
+            (-(since - 0.02) / decay).exp() as f32
+        }
+    };
+    let since = local - n * BEAT;
+    let bass = 0.25 + 0.65 * strength * hit(since, 0.15);
+    let snare = if n as u32 % 2 == 1 { hit(since, 0.1) } else { 0.0 };
+    let mid = 0.4 + 0.1 * swell + 0.4 * snare;
+    let treble = 0.2 + 0.5 * hit(since - BEAT / 2.0, 0.05);
+    let snares = (cycle * snares_per_cycle + ((n + 1.0) / 2.0).floor()) as u32;
+    let hats = (cycle * per_cycle + n) as u32 + u32::from(since >= BEAT / 2.0);
+    AudioInput {
+        level,
+        bass,
+        mid,
+        treble,
+        raw_level: 0.6,
+        beats,
+        beat: strength,
+        band_beats: [beats, snares, hats],
+        band_beat: [strength, 0.8, 0.6],
+    }
 }
 
 #[cfg(test)]
@@ -605,7 +721,7 @@ mod tests {
     const FRAME: f32 = 1.0 / 60.0;
 
     fn music(beats: u32) -> AudioInput {
-        AudioInput { level: 0.7, raw_level: 0.6, beats, beat: 1.0 }
+        AudioInput { level: 0.7, raw_level: 0.6, beats, beat: 1.0, ..AudioInput::default() }
     }
 
     fn silence(beats: u32) -> AudioInput {
@@ -738,7 +854,7 @@ mod tests {
             w.jitter = 0.0;
         }));
         for level in [0.2, 0.8] {
-            let input = AudioInput { level, raw_level: 0.5, beats: 0, beat: 0.0 };
+            let input = AudioInput { level, raw_level: 0.5, beats: 0, beat: 0.0, ..AudioInput::default() };
             run(&mut trace, 0.5, input);
             assert!((trace.displacement() - level).abs() < 1e-3, "{level}: {}", trace.displacement());
         }
@@ -1057,7 +1173,8 @@ mod tests {
         trace.step(f32::NAN, &music(0), SIZE);
         trace.step(-1.0, &music(0), SIZE);
         assert!((trace.time() - f64::from(MAX_STEP)).abs() < 1e-9);
-        let garbage = AudioInput { level: f32::NAN, raw_level: f32::INFINITY, beats: 3, beat: f32::NAN };
+        let garbage =
+            AudioInput { level: f32::NAN, raw_level: f32::INFINITY, beats: 3, beat: f32::NAN, ..AudioInput::default() };
         trace.step(FRAME, &garbage, [0.0, 0.0]);
         assert!(trace.displacement().is_finite());
         let wild = settings(|w| {
@@ -1095,5 +1212,181 @@ mod tests {
             states,
             [TraceState::Drawing, TraceState::Silent, TraceState::Stopped, TraceState::Idle, TraceState::Drawing]
         );
+    }
+
+    /// Music with these band levels; no beat counter changes.
+    fn bands(bass: f32, mid: f32, treble: f32) -> AudioInput {
+        AudioInput { level: 0.6, bass, mid, treble, raw_level: 0.6, ..AudioInput::default() }
+    }
+
+    /// Runs `seconds` of frames at `fps` with the input at each frame's time; returns the pulses
+    /// begun (start, height).
+    fn pulses_of(trace: &mut Trace, seconds: f32, fps: f32, input: impl Fn(f64) -> AudioInput) -> Vec<(f64, f32)> {
+        let mut seen: Vec<(f64, f32)> = Vec::new();
+        for _ in 0..(seconds * fps).round() as usize {
+            let t = trace.time() + f64::from(1.0 / fps);
+            trace.step(1.0 / fps, &input(t), SIZE);
+            for p in &trace.pulses {
+                if !seen.iter().any(|(start, _)| *start == p.0) {
+                    seen.push(*p);
+                }
+            }
+        }
+        seen
+    }
+
+    /// Kick drums every 0.5 s (the bass onsets and the beats of the analysis), snares every
+    /// second kick (the mid onsets), hi-hats in between (the treble onsets).
+    fn drums(t: f64) -> AudioInput {
+        let kicks = (t / 0.5).floor() as u32;
+        let snares = ((t + 0.5) / 1.0).floor() as u32;
+        let hats = ((t + 0.25) / 0.5).floor() as u32;
+        AudioInput {
+            beats: kicks,
+            beat: 1.0,
+            band_beats: [kicks, snares, hats],
+            band_beat: [1.0, 0.8, 0.6],
+            ..bands(0.5, 0.4, 0.3)
+        }
+    }
+
+    /// Every band pulses on the onsets of its own part of the spectrum, `"all"` on the beats of
+    /// the analysis; the counter of another band does not count.
+    #[test]
+    fn a_band_pulses_on_its_onsets() {
+        let near = |p: &[(f64, f32)], period: f64, offset: f64| {
+            p.iter().all(|(s, _)| {
+                let r = (s - offset).rem_euclid(period);
+                r.min(period - r) < 0.03
+            })
+        };
+        for (band, count, period, offset) in [
+            (TraceBand::All, 8, 0.5, 0.0),
+            (TraceBand::Bass, 8, 0.5, 0.0),
+            (TraceBand::Mid, 4, 1.0, 0.5),
+            (TraceBand::Treble, 8, 0.5, 0.25),
+        ] {
+            let mut trace = Trace::new(settings(|w| w.band = band));
+            let p = pulses_of(&mut trace, 4.2, 60.0, drums);
+            // The first onset comes with the first frame (nothing to compare with).
+            assert!((count..=count + 1).contains(&p.len()), "{band:?}: {p:?}");
+            assert!(near(&p, period, offset), "{band:?}: {p:?}");
+            assert_eq!(trace.pulse_count(), p.len() as u64, "{band:?}");
+        }
+        // Only the bass counter moves: only "bass" pulses.
+        let bass_only =
+            |t: f64| AudioInput { band_beats: [(t / 0.5) as u32, 0, 0], band_beat: [1.0; 3], ..bands(0.5, 0.4, 0.3) };
+        for (band, pulses) in
+            [(TraceBand::All, false), (TraceBand::Bass, true), (TraceBand::Mid, false), (TraceBand::Treble, false)]
+        {
+            let mut trace = Trace::new(settings(|w| w.band = band));
+            assert_eq!(!pulses_of(&mut trace, 2.0, 60.0, bass_only).is_empty(), pulses, "{band:?}");
+        }
+    }
+
+    /// Band onsets need the strength of beats: weak ones only count at a high sensitivity, and
+    /// they make lower pulses.
+    #[test]
+    fn band_onsets_need_strength() {
+        let weak = |t: f64| AudioInput {
+            band_beats: [0, 0, (t / 0.5) as u32],
+            band_beat: [0.0, 0.0, 0.2],
+            ..bands(0.3, 0.3, 0.3)
+        };
+        let count = |sensitivity: f32| {
+            let mut trace = Trace::new(settings(|w| {
+                w.band = TraceBand::Treble;
+                w.sensitivity = sensitivity;
+            }));
+            pulses_of(&mut trace, 2.2, 60.0, weak)
+        };
+        assert!(count(0.5).is_empty(), "0.2 is weaker than (1 - 0.5) / 2");
+        let p = count(0.9);
+        assert_eq!(p.len(), 4, "{p:?}");
+        assert!(p.iter().all(|(_, h)| (h - (0.3 + 0.7 * 0.2) * 1.4).abs() < 1e-5), "{p:?}");
+    }
+
+    /// Switching the band does not take the other counter's value for a beat.
+    #[test]
+    fn switching_the_band_makes_no_pulse() {
+        let input =
+            AudioInput { beats: 3, band_beats: [40, 7, 900], band_beat: [1.0; 3], beat: 1.0, ..bands(0.5, 0.5, 0.5) };
+        let mut trace = Trace::new(TraceSettings::default());
+        run(&mut trace, 0.5, input);
+        for band in [TraceBand::Bass, TraceBand::Treble, TraceBand::Mid, TraceBand::All] {
+            trace.set_settings(settings(|w| w.band = band));
+            run(&mut trace, 0.5, input);
+        }
+        assert_eq!(trace.pulse_count(), 0);
+    }
+
+    /// The level mode and the jitter follow the level of the band.
+    #[test]
+    fn level_mode_follows_the_band_level() {
+        for (band, expected) in
+            [(TraceBand::All, 0.2), (TraceBand::Bass, 0.8), (TraceBand::Mid, 0.5), (TraceBand::Treble, 0.3)]
+        {
+            let mut trace = Trace::new(settings(|w| {
+                w.mode = TraceMode::Level;
+                w.band = band;
+                w.jitter = 0.0;
+            }));
+            run(&mut trace, 0.5, AudioInput { level: 0.2, ..bands(0.8, 0.5, 0.3) });
+            assert!((trace.displacement() - expected).abs() < 1e-3, "{band:?}: {}", trace.displacement());
+        }
+    }
+
+    /// `smoothing` follows a jump of the level with its time constant (`smoothing` × 0.5 s), the
+    /// same at every frame rate; without it the level is there at once.
+    #[test]
+    fn smoothing_has_its_time_constant_at_any_frame_rate() {
+        let quiet = AudioInput { raw_level: 0.5, ..AudioInput::default() };
+        let loud = AudioInput { level: 0.8, ..quiet };
+        let after = |smoothing: f32, fps: f32, seconds: f32| {
+            let mut trace = Trace::new(settings(|w| {
+                w.mode = TraceMode::Level;
+                w.jitter = 0.0;
+                w.smoothing = smoothing;
+            }));
+            for _ in 0..(0.5 * fps) as usize {
+                trace.step(1.0 / fps, &quiet, SIZE);
+            }
+            for _ in 0..(seconds * fps).round() as usize {
+                trace.step(1.0 / fps, &loud, SIZE);
+            }
+            trace.displacement()
+        };
+        // A time constant of 0.2 s: 63 % after 0.2 s, 95 % after 0.6 s.
+        for fps in [30.0, 60.0, 144.0, 240.0] {
+            let one = after(0.4, fps, 0.2);
+            assert!((one - 0.8 * (1.0 - (-1.0f32).exp())).abs() < 0.035, "{fps}: {one}");
+            let three = after(0.4, fps, 0.6);
+            assert!((three - 0.8 * (1.0 - (-3.0f32).exp())).abs() < 0.02, "{fps}: {three}");
+            assert!((after(0.4, fps, 0.2) - after(0.4, 60.0, 0.2)).abs() < 0.03, "{fps}");
+        }
+        assert!((after(0.0, 60.0, 1.0 / 60.0) - 0.8).abs() < 1e-3, "no smoothing");
+        assert!(after(1.0, 60.0, 0.2) < after(0.4, 60.0, 0.2), "more smoothing is slower");
+    }
+
+    /// The made-up signal of the preview has instruments in every band, so the preview pulses
+    /// with every `band`: a kick on every beat, a snare on every second one, a hi-hat between.
+    #[test]
+    fn the_simulated_signal_drives_every_band() {
+        for (band, beats) in [
+            (TraceBand::All, 16..=17),
+            (TraceBand::Bass, 16..=17),
+            (TraceBand::Mid, 8..=8),
+            (TraceBand::Treble, 16..=17),
+        ] {
+            let mut trace = Trace::new(settings(|w| w.band = band));
+            let pulses = pulses_of(&mut trace, 9.0, 30.0, simulated_input);
+            assert!(beats.contains(&pulses.len()), "{band:?}: {} pulses", pulses.len());
+        }
+        let input = simulated_input(10.0);
+        assert_eq!((input.bass, input.mid, input.treble), (0.0, 0.0, 0.0), "silence in every band");
+        // The counters keep counting over the cycles (no beat at the start of the next one).
+        let (end, next) = (simulated_input(17.99), simulated_input(18.01));
+        assert!(next.band_beats.iter().zip(end.band_beats).all(|(n, e)| *n == e + 1 || *n == e), "{end:?} {next:?}");
+        assert!(simulated_input(26.9).band_beats.iter().zip(simulated_input(8.9).band_beats).all(|(a, b)| *a > b));
     }
 }

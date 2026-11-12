@@ -1406,6 +1406,7 @@ packages and their parameters.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `audio` | bool | `true` | Capture system audio for audio reactive wallpapers (and audio widgets). |
+| `audio_device` | string | `""` | The output device whose sound is captured: a part of its name (case does not matter) or its endpoint id; empty = the default device. `tesserac fx status` lists the active output devices (`audio.capture.devices`). Global for every audio reactive wallpaper and widget; without a match the default device is captured (see [wallpapers.md](wallpapers.md)). |
 | `default` | string | `"aurora"` | Wallpaper used for monitors without an explicit assignment. |
 | `directories` | list of string | `[]` | Additional directories searched for wallpaper packages. |
 | `enabled` | bool | `false` | Show animated wallpapers. |
@@ -1491,6 +1492,8 @@ silence_timeout = 4.0
 | `amplitude` | number | `0.12` | *audio-trace*: the largest displacement of the dot, as a fraction of the monitor height (0–0.5). |
 | `mode` | `"beat"` or `"level"` | `"beat"` | *audio-trace*: a heart beat pulse per beat, or the dot follows the loudness. |
 | `sensitivity` | number | `0.5` | *audio-trace*: 0–1; higher reacts to weaker beats and draws taller pulses. |
+| `band` | `"all"`, `"bass"`, `"mid"` or `"treble"` | `"all"` | *audio-trace*: the part of the sound that drives the line; with a band, every clear rise in that band is a beat (`"bass"`: kick drums, `"treble"`: hi-hats, best with `sensitivity` 0.7-0.8). |
+| `smoothing` | number | `0.0` | *audio-trace*: 0–1; extra smoothing of the loudness that `mode = "level"` and the jitter follow (time constant up to 0.5 s). |
 | `jitter` | number | `0.1` | *audio-trace*: 0–1; unrest of the line with the loudness between beats. |
 | `silence_threshold` | number | `0.08` | *audio-trace*: loudness below which it counts as silence (0–1 over −60–0 dBFS). |
 | `silence_timeout` | number | `4.0` | *audio-trace*: seconds of silence until no new line is drawn (1–30; 3–5 look best). |
