@@ -320,6 +320,36 @@ mod tests {
         assert!(matches!(icons.icons.get("b.exe"), Some(Slot::Missing(..))));
     }
 
+    /// P15v4-M1, P15v5-N1: an icon whose timed attempts are used up schedules no repaint (a
+    /// zero wait would redraw the page for ever); one with a timed attempt left schedules one for
+    /// when it is due.
+    #[test]
+    fn a_given_up_icon_schedules_no_repaint() {
+        let repaint_after = |failed: u32, waited: Duration| {
+            let ctx = egui::Context::default();
+            let mut icons = AppIcons::default();
+            let at = Instant::now();
+            icons.icons.insert("b.exe".into(), Slot::Missing(Attempt { failed, ..Attempt::default() }, at));
+            // egui repaints its first passes by itself: settle it first (an empty pass then
+            // requests nothing).
+            let delay = |out: &egui::FullOutput| {
+                out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay)
+            };
+            for _ in 0..5 {
+                if delay(&ctx.run(egui::RawInput::default(), |_| {})) == Duration::MAX {
+                    break;
+                }
+            }
+            assert_eq!(delay(&ctx.run(egui::RawInput::default(), |_| {})), Duration::MAX, "settled");
+            let out = ctx.run(egui::RawInput::default(), |c| icons.update_at(c, &[request("b.exe")], at + waited));
+            assert!(icons.loading.is_none(), "nothing due");
+            delay(&out)
+        };
+        assert_eq!(repaint_after(TIMED_ATTEMPTS, Duration::from_secs(3600)), Duration::MAX, "no repaint");
+        let delay = repaint_after(2, Duration::from_secs(10));
+        assert!(delay > Duration::from_secs(40) && delay <= backoff(2), "{delay:?}");
+    }
+
     #[test]
     fn missing_icons_are_asked_for_again_when_due() {
         let ctx = egui::Context::default();

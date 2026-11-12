@@ -72,6 +72,8 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung (Nachtrag: Politur der gesamten Oberfläche) | 9 | 8.7 | **bestanden** | [phase-6-attempt-9.md](phase-6-attempt-9.md) |
 | 6 – Einstellungsanwendung (Nachprüfung: N1–N10, Gestaltung wie Scry, kompakt) | 10 | 8.7 | **bestanden** | [phase-6-attempt-10.md](phase-6-attempt-10.md) |
 | 6 – Einstellungsanwendung (Nachprüfung: P6v10-N1 bis N8, Längen mit Einheit) | 11 | 8.8 | **bestanden** | [phase-6-attempt-11.md](phase-6-attempt-11.md) |
+| 6 – Einstellungsanwendung (Nachtrag: appweites Design – nicht gesetzt, Pflichtfelder, Mehr-Optionen, Akkordeons, Zeilenhöhen) | 12 | 8.7 | **bestanden** | [phase-6-attempt-12.md](phase-6-attempt-12.md) |
+| 6 – Einstellungsanwendung (Nachprüfung: P6v12-M1, P6v12-N1 bis N3) | 13 | 8.9 | **bestanden** | [phase-6-attempt-13.md](phase-6-attempt-13.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
@@ -117,8 +119,11 @@ abgelegt und begründet die vergebene Note.
 | 14 – Automatische Updates (Nachtrag: P14v2-M1, N1, N2) | 3 | 8.8 | **bestanden** | [phase-14-attempt-3.md](phase-14-attempt-3.md) |
 | 15 – App-Regeln: Fenstervarianten und App-Seite | 1 | 8.75 | **bestanden** | [phase-15-attempt-1.md](phase-15-attempt-1.md) |
 | 15 – App-Regeln (Nachprüfung: P15-M1, P15-N1 bis N5) | 2 | 9.1 | **bestanden** | [phase-15-attempt-2.md](phase-15-attempt-2.md) |
+| 15 – App-Regeln (Nachtrag: ODER-Bedingungen, Pfad in Varianten, App-Icons) | 3 | 8.98 | **bestanden** | [phase-15-attempt-3.md](phase-15-attempt-3.md) |
+| 15 – App-Regeln (Nachprüfung: P15v3-M1, P15v3-N1/N2) | 4 | 8.83 | **bestanden** | [phase-15-attempt-4.md](phase-15-attempt-4.md) |
+| 15 – App-Regeln (Nachprüfung: P15v4-M1, P15v4-N1) | 5 | 9.35 | **bestanden** | [phase-15-attempt-5.md](phase-15-attempt-5.md) |
 
-## Offene Punkte (Stand 11.11.2026)
+## Offene Punkte (Stand 12.11.2026)
 
 - **Phase 14 (Automatische Updates):** Bestanden (Versuch 2: 8.8, Nachtrag Versuch 3: 8.8).
   P14-H1, N1–N3, P14v2-M1, N1, N2 behoben und nachgeprüft. P14-N4 teilweise (ohne Test:
@@ -652,6 +657,18 @@ abgelegt und begründet die vergebene Note.
   verwarf die Aktion des Apps in den Hinweisen). Offen, niedrig: neue Varianten schreibt die
   Einstellungsanwendung als Inline-Liste (eine Variante je Zeile), nicht als
   `[[rules.windows]]`-Blöcke; bestehende Blöcke bleiben erhalten.
+  Nachtrag Versuch 3 (ODER-Bedingungen `{ any = [...] }` und `match = "any"`, `path` in
+  Varianten, Icons aller Apps; Rückmeldung des Auftraggebers vom 11.11.2026) mit 8.98 bestanden;
+  P15v3-M1 (Mittel: „Combine“ machte einen Pfad aus einer `match = "any"`-Gruppe zur Bedingung des
+  Apps) in Versuch 4 nachgeprüft (8.83), dessen P15v4-M1 (Mittel: Dauer-Neuzeichnen nach
+  aufgebrauchten Icon-Versuchen) in Versuch 5 (9.35). P15v5-N1 (Test über `update_at` und den
+  egui-Context) ist danach ergänzt, nicht nachgeprüft. Offen, niedrig: `Cavea.exe` und
+  `steamwebhelper.exe` bleiben ohne Icon, solange Windows ihren Pfad nirgends verzeichnet.
+- **Phase 6, Nachtrag Versuch 12/13 (appweites Design, 11.11.2026):** Versuch 12 mit 8.7
+  bestanden; P6v12-M1 (Mittel: „nicht gesetzt“ nur in den generischen Editoren ausgegraut) und
+  P6v12-N1 bis N3 in `ac5dc1c` behoben, in Versuch 13 nachgeprüft (8.9). P6v13-N1 (Tasten eines
+  Modus aus den Maschinen-Defaults nicht ausgegraut) ist danach behoben, nicht nachgeprüft.
+  Kontrollkästchen haben keinen eigenen Zustand „nicht gesetzt“ (dokumentiert).
 - **RGB-Geräte des Auftraggebers (Stand 15.10.2026, lesend am Rechner ermittelt):** WLED, eine
   eigene QMK-Tastatur mit SignalRGB-Firmware (vermutlich GMMK V2 96 ISO, `320f:505a`), Roccat
   Kone Aimo 16K (`1e7d:2e2c`), Corsair **H115i Platinum** (`1b1c:0c17`, Platinum-Familie; die
