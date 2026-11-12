@@ -119,14 +119,14 @@ Options of every widget (`[bar.widgets.<name>]`):
 
 | Option | Description |
 |--------|-------------|
-| `type` | The kind (`workspaces`, `layout`, `title`, `clock`, `cpu`, `memory`, `disk`, `network`, `gpu`, `battery`, `volume`, `microphone`, `brightness`, `wifi`, `bluetooth`, `media`, `keyboard-layout`, `uptime`, `weather`, `custom`, `text`, `separator`, `power`, `tray`, `taskbar`). Optional when the name is a kind. |
+| `type` | The kind (`workspaces`, `layout`, `title`, `clock`, `cpu`, `memory`, `disk`, `network`, `gpu`, `battery`, `volume`, `microphone`, `brightness`, `wifi`, `bluetooth`, `media`, `lyrics`, `keyboard-layout`, `uptime`, `weather`, `custom`, `text`, `separator`, `power`, `tray`, `taskbar`). Optional when the name is a kind. |
 | `format` | What the widget shows, see [Format strings](#format-strings). |
 | `alt_format` | Shown instead of `format` after a left click (click again to switch back). |
 | `interval_ms` | Refresh interval of polled widgets (at least 100 ms; 1000 ms for `custom`, `wifi`, `bluetooth` and `brightness`; 600000 ms = 10 minutes for `weather`). |
 | `icon` | Icon glyph, drawn with `icon_font_family`. `icon = ""` removes the default icon. |
 | `label` | Text of `text` and `separator` widgets. |
 | `command` | Command line of a `custom` widget. |
-| `max_length` | Truncate the text to this many characters (an ellipsis is added). Characters are user-perceived characters: an emoji, a flag or a letter with accents counts as one. |
+| `max_length` | Truncate the text to this many characters (an ellipsis is added). Characters are user-perceived characters: an emoji, a flag or a letter with accents counts as one. `lyrics` keeps the end of a long line instead (default 60). |
 | `foreground` | Text colour of this widget. Warning, critical and muted states still use the bar's colours. |
 | `background` | Pill colour of this widget (overrides `widget_background`). |
 | `tooltip` | Tooltip format (same placeholders as `format`; a strftime format for clocks). |
@@ -146,6 +146,11 @@ Options of every widget (`[bar.widgets.<name>]`):
 | `units` | `weather`: `"metric"` (°C, km/h, the default) or `"imperial"` (°F, mph). |
 | `scope` | `taskbar`: which windows it shows, `"all"` (the default), `"monitor"` or `"workspace"`, see [`taskbar`](#taskbar). |
 | `icon_size` | `taskbar`: size of the program icons in logical pixels (8–64, default 16). |
+| `offset_ms` | `lyrics`: shifts the lyrics in time, in milliseconds (-10000 to 10000, default 0): positive values show the words later, negative ones earlier. |
+| `online` | `lyrics`: look lyrics up on LRCLIB (default `true`); `false` uses only local files and the cache. |
+| `lyrics_dir` | `lyrics`: a folder with `.lrc` files named `Artist - Title.lrc` or `Title.lrc` (they win over the cache and LRCLIB). |
+| `reveal` | `lyrics`: `"word"` builds the line up word by word as it is sung (default), `"line"` shows each line whole. |
+| `fallback` | `lyrics`: what it shows while a track has no synchronized lyrics: `"hide"` (default) or `"title"` (artist and title, muted). |
 
 `type`, `format`, `alt_format`, `icon`, `max_length`, the colours, the styling options below
 and the `on_*` actions apply to every widget. The other options are read only by some types,
@@ -165,6 +170,7 @@ and the settings application shows only the options of the selected widget's typ
 | `battery` | `interval_ms`, `tooltip`, `warning`, `critical` |
 | `volume` | `tooltip`, `step` |
 | `media` | `interval_ms`, `tooltip` |
+| `lyrics` | `interval_ms`, `tooltip`, `offset_ms`, `online`, `lyrics_dir`, `reveal`, `fallback` |
 | `keyboard-layout` | `interval_ms`, `tooltip` |
 | `uptime` | `interval_ms`, `tooltip` |
 | `custom` | `interval_ms`, `tooltip`, `command` |
@@ -523,6 +529,66 @@ The session shown by Windows' own media overlay (Spotify, browsers, most players
 - Left click: play/pause; right click: next track; middle click: previous track.
 - `interval_ms` is only a safety net (at least 15 s); changes are delivered by events.
 
+### `lyrics` (0.5 s)
+
+The current line of the song's synchronized lyrics, for the same media session as `media`. The
+line builds up while it is sung: a word appears when it is sung, and the next line replaces it
+when that one starts.
+
+```toml
+[bar]
+center = ["lyrics"]
+
+[bar.widgets.lyrics]
+offset_ms = 0                 # positive: words later, negative: earlier
+online = true                 # ask LRCLIB when no local file and no cached copy has the lyrics
+lyrics_dir = "D:\\Music\\Lyrics"   # optional: your own .lrc files
+reveal = "word"               # or "line": each line whole from its start
+fallback = "hide"             # or "title": artist and title (muted) while there are no lyrics
+max_length = 60               # long lines keep their end (the newest words)
+```
+
+- Placeholders: `{line}` (what is shown: the words sung so far, the whole line with
+  `reveal = "line"`, `♪` in a music break), `{full_line}` (the whole current line), `{next}`
+  (the next line), `{title}`, `{artist}`, `{album}`, `{status}` (`playing`, `paused`),
+  `{source}` (`local file`, `LRCLIB`, `LRCLIB (cached)`), `{icon}` (a note, or pause). Default
+  format `{icon} {line}`. The tooltip shows the song, the next line, where the lyrics come from
+  and whether the word times are estimated.
+- **Where the lyrics come from**, in this order: an `.lrc` file in `lyrics_dir` named
+  `Artist - Title.lrc` or `Title.lrc` (case does not matter; characters Windows does not allow in
+  file names are written `_`; subfolders are not searched; give an absolute path, since a
+  relative one depends on the bar's working folder), then the cache, then [LRCLIB](https://lrclib.net) (free, no
+  account, no key) if `online` is not `false`. Only synchronized lyrics count; a track that only
+  has plain lyrics counts as having none.
+- **What goes over the network:** with `online = true` (the default) the title, artist, album
+  and length (whole seconds) of each track that is not in the cache are sent to `lrclib.net`
+  over HTTPS (system proxy settings), with the user agent
+  `tessera-bar/<version> (https://github.com/axelcypher/windowmanager)`. If that finds nothing,
+  a search with the title and artist follows (decorations like "(Official Video)" removed).
+  Nothing else is sent, and nothing at all with `online = false`. Requests run on worker threads
+  with timeouts; a failed request is repeated after 1 minute, then 2, 4, … up to 30 minutes.
+- **Cache:** answers are kept in `%LOCALAPPDATA%\Tessera\lyrics` (one small file per track, at
+  most 2000 files; the oldest go first). "LRCLIB has nothing" is remembered for three days.
+  Deleting the folder is always safe.
+- **Word timing:** enhanced LRC files with word time stamps (`<mm:ss.xx>`) are followed exactly.
+  For ordinary LRC (one time stamp per line, the usual case) the word times are estimated: the
+  words take shares of the line by their number of syllables, about 0.28 s per syllable, but
+  never more than 90 % of the time until the next line. Chinese, Japanese and Korean characters
+  count as words of their own. `[offset:…]` tags in a file are applied.
+- **States:** while paused the line stays as it is, muted, with a pause icon. Before the first
+  line, on empty lines and in long instrumental parts (three seconds after a line was sung, when
+  the next line is more than a second away) it shows `♪`, as for a track marked instrumental.
+  Seeking or skipping is followed at the next reading. Without a media session the widget is
+  hidden; without lyrics (or while they are being looked up) it shows what `fallback` says.
+- **Timing:** while a track plays the session is read every `interval_ms` (default 500 ms, at
+  least 100 ms; every 2 s while it is paused or nothing plays, so resuming shows within 2 s) and
+  the position is carried forward between readings at the playback rate, so the words do not jump.
+  A reading that differs by less than 0.25 s from the running position is ignored as jitter.
+  If the words come too early or too late for your player, correct it with `offset_ms`. Between
+  readings the bar wakes only when a word appears. The player must report its playback position
+  to Windows (Spotify and most players and browsers do); with one that does not, the lyrics stay
+  at the start of the song.
+
 ### `keyboard-layout` (1 s)
 
 - Placeholders: `{lang}` (`EN`, `DE`, …), `{name}` (`en-US`), `{icon}`. Default `{icon} {lang}`.
@@ -875,6 +941,9 @@ The bar is designed to stay below 0.5 % CPU while idle and below 40 MB of memory
   placed, each at its own interval; two widgets of the same kind share one source.
 - Volume and media are event driven; the window manager state is pushed by the daemon; the
   taskbar follows window changes through WinEvents.
+- The `lyrics` widget reads the media session every 0.5 s while a track plays (every 2 s while
+  it is paused or nothing plays) and otherwise wakes only when a word appears; the bar is redrawn only when the
+  shown text changes.
 - The clock ticks once a minute unless the visible format shows seconds.
 - Unchanged readings are not passed on; bursts of updates are coalesced into one refresh.
 - Only the widgets affected by an update are refreshed, only bars whose text actually changed

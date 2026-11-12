@@ -30,6 +30,7 @@
 //! | [`shell`] | AppBar re-query, topmost and fullscreen decisions, pausing while nobody can see the bar |
 //! | [`connection`] | daemon connection status and its (de-duplicated) log lines |
 //! | [`media`] | media requests, coalescing of session events, session identity |
+//! | [`lyrics`] | synchronized lyrics: LRC parsing and word timing, LRCLIB requests, the cache, the playback clock |
 //! | [`cmdline`] | quoting and program resolution of custom commands |
 //! | [`popup`] | the calendar and slider popups: their drawing operations and clickable areas |
 //! | [`power`] | the entries of the power menu and how the machine sleeps |
@@ -65,6 +66,9 @@
 //!   starts with the first widget of its kind and stops with the last one.
 //! * **Audio thread** (only with a `volume` or `microphone` widget) — Core Audio endpoint volume with change
 //!   callbacks and default-device tracking.
+//! * **Lyrics thread** (only with a `lyrics` widget) — reads the WinRT media session a few times per
+//!   second, carries the position forward between readings and sleeps until the next word; lyrics
+//!   requests to LRCLIB run on short-lived worker threads.
 //! * **Media thread** (only with a `media` widget) — the WinRT media session, event driven, with
 //!   timeouts on every asynchronous call.
 //! * **Taskbar icon thread** (only with a `taskbar` widget) — reads the program icons of the
@@ -96,6 +100,7 @@ pub mod connection;
 pub mod format;
 pub mod input;
 pub mod layout;
+pub mod lyrics;
 pub mod mailbox;
 pub mod media;
 pub mod metrics;

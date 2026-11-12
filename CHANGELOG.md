@@ -20,8 +20,19 @@ such as `-rc.1`.
   match), and the new key `match = "any"` of a rule or window variant makes one of its `class`,
   `title` and `path` conditions enough (a rule's `exe` must match in any case).
 * Window variants (`[[rules.windows]]`) take a `path` condition, also on its own.
+* Bar: new widget type `lyrics` with the keys `offset_ms`, `online`, `lyrics_dir`, `reveal` and
+  `fallback` in `[bar.widgets.<name>]`.
 * Going back to 0.2.0 with one of these in the user file: 0.2.0 does not know them and runs
   without the user file ([configuration across versions](docs/installation.md#configuration-across-versions)).
+
+### Added
+
+* Bar: the `lyrics` widget shows the current line of the playing song's synchronized lyrics and
+  builds it up word by word as it is sung (exact with enhanced LRC, estimated from the
+  syllables otherwise), with `♪` in instrumental parts, a frozen line while paused, and seeks
+  followed. Lyrics come from local `.lrc` files, a cache in `%LOCALAPPDATA%\Tessera\lyrics` or
+  [LRCLIB](https://lrclib.net); with `online = true` (the default) the title, artist, album and
+  length of the track are sent to lrclib.net ([docs/bar.md](docs/bar.md#lyrics-05-s)).
 
 ### Changed
 

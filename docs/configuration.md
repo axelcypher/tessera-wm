@@ -1343,6 +1343,7 @@ that do not apply to a widget's type are ignored.
 | `corner_radius` | number |  | Corner radius of the widget's background, border and highlight (0–100; default: `bar.widget_corner_radius`). |
 | `critical` | number |  | Critical threshold in percent for `cpu`, `memory`, `disk`, `gpu` (at or above) and `battery` (at or below). |
 | `empty_format` | string |  | `workspaces`: format of empty workspaces (default: `format`). |
+| `fallback` | `"hide"` \| `"title"` |  | `lyrics`: what it shows while a track has no synchronized lyrics: nothing (the default) or artist and title, muted. |
 | `font_family` | string |  | Text font of this widget (default: `bar.font_family`; icons keep `icon_font_family`). |
 | `font_size` | number |  | Text and icon size of this widget in logical pixels (4–72; default: `bar.font_size`). |
 | `font_weight` | 1–1000 or a name |  | `400` normal, `700` bold, or `"thin"`, `"extra-light"`, `"light"`, `"normal"`, `"medium"`, `"semi-bold"`, `"bold"`, `"extra-bold"`, `"black"` (default: normal). |
@@ -1359,22 +1360,26 @@ that do not apply to a widget's type are ignored.
 | `latitude` | number |  | `weather`: latitude of the place in degrees (with `longitude`, instead of `location`). |
 | `location` | string |  | `weather`: a place name, looked up once with Open-Meteo's geocoding (e.g. `"Berlin"`). |
 | `longitude` | number |  | `weather`: longitude of the place in degrees. |
+| `lyrics_dir` | string |  | `lyrics`: a folder with `.lrc` files named `Artist - Title.lrc` or `Title.lrc`; they win over the cache and LRCLIB. |
 | `margin` | number |  | Extra space on both sides of the widget, outside its background (0–100). |
-| `max_length` | integer |  | Truncate the text to this many characters (an ellipsis is added). |
+| `max_length` | integer |  | Truncate the text to this many characters (an ellipsis is added). `lyrics` keeps the end of a long line instead (default 60). |
 | `menu` | list of entries |  | `power`: the entries of the menu (default: lock, sleep, sign out, restart, shut down). An entry is a built-in action — `"lock"`, `"sleep"`, `"hibernate"`, `"sign-out"`, `"restart"`, `"shut-down"`, `"display-off"` or `"separator"` — or a table `{ label, action, command, confirm }` with a `label` and either an `action` or a `command` (any `tesserac` command), and `confirm = true/false` to ask first (or not). |
 | `offline_label` | string |  | `workspaces`, `layout`, `title`: text shown while the window manager is not running (`""` hides the widget). |
+| `offset_ms` | integer |  | `lyrics`: shifts the lyrics in time in milliseconds (-10000 to 10000; default 0); positive values show the words later. |
 | `on_click` | action or list of actions |  | Action(s) on a left click, replacing the built-in behaviour (see below). |
 | `on_middle_click` | action or list of actions |  | Action(s) on a middle click. |
 | `on_right_click` | action or list of actions |  | Action(s) on a right click. |
 | `on_scroll_down` | action or list of actions |  | Action(s) when scrolling down over the widget. |
 | `on_scroll_up` | action or list of actions |  | Action(s) when scrolling up over the widget. |
+| `online` | bool |  | `lyrics`: look lyrics up on LRCLIB, sending title, artist, album and length of the track to lrclib.net (default `true`; see [bar.md](bar.md#lyrics-05-s)). |
 | `padding` | number |  | Horizontal space inside the widget's cells (0–100; default: `bar.widget_padding`). |
 | `path` | string |  | `disk`: the drive or folder to report (default `C:\`). |
 | `populated_format` | string |  | `workspaces`: format of workspaces with windows (default: `format`). |
+| `reveal` | `"word"` \| `"line"` |  | `lyrics`: build the line up word by word as it is sung (the default) or show each line whole. |
 | `scope` | `"all"` \| `"monitor"` \| `"workspace"` |  | `taskbar`: every window (the default), the windows on the bar's monitor, or those of its focused workspace (see [bar.md](bar.md#taskbar)). |
 | `step` | integer |  | `volume`, `microphone`, `brightness`: percentage points per scroll step, over the widget and over its slider (1–100; default 2, brightness 5). |
 | `tooltip` | string |  | Tooltip format (same placeholders as `format`; a strftime format for `clock`). |
-| `type` | `"workspaces"` \| `"layout"` \| `"title"` \| `"clock"` \| `"cpu"` \| `"memory"` \| `"disk"` \| `"network"` \| `"battery"` \| `"volume"` \| `"media"` \| `"keyboard-layout"` \| `"uptime"` \| `"custom"` \| `"text"` \| `"separator"` \| `"power"` \| `"microphone"` \| `"wifi"` \| `"bluetooth"` \| `"brightness"` \| `"gpu"` \| `"weather"` \| `"tray"` \| `"taskbar"` |  | Widget type; may be omitted when the widget name is a type. |
+| `type` | `"workspaces"` \| `"layout"` \| `"title"` \| `"clock"` \| `"cpu"` \| `"memory"` \| `"disk"` \| `"network"` \| `"battery"` \| `"volume"` \| `"media"` \| `"lyrics"` \| `"keyboard-layout"` \| `"uptime"` \| `"custom"` \| `"text"` \| `"separator"` \| `"power"` \| `"microphone"` \| `"wifi"` \| `"bluetooth"` \| `"brightness"` \| `"gpu"` \| `"weather"` \| `"tray"` \| `"taskbar"` |  | Widget type; may be omitted when the widget name is a type. |
 | `units` | `"metric"` \| `"imperial"` |  | `weather`: °C and km/h (the default) or °F and mph. |
 | `warning` | number |  | Warning threshold in percent (as `critical`). |
 | `week_numbers` | bool |  | `clock`: show ISO week numbers in the calendar popup (default `false`). |

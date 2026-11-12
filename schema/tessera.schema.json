@@ -1818,6 +1818,36 @@
         }
       ]
     },
+    "LyricsFallback": {
+      "description": "What the lyrics widget shows while a track has no synchronized lyrics.",
+      "oneOf": [
+        {
+          "description": "Nothing (the widget disappears).",
+          "type": "string",
+          "const": "hide"
+        },
+        {
+          "description": "Artist and title, muted.",
+          "type": "string",
+          "const": "title"
+        }
+      ]
+    },
+    "LyricsReveal": {
+      "description": "How the lyrics widget shows a line.",
+      "oneOf": [
+        {
+          "description": "Word by word as it is sung.",
+          "type": "string",
+          "const": "word"
+        },
+        {
+          "description": "The whole line from its start.",
+          "type": "string",
+          "const": "line"
+        }
+      ]
+    },
     "Matcher": {
       "description": "A condition on one window property: a plain string (equals), a [`Pattern`], a list of\nmatchers that must *all* match, or `{ any = [...] }`: at least one of them must match.",
       "anyOf": [
@@ -3850,6 +3880,17 @@
             "null"
           ]
         },
+        "fallback": {
+          "description": "Lyrics widget: what it shows while a track has no synchronized lyrics: `hide` (nothing,\ndefault) or `title` (artist and title, muted).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LyricsFallback"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "font_family": {
           "description": "Text font of this widget (default: `bar.font_family`).",
           "type": [
@@ -3991,6 +4032,13 @@
           "maximum": 180.0,
           "minimum": -180.0
         },
+        "lyrics_dir": {
+          "description": "Lyrics widget: a folder with `.lrc` files named `Artist - Title.lrc` or `Title.lrc`; they\nwin over the cache and LRCLIB.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "margin": {
           "description": "Extra space on both sides of the widget, outside its background.",
           "type": [
@@ -4026,6 +4074,16 @@
             "string",
             "null"
           ]
+        },
+        "offset_ms": {
+          "description": "Lyrics widget: shifts the lyrics in time, in milliseconds (default 0). Positive values\nshow every word later, negative values earlier (for players whose reported position is\nahead of or behind what you hear).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "maximum": 10000,
+          "minimum": -10000
         },
         "on_click": {
           "description": "Action(s) on a left click.",
@@ -4082,6 +4140,13 @@
             }
           ]
         },
+        "online": {
+          "description": "Lyrics widget: look lyrics up on LRCLIB (lrclib.net) when no local file and no cached copy\nhas them (default `true`). Sends the title, artist, album and length of the playing track\nto lrclib.net.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "padding": {
           "description": "Horizontal padding inside the widget's cells (default: `bar.widget_padding`).",
           "type": [
@@ -4104,6 +4169,17 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "reveal": {
+          "description": "Lyrics widget: `word` builds the line up word by word as it is sung (default), `line`\nshows each line whole from its start.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LyricsReveal"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "scope": {
@@ -4314,6 +4390,11 @@
           "description": "The open windows as program icons, grouped by executable (like the taskbar).",
           "type": "string",
           "const": "taskbar"
+        },
+        {
+          "description": "The current line of the song's synchronized lyrics, built up word by word as it is sung\n(lyrics from local `.lrc` files or LRCLIB).",
+          "type": "string",
+          "const": "lyrics"
         }
       ]
     },

@@ -672,6 +672,13 @@ fn bar(c: &mut Checker, cfg: &Config) {
                 i64::from(*sizes.end()),
             );
         }
+        if let Some(ms) = w.offset_ms {
+            let (lo, hi) = crate::bar::LYRICS_OFFSET_RANGE;
+            c.range_i(&format!("{base}.offset_ms"), i64::from(ms), i64::from(lo), i64::from(hi));
+        }
+        if w.lyrics_dir.as_deref().is_some_and(|d| d.trim().is_empty()) {
+            c.error(format!("{base}.lyrics_dir"), "must not be empty (remove it to use no local lyrics)");
+        }
         if let Some(ms) = w.interval_ms {
             let min = kind.min_interval_ms() as i64;
             c.range_i(&format!("{base}.interval_ms"), ms as i64, min, 86_400_000);
@@ -758,6 +765,11 @@ fn unused_widget_keys(c: &mut Checker, base: &str, kind: WidgetKind, w: &crate::
         ("units", w.units.is_some()),
         ("scope", w.scope.is_some()),
         ("icon_size", w.icon_size.is_some()),
+        ("offset_ms", w.offset_ms.is_some()),
+        ("online", w.online.is_some()),
+        ("lyrics_dir", w.lyrics_dir.is_some()),
+        ("reveal", w.reveal.is_some()),
+        ("fallback", w.fallback.is_some()),
     ];
     debug_assert!(set.iter().map(|(k, _)| *k).eq(crate::bar::WIDGET_KIND_KEYS), "every kind key is checked");
     for (key, _) in set.iter().filter(|(key, set)| *set && !kind.uses(key)) {
@@ -2409,5 +2421,20 @@ icon_size = 64"
         assert_eq!(missing(&validate(&cfg)), 2, "{:?}", validate(&cfg));
         assert_eq!(missing(&validate_with(&cfg, false)), 0);
         assert_eq!(validate_with(&cfg, false).len(), validate(&cfg).len() - 2);
+    }
+
+    /// P4v9-N5: the lyrics widget's own checks.
+    #[test]
+    fn lyrics_widget_keys_are_checked() {
+        let ok = "[bar]\nright = [\"lyrics\"]\n[bar.widgets.lyrics]\noffset_ms = -300\nlyrics_dir = 'D:\\Lyrics'\n\
+                  online = false\nreveal = \"line\"\nfallback = \"title\"\n";
+        assert!(errors(ok).is_empty(), "{:?}", errors(ok));
+        assert!(warnings(ok).is_empty(), "{:?}", warnings(ok));
+        let e = errors("[bar]\nright = [\"lyrics\"]\n[bar.widgets.lyrics]\noffset_ms = 20000\nlyrics_dir = \" \"\n");
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e.iter().any(|m| m.contains("offset_ms") && m.contains("between -10000 and 10000")), "{e:?}");
+        assert!(e.iter().any(|m| m.contains("lyrics_dir") && m.contains("must not be empty")), "{e:?}");
+        let w = warnings("[bar]\nright = [\"clock\"]\n[bar.widgets.clock]\nreveal = \"word\"\n");
+        assert!(w.iter().any(|m| m.contains("reveal is not used by clock widgets")), "{w:?}");
     }
 }

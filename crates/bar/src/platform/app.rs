@@ -39,6 +39,7 @@ use super::audio::{Audio, AudioCmd, Flow};
 use super::bar::Bar;
 use super::gfx::{self, Device, Factories, Fonts};
 use super::ipc::{self, CommandSender};
+use super::lyrics::{Lyrics, LyricsCmd};
 use super::mailbox::{self, Mailbox, WM_APP_MAILBOX};
 use super::media::{Media, MediaCmd};
 use super::poller::{Poller, PollerMsg};
@@ -156,6 +157,7 @@ pub(crate) struct App {
     pollers: Vec<(PollJob, Poller)>,
     audio: Option<Audio>,
     media: Option<Media>,
+    lyrics: Option<Lyrics>,
     commands: Option<CommandSender>,
     /// The window list of the taskbar (while a taskbar is placed).
     tasks: Option<Tasks>,
@@ -240,6 +242,7 @@ impl App {
             pollers: Vec::new(),
             audio: None,
             media: None,
+            lyrics: None,
             commands,
             tasks: None,
             tasks_scheduled: false,
@@ -614,6 +617,9 @@ impl App {
         if let Some(media) = &self.media {
             media.pause(!active);
         }
+        if let Some(lyrics) = &self.lyrics {
+            lyrics.send(LyricsCmd::Pause(!active));
+        }
     }
 
     /// Sends a message to the poller of a source (if it runs).
@@ -833,6 +839,27 @@ impl App {
                 if self.media.take().is_some() {
                     self.values.media = None;
                 }
+            }
+        }
+        match &plan.lyrics {
+            Some(lyrics) => {
+                // The values of queries no widget uses any more go.
+                self.values.lyrics.retain(|q, _| lyrics.queries.contains(q));
+                match &self.lyrics {
+                    Some(thread) => {
+                        if self.plan.lyrics.as_ref() != Some(lyrics) {
+                            thread.send(LyricsCmd::Plan(lyrics.clone()));
+                        }
+                    }
+                    None => match Lyrics::spawn(Arc::clone(&self.mailbox), lyrics.clone(), !self.activity.active()) {
+                        Ok(l) => self.lyrics = Some(l),
+                        Err(e) => tracing::error!("cannot start the lyrics thread: {e}"),
+                    },
+                }
+            }
+            None => {
+                self.lyrics = None;
+                self.values.lyrics.clear();
             }
         }
         self.plan = plan;
@@ -1274,6 +1301,7 @@ impl Drop for App {
         self.bars.clear();
         self.audio = None;
         self.media = None;
+        self.lyrics = None;
         self.sampler = None;
         self.pollers.clear();
         self.commands = None;
