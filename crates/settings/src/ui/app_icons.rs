@@ -25,6 +25,9 @@ const ICON_SIZE: i32 = 48;
 const RETRY_FIRST: Duration = Duration::from_secs(30);
 /// The longest wait between two attempts.
 const RETRY_MAX: Duration = Duration::from_secs(16 * 60);
+/// Attempts after which only a change looks again (the app starts, its rules name a new path):
+/// an icon that is not to be found does not cost a full search every [`RETRY_MAX`] forever.
+const TIMED_ATTEMPTS: u32 = 6;
 
 /// An app of the page whose icon is wanted.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -183,11 +186,12 @@ fn backoff(failed: u32) -> Duration {
 }
 
 /// Whether an icon that `last` did not find is looked for again after `waited`: when the app
-/// has started since, when its rules name a path that was not tried, or after the back-off.
+/// has started since, when its rules name a path that was not tried, or after the back-off (for
+/// the first [`TIMED_ATTEMPTS`] attempts only).
 fn retry_due(last: &Attempt, waited: Duration, now: &IconRequest) -> bool {
     (now.running && !last.running)
         || now.paths.iter().any(|p| !last.paths.contains(p))
-        || waited >= backoff(last.failed)
+        || (last.failed < TIMED_ATTEMPTS && waited >= backoff(last.failed))
 }
 
 /// The icons the apps `apps` (whose entries are in `own`) ask for; `windows` are the open
@@ -342,8 +346,13 @@ mod tests {
         assert!(retry_due(&last, Duration::ZERO, &IconRequest { running: true, ..same.clone() }), "started");
         let moved = IconRequest { paths: vec![r"D:\b.exe".into()], ..same.clone() };
         assert!(retry_due(&last, Duration::ZERO, &moved), "another path");
-        let still_running = Attempt { running: true, ..last };
-        assert!(!retry_due(&still_running, Duration::ZERO, &IconRequest { running: true, ..same }));
+        let still_running = Attempt { running: true, ..last.clone() };
+        assert!(!retry_due(&still_running, Duration::ZERO, &IconRequest { running: true, ..same.clone() }));
+        // P15v3-N2: after the timed attempts only a change looks again.
+        let given_up = Attempt { failed: TIMED_ATTEMPTS, ..last };
+        assert!(!retry_due(&given_up, Duration::from_secs(24 * 3600), &same));
+        assert!(retry_due(&given_up, Duration::ZERO, &IconRequest { running: true, ..same.clone() }), "started");
+        assert!(retry_due(&given_up, Duration::ZERO, &moved), "another path");
     }
 
     #[test]

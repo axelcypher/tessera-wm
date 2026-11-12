@@ -60,6 +60,9 @@ fn key_field(ui: &mut Ui, ctx: &mut Ctx<'_>, target: CaptureTarget, current: &st
     let mut edit = widgets::field(&mut text).desired_width(175.0).font(egui::TextStyle::Monospace);
     if parsed.is_err() {
         edit = edit.text_color(widgets::error());
+    } else if widgets::is_unset(ctx, buffer_key) {
+        // P6v13-N1: keys from the machine defaults (the file does not set them) in the weak colour.
+        edit = edit.text_color(ui.visuals().weak_text_color());
     }
     let resp = ui.add(edit);
     let resp = match &parsed {

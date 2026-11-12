@@ -1410,6 +1410,10 @@ fn condition_list(
                     if op == widgets::ElementOp::Remove && len == 2 {
                         // Back to a single condition.
                         ctx.set(path, rules::matcher_value(&list[1 - i]));
+                    } else if op == widgets::ElementOp::Remove && len == 1 {
+                        // P15v3-N1: the last condition of a list (`["x"]` from the file): no
+                        // condition on the property any more, not an empty list.
+                        ctx.reset(path);
                     } else {
                         widgets::apply_element_op(ctx, &items, i, op);
                     }
