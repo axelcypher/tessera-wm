@@ -221,6 +221,15 @@ pub(crate) const ITEM_SPACING: Vec2 = Vec2::new(6.0, 4.0);
 /// 8 px above and below, 52 px).
 pub(crate) const ROW_GAP: f32 = 6.0;
 
+/// The fixed heights of the rows of a grid of fields (without [`ROW_GAP`]), so that rows line up
+/// on every page: a single-line row is as high as an input widget, a row with a help line below
+/// the editor adds [`HELP_LINE_HEIGHT`]. Only exceptional editors (lists, nested conditions) are
+/// taller. The label sits in the first line of its row. With [`ROW_GAP`] rows are 32 px apart,
+/// with a help line 48 px.
+pub(crate) const ROW_HEIGHT: f32 = INPUT_HEIGHT;
+pub(crate) const HELP_LINE_HEIGHT: f32 = 16.0;
+pub(crate) const ROW_HELP_HEIGHT: f32 = ROW_HEIGHT + HELP_LINE_HEIGHT;
+
 /// The space between the label column and the editor column of a grid (Scry: 16 px).
 pub(crate) const COLUMN_GAP: f32 = 12.0;
 
@@ -287,6 +296,15 @@ pub(crate) const BADGE_SIZE: f32 = 10.5;
 pub(crate) const MONOSPACE_SIZE: f32 = 13.0;
 pub(crate) const HEADING_SIZE: f32 = 18.0;
 pub(crate) const SECTION_SIZE: f32 = 15.0;
+
+/// The title of a folding section (an accordion, a card of a list): as large as a section title
+/// and semibold, so that it stands out from the labels of the fields; its arrow
+/// ([`paint_accordion_chevron`]) is [`ACCORDION_CHEVRON`] wide.
+pub(crate) const ACCORDION_SIZE: f32 = SECTION_SIZE;
+pub(crate) const ACCORDION_CHEVRON: f32 = 10.0;
+
+/// The required mark after the label of a field: a small "*" in the colour of errors.
+pub(crate) const REQUIRED_SIZE: f32 = SMALL_SIZE;
 
 /// The opacity of a disabled widget (Scry: 0.5).
 const DISABLED_ALPHA: f32 = 0.5;
@@ -503,6 +521,33 @@ pub(crate) fn paint_chevron(ui: &egui::Ui, rect: egui::Rect, _visuals: &egui::st
     ui.painter().add(epaint::PathShape::line(points, Stroke::new(1.5_f32, color)));
 }
 
+/// The two lines of a chevron of `width` around `center` that points right at `openness` 0 and
+/// down at 1 (`down`: it turns from down at 0 to up at 1 instead).
+fn chevron_points(center: egui::Pos2, width: f32, openness: f32, down: bool) -> Vec<egui::Pos2> {
+    let half = width / 2.0;
+    // A "v" pointing down, turned around its centre.
+    let v = [egui::vec2(-half, -half / 2.0), egui::vec2(0.0, half / 2.0), egui::vec2(half, -half / 2.0)];
+    let angle = if down { openness * std::f32::consts::PI } else { (openness - 1.0) * std::f32::consts::FRAC_PI_2 };
+    let rot = egui::emath::Rot2::from_angle(angle);
+    v.iter().map(|p| center + rot * *p).collect()
+}
+
+/// Paints the arrow of a folding section: a chevron in the colour of text that points right
+/// when the section is closed and down when it is open (Scry's `details` arrow). The signature
+/// is the one of [`egui::CollapsingHeader::icon`].
+pub(crate) fn paint_accordion_chevron(ui: &mut egui::Ui, openness: f32, response: &egui::Response) {
+    let color = of(theme_of(ui.visuals())).text;
+    let points = chevron_points(response.rect.center(), ACCORDION_CHEVRON, openness, false);
+    ui.painter().add(epaint::PathShape::line(points, Stroke::new(1.75_f32, color)));
+}
+
+/// Paints the arrow of a button that shows more options below it: down when they are hidden, up
+/// when they are shown.
+pub(crate) fn paint_toggle_chevron(painter: &egui::Painter, center: egui::Pos2, open: bool, color: Color32) {
+    let points = chevron_points(center, CHEVRON_WIDTH, if open { 1.0 } else { 0.0 }, true);
+    painter.add(epaint::PathShape::line(points, Stroke::new(1.5_f32, color)));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Font.
 // ---------------------------------------------------------------------------------------------
@@ -716,6 +761,15 @@ mod tests {
                     assert!(c >= 4.5, "{theme:?}: {what} on the {on}: {c:.2}:1");
                 }
             }
+            // A value that is not set is drawn in the weak colour in combo boxes, buttons and
+            // number fields as well (4.5:1, not only the 3:1 of disabled text).
+            let c = contrast(v.weak_text_color(), v.widgets.inactive.weak_bg_fill);
+            assert!(c >= 4.5, "{theme:?}: an unset value in a combo box or button: {c:.2}:1");
+            // `RichText::weak` keeps its colour under the pointer and while pressed.
+            let c = contrast(v.weak_text_color(), v.widgets.hovered.weak_bg_fill);
+            assert!(c >= 4.5, "{theme:?}: an unset value under the pointer: {c:.2}:1");
+            let c = contrast(v.weak_text_color(), v.widgets.active.weak_bg_fill);
+            assert!(c >= 3.0, "{theme:?}: an unset value while pressed: {c:.2}:1");
             for (state, w) in [("inactive", &v.widgets.inactive), ("hovered", &v.widgets.hovered)] {
                 let c = contrast(w.fg_stroke.color, w.weak_bg_fill);
                 assert!(c >= 4.5, "{theme:?}: the text of a {state} combo box or button: {c:.2}:1");

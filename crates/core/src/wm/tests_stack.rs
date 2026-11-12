@@ -623,7 +623,8 @@ fn an_application_hide_and_show_stacks_again() {
     h.assert_consistent();
 }
 
-/// Restoring a minimized window is no placement: it returns to its own tile.
+/// Restoring a minimized window is no placement: a window that had a tile of its own returns to
+/// its own tile (its group's stack does not take it).
 #[test]
 fn restoring_a_minimized_window_does_not_stack() {
     let mut h = Harness::single();
@@ -635,6 +636,86 @@ fn restoring_a_minimized_window_does_not_stack() {
     assert_eq!(containers(&h, 0, 0), [vec![discord]]);
     h.user_restore(telegram);
     assert_eq!(containers(&h, 0, 0), [vec![discord], vec![telegram]]);
+    h.assert_consistent();
+}
+
+/// Three windows: `b` and `c` stacked (`c` in front), `a` alone. Returns `(h, a, b, c)`.
+fn minimize_stack_harness() -> (Harness, WindowId, WindowId, WindowId) {
+    let mut h = Harness::single();
+    h.wm.update_settings(stack_settings(), h.now).unwrap();
+    let b = h.spawn(1, "b.exe");
+    let a = h.spawn(2, "a.exe");
+    let c = h.spawn(3, "c.exe");
+    h.cmd("stack left").unwrap();
+    assert_eq!(containers(&h, 0, 0), [vec![b, c], vec![a]]);
+    (h, a, b, c)
+}
+
+/// A window minimized out of a stack returns into it, at its place, in front and focused.
+#[test]
+fn a_minimized_window_returns_into_its_stack() {
+    let (mut h, a, b, c) = minimize_stack_harness();
+    h.user_minimize(b);
+    assert_eq!(containers(&h, 0, 0), [vec![c], vec![a]]);
+    h.user_restore(b);
+    assert_eq!(containers(&h, 0, 0), [vec![b, c], vec![a]], "back at its place in the stack");
+    assert_eq!(h.focused(), Some(b));
+    assert!(h.os_visible(b) && !h.os_visible(c), "in front of the stack");
+    h.assert_consistent();
+}
+
+/// The stack was moved to another workspace while the window was minimized: the window follows
+/// it.
+#[test]
+fn a_minimized_window_follows_its_moved_stack() {
+    let (mut h, a, b, c) = minimize_stack_harness();
+    h.user_minimize(c);
+    h.click(b);
+    h.cmd("send-to-workspace 1").unwrap();
+    assert_eq!(containers(&h, 0, 1), [vec![b]]);
+    h.user_restore(c);
+    assert_eq!(containers(&h, 0, 0), [vec![a]]);
+    assert_eq!(containers(&h, 0, 1), [vec![b, c]], "joins the stack on its new workspace");
+    assert_eq!(h.workspace_of(c), Some((0, 1)));
+    h.assert_consistent();
+}
+
+/// Without a former stack mate (closed meanwhile), or with the stack only on a workspace without
+/// tiling (no stackbars), the window gets a tile of its own as before.
+#[test]
+fn a_minimized_window_without_its_stack_gets_a_tile() {
+    let (mut h, a, b, c) = minimize_stack_harness();
+    h.user_minimize(c);
+    h.destroy(b);
+    h.user_restore(c);
+    assert_eq!(containers(&h, 0, 0), [vec![c], vec![a]]);
+    h.assert_consistent();
+
+    let (mut h, a, b, c) = minimize_stack_harness();
+    h.user_minimize(c);
+    h.cmd("toggle-tiling").unwrap();
+    h.user_restore(c);
+    assert_eq!(containers(&h, 0, 0), [vec![c], vec![b], vec![a]], "a tile of its own");
+    h.assert_consistent();
+}
+
+/// The stack is remembered across a restart of Tessera.
+#[test]
+fn a_minimized_window_returns_into_its_stack_after_a_restart() {
+    let (mut h, a, b, c) = minimize_stack_harness();
+    h.user_minimize(b);
+    h.flush();
+    let session = h.wm.session();
+    let alive: BTreeMap<WindowId, WindowInfo> = session.window_ids().into_iter().map(|id| (id, h.info(id))).collect();
+    let mut wm = WindowManager::new(stack_settings()).unwrap();
+    h.tick();
+    wm.handle_event(Event::MonitorsChanged(vec![monitor("A", 0, 1000, 800)]), h.now);
+    let _ = wm.restore_session(&session, &alive);
+    h.wm = wm;
+    h.settle();
+    assert_eq!(containers(&h, 0, 0), [vec![c], vec![a]]);
+    h.user_restore(b);
+    assert_eq!(containers(&h, 0, 0), [vec![b, c], vec![a]]);
     h.assert_consistent();
 }
 

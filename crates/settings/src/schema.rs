@@ -136,6 +136,15 @@ impl Schema {
         Some(node)
     }
 
+    /// Whether the table holding the value at `path` lists its key as required (the schema's
+    /// `required`), e.g. `name` and `backend` of an RGB device. `values` as in [`Self::node_at`].
+    #[must_use]
+    pub fn is_required(&self, path: &KeyPath, values: Option<&Table>) -> bool {
+        let (Some(parent), Some(Seg::Key(key))) = (path.parent(), path.last()) else { return false };
+        let Some(node) = self.node_at(&parent, values) else { return false };
+        matches!(node.non_null().kind(), Kind::Object { required, .. } if required.contains(&key.as_str()))
+    }
+
     /// Structural check of the user file: unknown keys, wrong types, values out of range,
     /// unparsable commands. Paths are exact.
     #[must_use]

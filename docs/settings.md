@@ -171,11 +171,23 @@ widgets, device layout) draw their content with colours of their own.
   the parser egui uses and tried on a separate drawing context first, so it never stops the
   window.
 * **Rows**: label left in a column of 200 px, the field right, a help line below the field in
-  small text, a line between rows. A row is 32 px high, a row with a help line at most 48 px:
-  the help line stays on one line (up to 560 px wide; a longer one ends in "…" and shows in full
-  when you point at it). Lists (RGB devices, bar widgets, rules, monitors, bindings) are cards
-  with the actions at the right end of their header; nested tables are groups with an edge.
-  *More options* is folded below a line; *Set, but not used* is a box with a dashed edge.
+  small text, a line between rows. Rows have fixed heights, so that they line up on every page:
+  a row is 32 px high, a row with a help line 48 px (the label sits in the line of the field);
+  only lists and nested conditions are taller. The help line stays on one line (up to 560 px
+  wide; a longer one ends in "…" and shows in full when you point at it). Lists (RGB devices,
+  bar widgets, rules, monitors, bindings) are cards with the actions at the right end of their
+  header; nested tables are groups with an edge. Folding sections and the cards of lists have
+  their title semibold in the size of section titles with an arrow that turns down when open.
+  *More options* is a button with an arrow; *Set, but not used* is a box with a dashed edge.
+* **Unset and required values**: a value that is not set in your file (*not set*, *Default
+  (x)*, a default shown in a field, a slider or a choice, on every page: also the wallpaper and
+  effect parameters, scenes, wallpaper widgets, the RGB device inspector and the desktop icons)
+  is drawn in the weak colour like a placeholder, a set value in the normal colour. Check boxes
+  are the exception: they show the value that applies (ticked or not) the same way whether your
+  file sets it or not; **Reset** after them says that it is set. A field that must be set has a
+  small red **\*** after its label (the keys the schema requires, such as the monitor of a
+  wallpaper assignment and the key that enters a hotkey mode, and the condition of an app and of
+  a window variant on **App rules**).
 * **Controls**: opaque combo boxes with an arrow, opaque text fields, check boxes and radio
   buttons in the accent colour for true/false settings and choices, **Save** in the accent
   colour, **Discard changes** without a fill, and the buttons that drop changes (*Close without
@@ -216,7 +228,11 @@ widgets, device layout) draw their content with colours of their own.
 | **compact** | | | |
 | height of fields, combo boxes, buttons | 32 px | 26 px | |
 | padding of fields / buttons | 0 × 10 px / 4 × 10 px | 2 × 10 px / 3 × 10 px | |
-| `--row-height` (a row of fields) | 52 px (8 px above and below) | 32 px (3 px above and below) | with a help line at most 48 px |
+| `--row-height` (a row of fields) | 52 px (8 px above and below) | 32 px (3 px above and below) | fixed: `ROW_HEIGHT` 26 px + `ROW_GAP` 6 px; with a help line (`HELP_LINE_HEIGHT` 16 px) 48 px |
+| folding section, card of a list | `details`: text with an arrow | title 15 px Segoe UI Semibold, line arrow 10 px (`ACCORDION_SIZE`, `ACCORDION_CHEVRON`) | one style for all of them |
+| *More options* | `details.advanced` | a button (fill and edge of a button, 26 px) with an arrow | down while hidden, up while shown |
+| unset value | placeholder in `--text-faint` | `--text-dim` in combo boxes, buttons, number and text fields | 4.5:1 on a field |
+| required field | — | a red "\*" of 11.5 px after the label, tooltip *Required* | from the schema's `required` |
 | `--gap` (between widgets) | 8 px | 6 × 4 px | |
 | space between groups | 24 px | 12 px | |
 | content margin | 18 × 28 px | 10 × 14 px | |
@@ -258,7 +274,7 @@ your file.
 | **Hotkeys** | Key bindings, application specific bindings and binding modes, see [Hotkeys](#hotkeys). |
 | **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
 | **Bar** | Whether and where the bar is shown and on which monitors (the list of monitors described above). Then the widgets of the left, center and right section (add, remove, reorder, move between sections) and **New widget** with its type (for example a second clock `clock2` of type `clock`). Select a widget to edit its options: only the options of its type are shown ([which ones](bar.md#widgets)); its **⋯** menu removes its options. *Mouse actions* offers per button the built-in behaviour, *nothing*, the bar actions that do something on this type (`popup`, `toggle-mute`, …) or **Commands…** (checked like hotkeys, with ⏷). *Per monitor* holds the `[[bar.overrides]]`: the monitors (chosen as above) and the options that differ there. The appearance (colours, fonts, sizes) is folded below. |
-| **Wallpaper** | Animated wallpapers and the desktop icons, on five tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), how several monitors are covered (a wallpaper per monitor, one canvas over the desktop, or one window over all monitors), a different wallpaper per monitor (the monitor is chosen from the connected monitors; **Add monitor assignment** takes the first one without an assignment; or only a different span: a monitor with a picture of its own or as part of the desktop canvas) and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, schedules and additional package folders. **Desktop icons**: see below. |
+| **Wallpaper** | Animated wallpapers and the desktop icons, on five tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), how several monitors are covered (a wallpaper per monitor, one canvas over the desktop, or one window over all monitors), a different wallpaper per monitor (the monitor is chosen from the connected monitors; **Add monitor assignment** takes the first one without an assignment; or only a different span: a monitor with a picture of its own or as part of the desktop canvas) and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, audio capture and the output device it captures (`audio_device`, a part of the device name), schedules and additional package folders. **Desktop icons**: see below. |
 | **RGB lighting** | `[rgb]` on two tabs. **Lighting**: on/off, source, the effect (from the installed effect packages) and its parameters (both only with the source *effect*), brightness, workspace colours, the OpenRGB connection and the devices. **New device** asks for the backend first (and a name, the backend's name if none is typed), then **Add device** adds it and opens it. Each device shows the fields of its backend (`host` and `port` for WLED, `match` for the USB devices, `razer_device` for Razer, …), of its LED layout and of its placement; keys that it does not use but that are set are listed under *Set, but not used* with the reason and **Remove** (`tesserac check` warns about them too). A QMK keyboard's layout file has **Browse…**. When a device uses OpenRGB, the page asks the FX service once for the controllers it found, so that `match` offers them. **Device layout**: the devices on a canvas of the monitors, see below. |
 | **Daemon** | Start/Stop, the log folder, *Startup* (the switch **Start Tessera when I sign in**, see [Start at sign-in](#start-at-sign-in)), `[daemon]` in groups (*Logs*: level and retention; *Session*: session restore, configuration watching; *Tray and notifications*; *Companion programs*: starting the bar and the FX service) and which machine files apply. |
 | **Other settings** | Shown only when the configuration has sections without a dedicated page (for example after an update). |
@@ -329,7 +345,8 @@ monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monit
   described under [The window](#the-window); the connected monitors come from the window manager,
   or else the FX service), dot position, direction
   (left, right, up, down or an angle), speed, height, colour, thickness, glow, dot size,
-  opacity, and what it reacts to (beat or loudness), sensitivity, jitter, the silence threshold,
+  opacity, and what it reacts to (beat or loudness), what it listens to (the whole spectrum,
+  bass, mids or treble), sensitivity, jitter, smoothing, the silence threshold,
   the timeout and what the dot does after it (only asked with a dot, a dot size above 0). The
   monitor of the **New widget** row lists the connected monitors only. The explanation of
   **Reacts to** suggests the

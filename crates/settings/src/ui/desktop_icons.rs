@@ -115,7 +115,7 @@ pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             |ui, ctx| {
                 let mut v = number(ctx, &p, 100.0).clamp(10.0, 100.0);
                 let s = egui::Slider::new(&mut v, 10.0..=100.0).integer().suffix(" %");
-                let resp = ui.add(s);
+                let resp = widgets::add_value(ui, widgets::is_unset(ctx, &p), s);
                 if resp.changed() {
                     ctx.set(&p, Value::Integer(v.round() as i64));
                 }
@@ -164,7 +164,7 @@ pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                 ui.add_enabled_ui(auto, |ui| {
                     let mut v = number(ctx, &p, 5.0).clamp(1.0, 3600.0);
                     let s = egui::Slider::new(&mut v, 1.0..=3600.0).logarithmic(true).max_decimals(1).suffix(" s");
-                    let resp = ui.add(s);
+                    let resp = widgets::add_value(ui, widgets::is_unset(ctx, &p), s);
                     if resp.changed() {
                         ctx.set(&p, Value::Float((v * 10.0).round() / 10.0));
                     }
@@ -183,7 +183,7 @@ pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             |ui, ctx| {
                 let mut v = number(ctx, &p, 0.2).clamp(0.0, 2.0);
                 let s = egui::Slider::new(&mut v, 0.0..=2.0).max_decimals(2).suffix(" s");
-                let resp = ui.add(s);
+                let resp = widgets::add_value(ui, widgets::is_unset(ctx, &p), s);
                 if resp.changed() {
                     ctx.set(&p, Value::Float((v * 100.0).round() / 100.0));
                 }

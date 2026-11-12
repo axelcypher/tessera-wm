@@ -2,14 +2,15 @@
 //! folded into 16 logarithmically spaced bands (40 Hz – 16 kHz), mapped to a 60 dB range,
 //! normalized by a slowly releasing peak (auto gain) and smoothed with a fast attack and a
 //! slower decay. Beats (onsets) are detected on the band levels before the auto gain
-//! ([`super::onset`]).
+//! ([`super::onset`]), for the whole spectrum and, for the `band` of the audio trace widget,
+//! separately in the bass, the mids and the treble.
 
 use std::time::Duration;
 
 use serde::Serialize;
 
 use super::fft::Fft;
-use super::onset::OnsetDetector;
+use super::onset::{BandOnsets, OnsetDetector};
 
 /// FFT size (2048 points: 23 Hz resolution at 48 kHz, enough to separate the bass bands).
 pub const FFT_SIZE: usize = 2048;
@@ -61,6 +62,13 @@ pub struct AudioFrame {
     pub beats: u32,
     /// Strength of the latest beat (`0..=1`, relative to the strongest of the last seconds).
     pub beat: f32,
+    /// Number of onsets of the bass, the mids and the treble so far, wrapping (every clear rise
+    /// of that part of the spectrum, without the rules of `beats`; for the `band` of the audio
+    /// trace widget).
+    pub band_beats: [u32; 3],
+    /// Strength of the latest onset of the bass, the mids and the treble (`0..=1`, relative to
+    /// the strongest of that band in the last seconds).
+    pub band_beat: [f32; 3],
 }
 
 impl AudioFrame {
@@ -104,6 +112,9 @@ pub struct Analyzer {
     onset: OnsetDetector,
     beats: u32,
     beat: f32,
+    band_onsets: BandOnsets,
+    band_beats: [u32; 3],
+    band_beat: [f32; 3],
     frame: AudioFrame,
 }
 
@@ -148,6 +159,9 @@ impl Analyzer {
             onset: OnsetDetector::default(),
             beats: 0,
             beat: 0.0,
+            band_onsets: BandOnsets::new(bins.map(|(lo, hi)| hi.saturating_sub(lo))),
+            band_beats: [0; 3],
+            band_beat: [0.0; 3],
             frame: AudioFrame::default(),
         }
     }
@@ -197,6 +211,7 @@ impl Analyzer {
         // Fully decayed and nothing but zeros in the window: the result cannot change.
         if self.since_nonzero >= FFT_SIZE && self.frame.is_silent() {
             self.onset.silence(dt);
+            self.band_onsets.silence(dt);
             return;
         }
         for i in 0..FFT_SIZE {
@@ -223,6 +238,12 @@ impl Analyzer {
         if let Some(strength) = self.onset.push(&raw, dt) {
             self.beats = self.beats.wrapping_add(1);
             self.beat = strength;
+        }
+        for (g, onset) in self.band_onsets.push(&raw, dt).into_iter().enumerate() {
+            if let Some(strength) = onset {
+                self.band_beats[g] = self.band_beats[g].wrapping_add(1);
+                self.band_beat[g] = strength;
+            }
         }
 
         let release = (-dt / PEAK_RELEASE_SECONDS).exp();
@@ -255,6 +276,8 @@ impl Analyzer {
             raw_level: level_raw,
             beats: self.beats,
             beat: self.beat,
+            band_beats: self.band_beats,
+            band_beat: self.band_beat,
         };
     }
 }
@@ -332,8 +355,9 @@ mod tests {
             a.push_silence(Duration::from_millis(100));
         }
         assert!(a.frame().is_silent(), "{:?}", a.frame());
-        // Everything but the beat counter (the start of the tone was a beat) is back at zero.
-        assert_eq!(AudioFrame { beats: 0, beat: 0.0, ..a.frame() }, AudioFrame::default());
+        // Everything but the beat counters (the start of the tone was a beat) is back at zero.
+        let counters = AudioFrame { beats: 0, beat: 0.0, band_beats: [0; 3], band_beat: [0.0; 3], ..a.frame() };
+        assert_eq!(counters, AudioFrame::default());
         // Pure silence from the start never produces anything.
         let mut b = Analyzer::new(48_000);
         b.push(&vec![0.0; 48_000]);

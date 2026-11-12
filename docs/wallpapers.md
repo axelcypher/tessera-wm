@@ -390,13 +390,44 @@ float bar = audio_band((uint)(uv.x * 16.0));
 return float4(lerp(float3(0, 0.2, 0.4), float3(1, 0.3, 0.6), step(1.0 - uv.y, bar)), 1.0);
 ```
 
-* The service captures what your speakers play (WASAPI loopback of the default output device)
-  and follows device changes. Nothing is recorded or stored.
+* The service captures what your speakers play (WASAPI loopback of the default output device,
+  or of the one `[wallpaper] audio_device` names, see
+  [Choosing the output device](#choosing-the-output-device)) and follows device changes.
+  Nothing is recorded or stored.
 * Capture only runs while a visible, unpaused package has `audio = true` (or a monitor shows an
   [audio widget](#widgets-an-audio-trace-like-a-heart-monitor)) and `[wallpaper] audio = true`
   (the default). Otherwise all audio inputs are 0.
 * The values are normalized (automatic gain with a slow release, so quiet and loud music both
   use the full range), rise quickly and fall smoothly, and decay to exactly 0 in silence.
+
+### Choosing the output device
+
+By default the sound of the default output device is captured, and the capture follows when
+Windows switches to another default device. To capture another device (say the music plays on
+the headset while the speakers are the default), name it:
+
+```toml
+[wallpaper]
+audio_device = "QuadCast"     # a part of the device name, not case sensitive; "" = default device
+```
+
+* The value is a part of the device's name as Windows shows it (Settings → System → Sound →
+  Output, or the Sound control panel, e.g. `"Speakers (USB Audio)"`), or its full endpoint id
+  (`{0.0.0.00000000}.{…}`). A full name or id wins over a part of a name: `"Speakers"` picks
+  "Speakers" over "Speakers (USB Audio)"; otherwise the first active device whose name contains
+  the text. Spaces around it are ignored.
+* `tesserac fx status` shows the device that is captured (`audio.capture.device`) and the
+  names of all active output devices (`audio.capture.devices`, while the capture runs); the log
+  lists them as well whenever the capture starts. Copy a name, or a part of it, from there.
+* It is **one setting for everything**: one capture feeds every audio reactive wallpaper, RGB
+  effect and widget, so they all react to the same device.
+* If no active output device matches (unplugged, misspelled), the default output device is
+  captured instead: the status says so (`audio.capture.warning`) and the log has a warning, once
+  until the device is found again. The device is checked every two seconds, so plugging it in
+  switches back to it. A check that cannot list the devices, or cannot read a name for a
+  moment, changes nothing: the capture only leaves the chosen device when it is no longer
+  active.
+* Changing `audio_device` restarts the capture at once.
 
 ## Mouse
 
@@ -939,8 +970,10 @@ direction = "left"                # where the line travels: left, right, up, dow
 speed = 0.2                       # monitor widths per second: crosses the screen in 5 s
 amplitude = 0.12                  # the tallest spike: 12 % of the monitor height
 mode = "beat"                     # "beat": a heart beat per beat; "level": the loudness
+band = "all"                      # what drives it: "all", "bass" (kicks), "mid" or "treble" (hi-hats)
 sensitivity = 0.5                 # 0-1: higher reacts to weaker beats and draws taller pulses
 jitter = 0.1                      # 0-1: unrest of the line with the loudness between beats
+smoothing = 0.0                   # 0-1: calms the loudness of "level" and the jitter (1 = 0.5 s)
 silence_threshold = 0.08          # below this loudness it is silence (0.08 ≈ -55 dBFS)
 silence_timeout = 4.0             # seconds of silence until the line stops (1-30; 3-5 look best)
 color = "#3dff8b"
@@ -989,6 +1022,50 @@ live preview ([settings.md](settings.md#widgets)).
   little unrest that grows with the loudness (`jitter`).
 * `mode = "level"`: the dot follows the smoothed loudness: `loudness × (0.5 + sensitivity)`
   times `amplitude` above the baseline.
+* `band` chooses what part of the sound drives the line. `"all"` (the default) uses the overall
+  loudness and the beat detection described below. `"bass"` (40–260 Hz), `"mid"` (260 Hz to
+  3.6 kHz) and `"treble"` (3.6–16 kHz) use the level of that band for the level mode and the
+  jitter, and pulse on the onsets the analysis finds in that part of the spectrum: every clear
+  rise of its bands, without the rules for the beat described below. A band onset compares the
+  levels of the analysis bands in it (about half an octave each) before the smoothing with the
+  two analyses before (every 21 ms), so the slow decay of the band levels does not hide a
+  hi-hat right after a snare drum. Each analysis band must rise beyond its own jitter in a
+  steady noise (narrow bass bands by about 12 dB, treble bands by about 1.2 dB), bands more
+  than 30 dB below the loudest one do not count (what rises there is the spill of a loud hit
+  elsewhere), and the mean rise must exceed the running mean of the rises plus three
+  deviations; at most one onset every 85 ms. The strength of an onset compares it with the
+  strongest of that band in the last seconds, and as with `"all"` onsets weaker than
+  `(1 − sensitivity) / 2` make no pulse.
+  * `"bass"` pulses on kick drums, also on a kick drum under a held bass note; hi-hats do not
+    reach it. A bass line of its own pulses only in part: the narrow bass bands need a large
+    rise (with a plucked bass line on the off-beats, in synthetic tests 83 % of the kicks and
+    37 % of the bass notes at the default sensitivity, 100 % and 63 % at 0.8), so the line then
+    pulses unevenly on the kicks and some of the bass notes.
+  * `"mid"` pulses on snare drums, claps and syllables, but also on whatever else rises in the
+    mids: the click of a kick drum (in synthetic tests 73 % of the kicks without a snare at the
+    default sensitivity, 27 % at 0.3, none at 0) and broadband hi-hats now and then (10 %).
+    These pulses are lower than those of the snare; a lower `sensitivity` leaves them out.
+  * `"treble"` pulses on the hi-hats (and on the noise of a snare drum). The strength of an
+    onset is relative to the strongest of the band, and a snare drum with a hi-hat often sets
+    it, so soft hi-hats come out weak: with hi-hats of varying velocity 62 to 81 % pulse at the
+    default sensitivity (the off-beat ones alone 68 %), 41 to 78 % in music 20 dB quieter, but
+    95 to 96 % at sensitivity 0.8. **For `band = "treble"` a `sensitivity` of 0.7 to 0.8 is
+    recommended.** Very fast hi-hats are partly missed as well: sixteenths at 120 to 150 BPM
+    74 to 93 % (85 to 88 % at 0.8), above about 175 BPM at most every second one. Very quiet
+    music (26 dB below full scale) loses most hi-hats.
+  * Measured with synthetic tracks at the default sensitivity (kick, snare on 2 and 4, eighth
+    hi-hats of equal velocity, 120 BPM): `"bass"` 100 % of the kicks (also under a held bass,
+    and 20 dB quieter), `"mid"` 100 % of the snares (also 20 dB quieter), `"treble"` 98 % of the
+    eighth hi-hats (93 % 20 dB quieter); with a humanized kit (varying velocity, ±10 ms timing,
+    128 BPM) `"bass"` and `"mid"` 100 %, `"treble"` 78 % (96 % at 0.8). No pulses between the
+    hits, and none in steady noise, pink noise, a held bass, a chord, a crescendo, a gliding
+    bass or a pure tone with vibrato at a band edge, at 30, 60 and 144 frames per second. The analysis is shared: one auto gain for all
+    bands, and the onsets are found on the levels before it, so a band whose instrument is much
+    quieter than the rest of the music still pulses as long as it rises clearly.
+* `smoothing` (0–1, default 0) calms the loudness that `mode = "level"` and the jitter follow:
+  an exponential smoothing with a time constant of `smoothing × 0.5` s (0.2 s at 0.4: two thirds
+  of a jump after 0.2 s, 95 % after 0.6 s), the same at every frame rate. The beats of
+  `mode = "beat"` are not delayed by it.
 * **Silence**: as soon as the momentary loudness falls below `silence_threshold`, the dot glides
   back to the baseline and stays there; the line it draws is flat. The glide is exponential with
   a time constant of 0.12 s: two thirds of the way after 0.12 s, 95 % after about 0.36 s (when
@@ -1002,7 +1079,8 @@ live preview ([settings.md](settings.md#widgets)).
 * The line keeps real time at every `[wallpaper] fps` (1–240): long frames are simulated in
   steps of 50 ms.
 
-Beats are found in the system audio by an onset detector, cheap and without a tempo tracker:
+With `band = "all"`, beats are found in the system audio by an onset detector, cheap and without
+a tempo tracker:
 
 * An onset is a moment in which the frequency bands get louder at once, compared with how much
   they rise otherwise; the low bands (40–260 Hz) count twice.
@@ -1068,7 +1146,10 @@ main hits that pulse; extra pulses are beats where the music has no main hit):
   the rules above); a voice over quiet music adds about 8 pulses per 10 s. A fast tremolo or a
   rhythmic noise pulses with it.
 * **When the pulses do not match the music** (trap, trance with an off-beat bass, slow songs
-  with busy hi-hats), `mode = "level"` lets the line follow the loudness instead. For slow songs
+  with busy hi-hats), `mode = "level"` (with some `smoothing`) lets the line follow the
+  loudness instead. `band = "bass"` keeps hi-hats and claps out, but with an off-beat bass line
+  it pulses unevenly on the kicks and part of the bass notes (see `band` above), so it is no
+  cure for an off-beat bass. For slow songs
   with busy hi-hats a lower `sensitivity` helps as well: their extra beats are weak, and at 0.3
   hardly any of them are drawn (0 to 4 per 10 s), for some missed beats (in synthetic pop at
   70–95 BPM up to 17 percentage points fewer hits than at 0.5, at 98 BPM up to 22). For trap
@@ -1104,7 +1185,9 @@ main hits that pulse; extra pulses are beats where the music has no main hit):
   `span = "desktop"` every monitor draws its own widgets, as with `span = false`.
 * `[rgb] source = "wallpaper"` samples the wallpaper without its widgets.
 
-**Problems.** Without an audio device the line stays flat, runs out and the widget waits. With
+**Problems.** Without an audio device the line stays flat, runs out and the widget waits. To
+react to another output device than the default one, set `[wallpaper] audio_device` (see
+[Choosing the output device](#choosing-the-output-device)). With
 `[wallpaper] audio = false` the widget never draws a line and does not look for audio at all;
 the status (`audio_problem`) and the Widgets tab of the settings application say so. `tesserac fx status` lists the widgets of every monitor
 (`widgets`: `name`, `kind`, `state` = `drawing`, `silent`, `stopped`, `idle` or `paused`, the
@@ -1146,6 +1229,7 @@ pause_on_battery = true
 pause_when_covered = true
 pause_on_lock = true
 audio = true                 # allow audio capture for audio reactive packages and widgets
+audio_device = ""            # the output device to capture (a part of its name); "" = default
 ```
 
 Configuration changes are applied live; an invalid configuration is reported and the previous

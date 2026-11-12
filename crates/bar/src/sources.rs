@@ -13,6 +13,7 @@ use tessera_config::BarConfig;
 use tessera_config::bar::WidgetKind;
 
 use crate::format::ClockFormat;
+use crate::lyrics::{LyricsInfo, LyricsQuery};
 use crate::metrics::{
     BatteryInfo, BluetoothInfo, DiskInfo, GpuInfo, KeyboardInfo, MediaInfo, MemoryInfo, NetRates, VolumeInfo, WifiInfo,
 };
@@ -123,6 +124,18 @@ pub struct SourcePlan {
     pub media: Option<Duration>,
     /// The window list of the taskbar is needed (event driven).
     pub taskbar: bool,
+    /// The lyrics source is needed.
+    pub lyrics: Option<LyricsPlan>,
+}
+
+/// What the lyrics thread produces: one [`LyricsInfo`] per distinct query, reading the media
+/// session every `interval`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LyricsPlan {
+    /// How often the media session is read (the shortest `interval_ms` of the lyrics widgets).
+    pub interval: Duration,
+    /// The distinct queries of the lyrics widgets, sorted.
+    pub queries: Vec<LyricsQuery>,
 }
 
 /// Effective interval of a widget: `interval_ms` if configured, else the kind's default, clamped
@@ -208,6 +221,14 @@ pub fn plan_all<'a>(bars: impl IntoIterator<Item = &'a BarConfig>) -> SourcePlan
             | WidgetKind::Power
             | WidgetKind::Tray => {}
             WidgetKind::Taskbar => plan.taskbar = true,
+            WidgetKind::Lyrics => {
+                let lyrics = plan.lyrics.get_or_insert_with(|| LyricsPlan { interval, queries: Vec::new() });
+                lyrics.interval = lyrics.interval.min(interval);
+                let query = LyricsQuery::of(&cfg);
+                if let Err(i) = lyrics.queries.binary_search(&query) {
+                    lyrics.queries.insert(i, query);
+                }
+            }
         }
     }
     let (dedicated, polls): (Vec<PollJob>, Vec<PollJob>) =
@@ -277,6 +298,8 @@ pub enum SourceKey {
     Clock,
     /// [`SourceUpdate::Custom`].
     Custom(String),
+    /// [`SourceUpdate::Lyrics`].
+    Lyrics(LyricsQuery),
 }
 
 /// A new reading of a source.
@@ -336,6 +359,13 @@ pub enum SourceUpdate {
         /// Sanitised first output line.
         output: Option<String>,
     },
+    /// What a lyrics query shows (`None` without a track).
+    Lyrics {
+        /// The query.
+        query: LyricsQuery,
+        /// What it shows.
+        info: Option<LyricsInfo>,
+    },
 }
 
 impl SourceKey {
@@ -360,6 +390,7 @@ impl SourceKey {
             Self::Uptime => WidgetKind::Uptime,
             Self::Clock => WidgetKind::Clock,
             Self::Custom(_) => WidgetKind::Custom,
+            Self::Lyrics(_) => WidgetKind::Lyrics,
         }
     }
 }
@@ -409,6 +440,7 @@ impl KindSet {
             WidgetKind::Weather => 22,
             WidgetKind::Tray => 23,
             WidgetKind::Taskbar => 24,
+            WidgetKind::Lyrics => 25,
         };
         1 << index
     }
@@ -465,6 +497,7 @@ impl SourceUpdate {
             Self::Uptime(_) => SourceKey::Uptime,
             Self::ClockTick => SourceKey::Clock,
             Self::Custom { widget, .. } => SourceKey::Custom(widget.clone()),
+            Self::Lyrics { query, .. } => SourceKey::Lyrics(query.clone()),
         }
     }
 }
@@ -506,6 +539,8 @@ pub struct SystemValues {
     pub custom: HashMap<String, String>,
     /// The windows of the taskbar (`None` while no taskbar is placed).
     pub tasks: Option<crate::taskbar::TaskList>,
+    /// What each lyrics query shows.
+    pub lyrics: HashMap<LyricsQuery, LyricsInfo>,
 }
 
 impl SystemValues {
@@ -540,6 +575,7 @@ impl SystemValues {
             SourceUpdate::Custom { widget, output } => {
                 replace_entry(&mut self.custom, widget, output.filter(|o| !o.is_empty()))
             }
+            SourceUpdate::Lyrics { query, info } => replace_entry(&mut self.lyrics, query, info),
         }
     }
 }

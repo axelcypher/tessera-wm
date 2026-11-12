@@ -576,6 +576,21 @@ pub fn combine(rules: &[Value], members: &[usize]) -> Result<Combined, String> {
     if let Some((i, _)) = tables.iter().find(|(_, t)| t.get("path") != path) {
         return Err(format!("{} has another path condition, so it may match other windows.", label(rules, *i)));
     }
+    // P15v3-M1: with `match = "any"` the path is one of the alternatives; in the combined entry it
+    // would be the app's condition, which every variant has to meet as well.
+    if path.is_some()
+        && let Some((i, _)) = tables.iter().find(|(_, t)| {
+            // P15v4-N1: only where the path is one of several alternatives (with a class or title).
+            t.get("match").and_then(Value::as_str) == Some("any")
+                && (t.contains_key("class") || t.contains_key("title"))
+        })
+    {
+        return Err(format!(
+            "{} matches any of its conditions, the path among them: in one app the path would have to match \
+             always.",
+            label(rules, *i)
+        ));
+    }
     // Entries of other apps between the members keep their place; the members move to the first.
     let first = members[0];
     for &(m, mt) in tables.iter().skip(1) {
@@ -913,6 +928,32 @@ mod tests {
 
     fn combine_text(text: &str, members: &[usize]) -> Result<Combined, String> {
         combine(&rules(text), members)
+    }
+
+    /// P15v3-M1: with `match = "any"` a path is one of the alternatives; combining would make it a
+    /// condition of the app (every variant would need it), so combining is refused. Without a
+    /// path, `match = "any"` stays with the variant and combining is allowed.
+    #[test]
+    fn combining_keeps_a_path_among_alternatives() {
+        let e = combine_text(
+            "[[rules]]\nexe = \"x.exe\"\npath = 'C:\\x\\x.exe'\naction = \"tile\"\n\
+             [[rules]]\nexe = \"x.exe\"\npath = 'C:\\x\\x.exe'\nmatch = \"any\"\nclass = \"Dlg\"\ntitle = \"Prefs\"\naction = \"float\"\n",
+            &[0, 1],
+        )
+        .unwrap_err();
+        assert!(e.contains("matches any of its conditions"), "{e}");
+        let c = combine_text(
+            "[[rules]]\nexe = \"x.exe\"\naction = \"tile\"\n\
+             [[rules]]\nexe = \"x.exe\"\nmatch = \"any\"\nclass = \"Dlg\"\ntitle = \"Prefs\"\naction = \"float\"\n",
+            &[0, 1],
+        )
+        .unwrap();
+        let variant = c.table["windows"][0].as_table().unwrap();
+        assert_eq!(variant.get("match").and_then(Value::as_str), Some("any"));
+        // P15v4-N1: `match = "any"` with the path as its only condition is not refused.
+        let text = "[[rules]]\nexe = \"x.exe\"\npath = 'C:\\x\\x.exe'\nmatch = \"any\"\naction = \"tile\"\n\
+                    [[rules]]\nexe = \"x.exe\"\npath = 'C:\\x\\x.exe'\ntitle = \"Prefs\"\naction = \"float\"\n";
+        assert!(combine_text(text, &[0, 1]).is_ok(), "{:?}", combine_text(text, &[0, 1]));
     }
 
     /// P15-M1, P15-N1: `windows_match` of a flat rule has no effect; it is neither taken into

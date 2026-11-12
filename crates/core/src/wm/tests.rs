@@ -4652,3 +4652,6 @@ include!("tests_scratchpad_rule.rs");
 
 // Tests of the phase 1 review, attempt 13 (`scratchpad = true`).
 include!("tests_p1v13.rs");
+
+// Tests of the phase 1 review, attempt 14 (minimizing keeps stacks).
+include!("tests_p1v14.rs");

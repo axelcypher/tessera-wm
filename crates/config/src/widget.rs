@@ -195,8 +195,39 @@ pub enum TraceMode {
     /// overshoot and back; louder beats make taller spikes.
     #[default]
     Beat,
-    /// The dot follows the smoothed loudness.
+    /// The dot follows the smoothed loudness (of `band`).
     Level,
+}
+
+/// Which part of the spectrum drives an audio trace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum TraceBand {
+    /// The whole spectrum: the overall loudness, and the beat detection of the audio analysis.
+    #[default]
+    All,
+    /// The bass (40–260 Hz): kick drums and bass notes.
+    Bass,
+    /// The mids (260 Hz–3.6 kHz): voices, snare drums and most instruments.
+    Mid,
+    /// The treble (3.6–16 kHz): hi-hats and cymbals.
+    Treble,
+}
+
+impl TraceBand {
+    /// The name used in the configuration (`"all"`, `"bass"`, `"mid"`, `"treble"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Bass => "bass",
+            Self::Mid => "mid",
+            Self::Treble => "treble",
+        }
+    }
+
+    /// Every band, for lists in user interfaces.
+    pub const ALL: [Self; 4] = [Self::All, Self::Bass, Self::Mid, Self::Treble];
 }
 
 /// What the dot of an audio trace does after `silence_timeout`.
@@ -245,12 +276,21 @@ pub struct WallpaperWidget {
     /// `audio-trace`: what moves the dot: `"beat"` (a heart beat pulse per beat) or `"level"`
     /// (the loudness).
     pub mode: TraceMode,
+    /// `audio-trace`: which part of the spectrum drives the line: `"all"` (the overall loudness
+    /// and the beat detection of the audio analysis), `"bass"`, `"mid"` or `"treble"` (that
+    /// band's level; in `"beat"` mode every clear rise of the band is a beat, so `"bass"` pulses
+    /// on kick drums, `"treble"` on hi-hats; for the treble a `sensitivity` of 0.7-0.8 is
+    /// recommended).
+    pub band: TraceBand,
     /// `audio-trace`: 0.0–1.0. Higher values react to weaker beats and make the pulses (or the
     /// level) taller.
     pub sensitivity: f32,
     /// `audio-trace`: a small unrest of the line with the loudness between beats (0.0–1.0; 0 =
     /// perfectly flat between beats).
     pub jitter: f32,
+    /// `audio-trace`: extra smoothing of the level that the `"level"` mode and the jitter follow
+    /// (0.0–1.0; 0 = none, 1 = a time constant of half a second). Beats are not delayed.
+    pub smoothing: f32,
     /// `audio-trace`: loudness below which it counts as silence (0.0–1.0 over -60–0 dBFS; 0.08
     /// is about -55 dBFS).
     pub silence_threshold: f32,
@@ -286,8 +326,10 @@ impl Default for WallpaperWidget {
             speed: 0.2,
             amplitude: 0.12,
             mode: TraceMode::Beat,
+            band: TraceBand::All,
             sensitivity: 0.5,
             jitter: 0.1,
+            smoothing: 0.0,
             silence_threshold: 0.08,
             silence_timeout: 4.0,
             color: TRACE_COLOR,

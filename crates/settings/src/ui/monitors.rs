@@ -334,8 +334,8 @@ fn workspaces(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
                         });
                     }
                     None => {
-                        if ui.small_button(s::DEFAULT_SUFFIX).on_hover_text("Set a value for this workspace").clicked()
-                        {
+                        let button = egui::Button::new(widgets::unset_text(s::DEFAULT_SUFFIX)).small();
+                        if ui.add(button).on_hover_text("Set a value for this workspace").clicked() {
                             let global =
                                 ctx.value(&KeyPath::parse("layout").key(key)).and_then(|v| v.as_integer()).unwrap_or(8);
                             ctx.set(&kp, Value::Integer(global));
@@ -362,7 +362,9 @@ fn workspaces(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
         ctx.insert(path, len, Value::Table(ws));
     }
     if len > 0 {
-        egui::CollapsingHeader::new("Layout rules and mirroring").id_salt((path, "advanced")).show(ui, |ui| {
+        let inside = |i: usize| ["layout_rules", "flip"].iter().any(|k| ctx.highlight_inside(&path.index(i).key(*k)));
+        let open = (0..len).any(inside).then_some(true);
+        widgets::more_options(ui, (path, "advanced"), "Layout rules and mirroring", open, |ui| {
             for i in 0..len {
                 let w = path.index(i);
                 let name = ctx.value(&w.key("name")).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();

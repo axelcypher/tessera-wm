@@ -802,11 +802,14 @@ pub enum WidgetKind {
     Tray,
     /// The open windows as program icons, grouped by executable (like the taskbar).
     Taskbar,
+    /// The current line of the song's synchronized lyrics, built up word by word as it is sung
+    /// (lyrics from local `.lrc` files or LRCLIB).
+    Lyrics,
 }
 
 impl WidgetKind {
     /// All widget types, in documentation order.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Workspaces,
         Self::Layout,
         Self::Title,
@@ -832,6 +835,7 @@ impl WidgetKind {
         Self::Weather,
         Self::Tray,
         Self::Taskbar,
+        Self::Lyrics,
     ];
 
     /// The kebab-case name.
@@ -863,6 +867,7 @@ impl WidgetKind {
             Self::Weather => "weather",
             Self::Tray => "tray",
             Self::Taskbar => "taskbar",
+            Self::Lyrics => "lyrics",
         }
     }
 
@@ -883,6 +888,7 @@ impl WidgetKind {
             Self::Custom | Self::Wifi | Self::Bluetooth => Some(10_000),
             Self::Brightness | Self::Gpu => Some(5_000),
             Self::Weather => Some(1_800_000),
+            Self::Lyrics => Some(500),
             Self::Workspaces
             | Self::Layout
             | Self::Title
@@ -920,6 +926,7 @@ impl WidgetKind {
     ///   `label`; `weather`: `location`, `latitude`, `longitude`, `units`.
     /// * `taskbar`: `scope`, `icon_size` (its tooltips list the window titles; it has no
     ///   `tooltip` option).
+    /// * `lyrics`: `offset_ms`, `online`, `lyrics_dir`, `reveal`, `fallback`.
     #[must_use]
     pub const fn fields(self) -> &'static [&'static str] {
         match self {
@@ -943,6 +950,7 @@ impl WidgetKind {
             Self::Tray => &["tooltip"],
             Self::Taskbar => &["scope", "icon_size"],
             Self::Weather => &["interval_ms", "tooltip", "location", "latitude", "longitude", "units"],
+            Self::Lyrics => &["interval_ms", "tooltip", "offset_ms", "online", "lyrics_dir", "reveal", "fallback"],
         }
     }
 
@@ -957,7 +965,7 @@ impl WidgetKind {
 /// The keys of `[bar.widgets.<name>]` that only some widget kinds read (see
 /// [`WidgetKind::fields`]); the other keys (`type`, `format`, `alt_format`, `icon`, `max_length`,
 /// the colours, the font and the spacing, and the `on_*` actions) apply to every widget.
-pub const WIDGET_KIND_KEYS: [&str; 24] = [
+pub const WIDGET_KIND_KEYS: [&str; 29] = [
     "interval_ms",
     "tooltip",
     "label",
@@ -982,6 +990,11 @@ pub const WIDGET_KIND_KEYS: [&str; 24] = [
     "units",
     "scope",
     "icon_size",
+    "offset_ms",
+    "online",
+    "lyrics_dir",
+    "reveal",
+    "fallback",
 ];
 
 /// Configuration of one widget instance (`[bar.widgets.<name>]`).
@@ -1137,7 +1150,55 @@ pub struct WidgetConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 8, max = 64))]
     pub icon_size: Option<u32>,
+    /// Lyrics widget: shifts the lyrics in time, in milliseconds (default 0). Positive values
+    /// show every word later, negative values earlier (for players whose reported position is
+    /// ahead of or behind what you hear).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = -10000, max = 10000))]
+    pub offset_ms: Option<i32>,
+    /// Lyrics widget: look lyrics up on LRCLIB (lrclib.net) when no local file and no cached copy
+    /// has them (default `true`). Sends the title, artist, album and length of the playing track
+    /// to lrclib.net.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub online: Option<bool>,
+    /// Lyrics widget: a folder with `.lrc` files named `Artist - Title.lrc` or `Title.lrc`; they
+    /// win over the cache and LRCLIB.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lyrics_dir: Option<String>,
+    /// Lyrics widget: `word` builds the line up word by word as it is sung (default), `line`
+    /// shows each line whole from its start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reveal: Option<LyricsReveal>,
+    /// Lyrics widget: what it shows while a track has no synchronized lyrics: `hide` (nothing,
+    /// default) or `title` (artist and title, muted).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<LyricsFallback>,
 }
+
+/// How the lyrics widget shows a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum LyricsReveal {
+    /// Word by word as it is sung.
+    #[default]
+    Word,
+    /// The whole line from its start.
+    Line,
+}
+
+/// What the lyrics widget shows while a track has no synchronized lyrics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum LyricsFallback {
+    /// Nothing (the widget disappears).
+    #[default]
+    Hide,
+    /// Artist and title, muted.
+    Title,
+}
+
+/// Range of `offset_ms` of the lyrics widget.
+pub const LYRICS_OFFSET_RANGE: (i32, i32) = (-10_000, 10_000);
 
 /// The windows a taskbar widget shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]

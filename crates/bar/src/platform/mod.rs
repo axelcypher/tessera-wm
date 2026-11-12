@@ -15,6 +15,7 @@ mod command;
 mod gfx;
 mod gpu;
 mod ipc;
+mod lyrics;
 mod mailbox;
 mod media;
 mod poller;

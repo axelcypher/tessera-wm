@@ -495,7 +495,7 @@ fn slider(
 ) {
     let mut v = current;
     let slider = egui::Slider::new(&mut v, range).clamping(egui::SliderClamping::Edits).logarithmic(logarithmic);
-    let resp = ui.add(slider.max_decimals(2));
+    let resp = widgets::add_value(ui, widgets::is_unset(ctx, path), slider.max_decimals(2));
     if resp.changed() && v.to_bits() != current.to_bits() {
         ctx.set(path, rounded(v, 2));
     }
@@ -593,11 +593,14 @@ fn layer_editor(
                 let mut offset = layer.offset;
                 let mut changed = false;
                 let mut stopped = false;
+                let unset = widgets::is_unset(ctx, &p);
                 ui.horizontal(|ui| {
                     for (v, axis) in offset.iter_mut().zip(["x", "y"]) {
                         let before = *v;
                         // A value outside the range stays as it is until it is edited.
-                        let resp = ui.add(
+                        let resp = widgets::add_value(
+                            ui,
+                            unset,
                             egui::DragValue::new(v)
                                 .range(-1.0..=1.0)
                                 .clamp_existing_to_range(false)
@@ -1052,7 +1055,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
         } else {
             format!("Background parameters ({background})")
         };
-        egui::CollapsingHeader::new(title).id_salt((&path, "params")).show(ui, |ui| {
+        widgets::accordion(ui, title, (&path, "params")).show(ui, |ui| {
             params(ui, ctx, &path.key("params"), package);
         });
 
@@ -1069,7 +1072,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
                     .clamping(egui::SliderClamping::Edits)
                     .suffix(" %")
                     .max_decimals(1);
-                let resp = ui.add(slider);
+                let resp = widgets::add_value(ui, widgets::is_unset(ctx, &p), slider);
                 if resp.changed() && pct.to_bits() != before.to_bits() {
                     ctx.set(&p, rounded(pct / 100.0, 3));
                 }

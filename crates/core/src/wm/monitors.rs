@@ -466,12 +466,17 @@ impl WindowManager {
                     .collect();
                 self.park_snapshots.insert(workspace_uid, snapshot);
             }
+            let stack = match mw.minimized.as_ref().or(mw.parked.as_ref()) {
+                Some(MinimizedFrom::Workspace { stack, .. }) => stack.clone(),
+                _ => Vec::new(),
+            };
             let spot = MinimizedFrom::Workspace {
                 workspace_uid,
                 monitor_id: monitor_id.clone(),
                 workspace: wi,
                 container,
                 floating,
+                stack,
             };
             if mw.minimized.is_some() {
                 mw.minimized = Some(spot);

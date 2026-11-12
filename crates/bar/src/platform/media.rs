@@ -86,7 +86,7 @@ impl Drop for Media {
 }
 
 /// Waits for a WinRT operation for at most `timeout`; cancels it on timeout.
-fn wait<T>(op: &IAsyncOperation<T>, timeout: Duration) -> Option<T>
+pub(super) fn wait<T>(op: &IAsyncOperation<T>, timeout: Duration) -> Option<T>
 where
     T: RuntimeType + Send + 'static,
 {

@@ -956,7 +956,7 @@ impl App {
             let color = if errors > 0 { widgets::error() } else { widgets::warning() };
             RichText::new(format!("{}: {errors} {}, {warnings} {}", s::PROBLEMS, s::ERRORS, s::WARNINGS)).color(color)
         };
-        egui::CollapsingHeader::new(title).id_salt("problems").default_open(errors > 0).show(ui, |ui| {
+        widgets::accordion(ui, title, "problems").default_open(errors > 0).show(ui, |ui| {
             egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                 let problems: Vec<crate::validation::Problem> = self.doc.problems().all().to_vec();
                 for p in problems {

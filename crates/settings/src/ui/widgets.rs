@@ -341,20 +341,76 @@ pub(crate) fn label_with_help(
     help: Option<&str>,
     description: Option<&str>,
 ) {
+    label_marked(ui, ctx, path, text, help, description, None);
+}
+
+/// Whether the value at `path` must be set: the schema lists its key as required in its table.
+pub(crate) fn is_required(ctx: &Ctx<'_>, path: &KeyPath) -> bool {
+    ctx.doc.schema_arc().is_required(path, Some(ctx.doc.user()))
+}
+
+/// Whether the value at `path` is not set in a file (only Tessera's built-in default, an
+/// administrator default or nothing applies): its editor shows it in the weak colour, like a
+/// placeholder, so that an unset field is told apart from a set one at a glance.
+pub(crate) fn is_unset(ctx: &Ctx<'_>, path: &KeyPath) -> bool {
+    matches!(ctx.doc.source(path), Source::Builtin | Source::Machine | Source::Unset)
+}
+
+/// The text of a value that is not set ("not set", "Default (x)", "any"): the weak colour.
+pub(crate) fn unset_text(text: impl Into<String>) -> RichText {
+    RichText::new(text).weak()
+}
+
+/// The text of a value in a combo box or on a button: the weak colour while it is not set
+/// ([`unset_text`]), the normal colour once it is.
+pub(crate) fn value_text(text: impl Into<String>, unset: bool) -> RichText {
+    if unset { unset_text(text) } else { RichText::new(text) }
+}
+
+/// The small red "*" after the label of a field that must be set, with `hint` as its tooltip.
+pub(crate) fn required_mark(ui: &mut Ui, hint: &str) -> egui::Response {
+    let mark = RichText::new(s::REQUIRED_MARK).size(theme::REQUIRED_SIZE).strong().color(error());
+    ui.label(mark).on_hover_text(hint)
+}
+
+/// [`label_with_help`] with the required mark: `required` forces it with that tooltip (a choice
+/// of conditions of which one is needed); `None` marks the keys the schema requires.
+pub(crate) fn label_marked(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    text: &str,
+    help: Option<&str>,
+    description: Option<&str>,
+    required: Option<&str>,
+) {
     let worst = ctx.doc.problems().at(path).map(|p| p.severity).max();
     let rich = marked(RichText::new(text), worst);
-    let resp = match help {
-        Some(help) => {
-            ui.vertical(|ui| {
-                // The same width in every group of a page, so that the editors line up.
-                ui.set_width(theme::LABEL_WIDTH);
+    let required = required.or_else(|| is_required(ctx, path).then_some(s::REQUIRED_HINT));
+    let text_line = |ui: &mut Ui, rich: RichText| match required {
+        Some(hint) => {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::GAP_XS;
                 let resp = ui.label(rich);
-                help_line(ui, help);
+                required_mark(ui, hint);
                 resp
             })
             .inner
         }
         None => ui.label(rich),
+    };
+    let resp = match help {
+        Some(help) => {
+            ui.vertical(|ui| {
+                // The same width in every group of a page, so that the editors line up.
+                ui.set_width(theme::LABEL_WIDTH);
+                let resp = text_line(ui, rich);
+                help_line(ui, help);
+                resp
+            })
+            .inner
+        }
+        None => text_line(ui, rich),
     };
     let resp = resp.on_hover_ui(|ui| {
         ui.set_max_width(420.0);
@@ -480,10 +536,61 @@ pub(crate) fn row_with_help(
     description: Option<&str>,
     editor: impl FnOnce(&mut Ui, &mut Ctx<'_>),
 ) {
-    label_with_help(ui, ctx, path, text, None, description);
+    row_with(ui, ctx, path, text, RowOpts { help, description, ..RowOpts::default() }, editor);
+}
+
+/// [`row`] of a value that must be set although the schema does not say so (one of several
+/// conditions): the label has the required mark with `hint` as its tooltip.
+pub(crate) fn required_row(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    text: &str,
+    description: Option<&str>,
+    hint: &str,
+    editor: impl FnOnce(&mut Ui, &mut Ctx<'_>),
+) {
+    row_with(ui, ctx, path, text, RowOpts { description, required: Some(hint), ..RowOpts::default() }, editor);
+}
+
+/// What a row of [`row_with`] shows besides its label and editor.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RowOpts<'a> {
+    /// A help line below the editor (the row is then [`theme::ROW_HELP_HEIGHT`] high).
+    pub help: Option<&'a str>,
+    /// The documentation, as the tooltip of the label.
+    pub description: Option<&'a str>,
+    /// The required mark with this tooltip (`None`: the keys the schema requires).
+    pub required: Option<&'a str>,
+    /// No **Reset** after the editor (a value that must stay, e.g. the key that enters a mode).
+    pub without_reset: bool,
+}
+
+/// A row of a [`grid`] in one of the fixed heights ([`theme::ROW_HEIGHT`], with a help line
+/// [`theme::ROW_HELP_HEIGHT`]): the label in the first line, the editor with its status, and the
+/// help line below it.
+pub(crate) fn row_with(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    text: &str,
+    opts: RowOpts<'_>,
+    editor: impl FnOnce(&mut Ui, &mut Ctx<'_>),
+) {
+    let RowOpts { help, description, required, without_reset } = opts;
+    let height = if help.is_some() { theme::ROW_HELP_HEIGHT } else { theme::ROW_HEIGHT };
+    // The label in the first line of the row (the grid centres its cells vertically).
+    ui.vertical(|ui| {
+        ui.set_min_height(height);
+        ui.horizontal(|ui| {
+            ui.set_min_height(theme::ROW_HEIGHT);
+            label_marked(ui, ctx, path, text, None, description, required);
+        });
+    });
     let locked = ctx.locked(path);
     ui.vertical(|ui| {
-        // The help line follows the editor without a gap: a row with help is 26 + 15 px.
+        ui.set_min_height(height);
+        // The help line follows the editor without a gap: a row with help is 26 + 16 px.
         let spacing = ui.spacing().item_spacing.y;
         if help.is_some() {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -491,8 +598,9 @@ pub(crate) fn row_with_help(
         // The status (Reset, lock, problems) right after the editor, also after a narrow one.
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.y = spacing;
+            ui.set_min_height(theme::ROW_HEIGHT);
             ui.add_enabled_ui(!locked, |ui| editor(ui, ctx));
-            status(ui, ctx, path);
+            status_with(ui, ctx, path, !without_reset);
         });
         if let Some(help) = help {
             row_help_line(ui, help);
@@ -502,12 +610,15 @@ pub(crate) fn row_with_help(
     row_line(ui);
 }
 
-/// The help line of a field row (P6v10-N2): one line below the editor that may be wider than the
-/// editor column, up to [`theme::HELP_MAX_WIDTH`] and the edge of the page; a longer text ends
-/// in "…" and shows in full as the tooltip (egui's own for cut labels).
+/// The help line of a field row (P6v10-N2): one line of [`theme::HELP_LINE_HEIGHT`] below the
+/// editor that may be wider than the editor column, up to [`theme::HELP_MAX_WIDTH`] and the edge
+/// of the page; a longer text ends in "…" and shows in full as the tooltip (egui's own for cut
+/// labels).
 fn row_help_line(ui: &mut Ui, text: &str) {
     let room = (ui.clip_rect().right() - ui.cursor().left()).clamp(theme::LABEL_WIDTH, theme::HELP_MAX_WIDTH);
-    ui.scope(|ui| {
+    let size = egui::vec2(room, theme::HELP_LINE_HEIGHT);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_height(theme::HELP_LINE_HEIGHT);
         ui.set_max_width(room);
         ui.add(egui::Label::new(RichText::new(text).size(theme::SMALL_SIZE).weak()).truncate());
     });
@@ -520,10 +631,83 @@ fn row_line(ui: &mut Ui) {
     ui.painter().hline(ui.max_rect().x_range(), y, egui::Stroke::new(1.0_f32, color));
 }
 
-/// A grid for field rows: the labels in a column of [`theme::LABEL_WIDTH`].
+/// A grid for field rows: the labels in a column of [`theme::LABEL_WIDTH`], every row at least
+/// [`theme::ROW_HEIGHT`] high and [`theme::ROW_GAP`] apart.
 pub(crate) fn grid(ui: &mut Ui, id: impl std::hash::Hash, body: impl FnOnce(&mut Ui)) {
     let spacing = [theme::COLUMN_GAP, theme::ROW_GAP];
-    egui::Grid::new(id).num_columns(3).spacing(spacing).min_col_width(theme::LABEL_WIDTH).show(ui, body);
+    egui::Grid::new(id)
+        .num_columns(3)
+        .spacing(spacing)
+        .min_col_width(theme::LABEL_WIDTH)
+        .min_row_height(theme::ROW_HEIGHT)
+        .show(ui, body);
+}
+
+/// The title of a folding section (an accordion or the card of a list element): semibold in the
+/// size of section titles ([`theme::ACCORDION_SIZE`]), so that it stands out from the labels of
+/// the fields. A colour `title` has (findings) is kept.
+pub(crate) fn accordion_title(ui: &Ui, title: RichText) -> RichText {
+    title.strong().size(theme::ACCORDION_SIZE).family(theme::title_family(ui))
+}
+
+/// A folding section (an accordion): its title in [`accordion_title`] and the arrow of
+/// [`theme::paint_accordion_chevron`]. Every folding section of the settings is made here (the
+/// cards of list elements in `generic::collapsing_with_menu`).
+pub(crate) fn accordion(ui: &Ui, title: impl Into<RichText>, id_salt: impl std::hash::Hash) -> egui::CollapsingHeader {
+    egui::CollapsingHeader::new(accordion_title(ui, title.into())).id_salt(id_salt).icon(theme::paint_accordion_chevron)
+}
+
+/// "More options" (or another title): a button with an arrow that shows `body` below it, hidden
+/// at first (Scry's `details.advanced`, drawn as a secondary button so that it reads as one).
+/// `open` opens (`Some(true)`) or closes it, e.g. for a jump to a field inside. Returns the
+/// response of the button and what `body` returned while it is shown.
+pub(crate) fn more_options<R>(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash,
+    title: &str,
+    open: Option<bool>,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> (egui::Response, Option<R>) {
+    let id = ui.make_persistent_id(id_salt);
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    if let Some(open) = open {
+        state.set_open(open);
+    }
+    let shown = state.is_open();
+    let resp = more_options_button(ui, title, shown);
+    let resp = resp.on_hover_text(if shown { s::MORE_OPTIONS_HIDE_HINT } else { s::MORE_OPTIONS_SHOW_HINT });
+    if resp.clicked() {
+        state.toggle(ui);
+    }
+    let inner = state.show_body_unindented(ui, body).map(|r| r.inner);
+    (resp, inner)
+}
+
+/// The button of [`more_options`]: the title and an arrow (down while the options are hidden, up
+/// while they are shown) on the fill and edge of a button, as high as the input widgets.
+fn more_options_button(ui: &mut Ui, title: &str, open: bool) -> egui::Response {
+    let padding = ui.spacing().button_padding;
+    let gap = ui.spacing().icon_spacing;
+    let galley = egui::WidgetText::from(title).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    let width = 2.0 * padding.x + galley.size().x + gap + theme::CHEVRON_WIDTH;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, theme::INPUT_HEIGHT), egui::Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, enabled, open, title));
+    if ui.is_rect_visible(rect) {
+        let v = ui.style().interact(&resp);
+        let painter = ui.painter();
+        painter.rect(rect, v.corner_radius, v.weak_bg_fill, v.bg_stroke, egui::StrokeKind::Inside);
+        let text = egui::pos2(rect.left() + padding.x, rect.center().y - galley.size().y / 2.0);
+        painter.galley(text, galley, v.text_color());
+        let arrow = egui::pos2(rect.right() - padding.x - theme::CHEVRON_WIDTH / 2.0, rect.center().y);
+        theme::paint_toggle_chevron(painter, arrow, open, theme::form_of(theme::theme_of(ui.visuals())).chevron);
+    }
+    resp
 }
 
 /// The title of a page with an optional explanation (Scry: 1.3 em, weight 600).
@@ -860,9 +1044,11 @@ pub(crate) fn edit_tristate(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, curr
         Some(true) => "yes".to_owned(),
         Some(false) => "no".to_owned(),
     };
-    combo(path).selected_text(text(current)).show_ui(ui, |ui| {
+    let unset = current.is_none() || is_unset(ctx, path);
+    combo(path).selected_text(value_text(text(current), unset)).show_ui(ui, |ui| {
         for choice in [None, Some(true), Some(false)] {
-            if ui.selectable_label(current == choice, text(choice)).clicked() && current != choice {
+            let label = value_text(text(choice), choice.is_none());
+            if ui.selectable_label(current == choice, label).clicked() && current != choice {
                 match choice {
                     None => ctx.reset(path),
                     Some(b) => ctx.set(path, Value::Boolean(b)),
@@ -886,7 +1072,8 @@ pub(crate) fn edit_int(
     let speed = if hi.saturating_sub(lo) <= 300 { 0.1 } else { 1.0 };
     // A value outside the range stays as it is until it is edited (egui would clamp it, and so
     // change the file, just by showing it); the problems list reports it.
-    let resp = ui.add(egui::DragValue::new(&mut v).range(lo..=hi).clamp_existing_to_range(false).speed(speed));
+    let drag = egui::DragValue::new(&mut v).range(lo..=hi).clamp_existing_to_range(false).speed(speed);
+    let resp = add_value(ui, is_unset(ctx, path), drag);
     if resp.changed() && v != current {
         ctx.set(path, Value::Integer(v));
     }
@@ -909,7 +1096,7 @@ pub(crate) fn edit_float(
     let hi = max.unwrap_or(f64::MAX);
     let speed = if hi - lo <= 2.0 { 0.01 } else { 0.1 };
     let drag = egui::DragValue::new(&mut v).range(lo..=hi).clamp_existing_to_range(false).speed(speed);
-    let resp = ui.add(drag.max_decimals(3));
+    let resp = add_value(ui, is_unset(ctx, path), drag.max_decimals(3));
     if resp.changed() && v.to_bits() != current.to_bits() {
         ctx.set(path, Value::Float(v));
     }
@@ -918,9 +1105,35 @@ pub(crate) fn edit_float(
     }
 }
 
+/// Adds `widget` (a number field or a slider) with its text in the weak colour while the value
+/// is `unset` (normal under the pointer). Always in a scope of its own, so that its id stays the
+/// same when the value becomes set while it is edited.
+pub(crate) fn add_value(ui: &mut Ui, unset: bool, widget: impl egui::Widget) -> egui::Response {
+    ui.scope(|ui| {
+        if unset {
+            let weak = ui.visuals().weak_text_color();
+            ui.visuals_mut().widgets.inactive.fg_stroke.color = weak;
+        }
+        ui.add(widget)
+    })
+    .inner
+}
+
+/// A text field of a value: its hint says "not set" while the value is not set, and a default
+/// it shows is in the weak colour like a placeholder.
+fn value_field<'t>(ui: &Ui, text: &'t mut dyn egui::TextBuffer, unset: bool, hint_text: &str) -> TextEdit<'t> {
+    let edit = field(text);
+    if !unset {
+        return edit.hint_text(hint_text);
+    }
+    let hint = if hint_text.is_empty() { s::NOT_SET } else { hint_text };
+    edit.hint_text(hint).text_color(ui.visuals().weak_text_color())
+}
+
 pub(crate) fn edit_string(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &str, hint_text: &str) {
     let mut v = current.to_owned();
-    let resp = ui.add(field(&mut v).hint_text(hint_text).desired_width(260.0));
+    let unset = is_unset(ctx, path);
+    let resp = ui.add(value_field(ui, &mut v, unset, hint_text).desired_width(260.0));
     if resp.changed() {
         ctx.set(path, Value::String(v));
     }
@@ -938,7 +1151,8 @@ pub(crate) fn edit_enum(
     options: &[(String, Option<String>)],
 ) {
     let shown = if current.is_empty() { s::DEFAULT_SUFFIX } else { current };
-    combo(path).selected_text(shown).width(220.0).show_ui(ui, |ui| {
+    let unset = current.is_empty() || is_unset(ctx, path);
+    combo(path).selected_text(value_text(shown, unset)).width(220.0).show_ui(ui, |ui| {
         for (value, description) in options {
             let resp = ui.selectable_label(current == value, value);
             let resp = match description {
@@ -1102,7 +1316,8 @@ pub(crate) fn edit_length(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, curren
             }
         });
         let mut chosen = unit;
-        let combo = combo((path, "unit")).selected_text(unit.label()).width(theme::LENGTH_UNIT_WIDTH);
+        let unit_text = value_text(unit.label(), is_unset(ctx, path));
+        let combo = combo((path, "unit")).selected_text(unit_text).width(theme::LENGTH_UNIT_WIDTH);
         combo
             .show_ui(ui, |ui| {
                 for u in [LengthUnit::Px, LengthUnit::Percent] {
@@ -1160,7 +1375,8 @@ pub(crate) fn buffered_text(
     parse: impl Fn(&str) -> Result<Value, String>,
 ) {
     let mut text = ctx.state.buffers.get(path).cloned().unwrap_or(display);
-    let resp = ui.add(field(&mut text).desired_width(width));
+    let unset = is_unset(ctx, path);
+    let resp = ui.add(value_field(ui, &mut text, unset, "").desired_width(width));
     let parsed = parse(&text);
     if resp.changed()
         && let Ok(v) = &parsed
@@ -1185,9 +1401,12 @@ pub(crate) fn buffered_text(
 pub(crate) fn edit_command(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &str, width: f32) {
     let mut v = current.to_owned();
     let check = crate::hotkeys::check_command(&v);
+    let unset = is_unset(ctx, path);
     let mut edit = field(&mut v).desired_width(width).font(egui::TextStyle::Monospace).hint_text("command");
     if check.is_err() {
         edit = edit.text_color(error());
+    } else if unset {
+        edit = edit.text_color(ui.visuals().weak_text_color());
     }
     let resp = ui.add(edit);
     let resp = match &check {
@@ -1548,5 +1767,142 @@ mod tests {
         // A deliberate switch to pixels writes them with their unit (P6v11-N3).
         switch(&mut doc, &mut state, "%", "px");
         assert_eq!(doc.effective_value(&path), Some(&Value::String("99px".into())));
+    }
+
+    /// "More options" is a button with an arrow (a fill and an edge, as high as the input
+    /// widgets), its options hidden at first; a click shows them, another hides them, and a jump
+    /// to a field inside (`open`) shows them.
+    #[test]
+    fn more_options_is_a_button_that_shows_its_options() {
+        let egui_ctx = t::themed(Theme::Dark);
+        // Hidden at once, without the closing animation.
+        egui_ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let f = theme::form_of(Theme::Dark);
+        let draw = |events: Vec<egui::Event>, open: Option<bool>| {
+            let mut button = None;
+            let mut shown = false;
+            let out = t::frame(&egui_ctx, events, |ui| {
+                let (resp, inner) = more_options(ui, "more", s::MORE_OPTIONS, open, |ui| ui.label("Inside"));
+                button = Some(resp.rect);
+                shown = inner.is_some();
+            });
+            (button.unwrap(), shown, out)
+        };
+        let (rect, shown, out) = draw(Vec::new(), None);
+        assert!(!shown, "hidden at first");
+        assert!((rect.height() - theme::INPUT_HEIGHT).abs() <= 0.5, "{rect:?}");
+        let frame = t::shapes(&out).into_iter().find_map(|s| match s {
+            egui::Shape::Rect(r) if r.rect == rect => Some(r),
+            _ => None,
+        });
+        let frame = frame.unwrap();
+        assert_eq!((frame.fill, frame.stroke.color), (f.fill, f.border), "the fill and edge of a button");
+        let texts = t::drawn_texts(&out);
+        assert!(texts.iter().any(|(text, _, r)| text == s::MORE_OPTIONS && rect.contains_rect(*r)), "{texts:?}");
+        let arrow =
+            t::shapes(&out).into_iter().any(|s| matches!(s, egui::Shape::Path(p) if rect.contains(p.points[1])));
+        assert!(arrow, "an arrow in the button");
+        for (what, expected) in [("a click shows the options", true), ("another click hides them", false)] {
+            let [press, release] = t::click(rect.center());
+            let _ = draw(press, None);
+            let _ = draw(release, None);
+            assert_eq!(draw(Vec::new(), None).1, expected, "{what}");
+        }
+        assert!(draw(Vec::new(), Some(true)).1, "a jump to a field inside shows them");
+    }
+
+    /// Rows have fixed heights: a single-line row is 32 px from the next, a row with a help line
+    /// 48 px, and the label sits in the line of the editor; a required key has a small red "*".
+    #[test]
+    fn rows_have_fixed_heights_and_required_marks() {
+        let mut doc = t::doc("[[rgb.devices]]\nname = \"a\"\nbackend = \"wled\"\n");
+        let mut state = UiState::default();
+        let live = Live::default();
+        let egui_ctx = t::themed(Theme::Dark);
+        let device = KeyPath::parse("rgb.devices[0]");
+        let mut tops = Vec::new();
+        let mut out = None;
+        for _ in 0..3 {
+            tops.clear();
+            out = Some(t::frame(&egui_ctx, Vec::new(), |ui| {
+                let mut ctx = Ctx { doc: &mut doc, state: &mut state, live: &live };
+                grid(ui, "rows", |ui| {
+                    for (key, help) in [("name", Some("A help line")), ("host", None), ("port", None)] {
+                        let p = device.key(key);
+                        row_with_help(ui, &mut ctx, &p, key, help, None, |ui, _| {
+                            tops.push(ui.add(egui::Button::new("x")).rect);
+                        });
+                    }
+                });
+            }));
+        }
+        let pitch = |i: usize| tops[i + 1].top() - tops[i].top();
+        assert!((pitch(0) - (theme::ROW_HELP_HEIGHT + theme::ROW_GAP)).abs() <= 0.5, "with help: {tops:?}");
+        assert!((pitch(1) - (theme::ROW_HEIGHT + theme::ROW_GAP)).abs() <= 0.5, "single line: {tops:?}");
+        let texts = t::drawn_texts(&out.unwrap());
+        let label = texts.iter().find(|(text, _, _)| text == "name").unwrap();
+        assert!((label.2.center().y - tops[0].center().y).abs() <= 1.5, "the label in the line of the editor");
+        // `name` is required by the schema, `host` is not.
+        let marks: Vec<_> = texts.iter().filter(|(text, _, _)| text == s::REQUIRED_MARK).collect();
+        assert_eq!(marks.len(), 1, "{texts:?}");
+        assert_eq!(marks[0].1, theme::of(Theme::Dark).error, "the mark is red");
+        assert!(marks[0].2.left() > label.2.right() && (marks[0].2.top() - label.2.top()).abs() < 8.0);
+        let ctx = Ctx { doc: &mut doc, state: &mut state, live: &live };
+        assert!(is_required(&ctx, &device.key("backend")) && !is_required(&ctx, &device.key("host")));
+        assert!(!is_required(&ctx, &KeyPath::parse("rgb.devices")), "only keys of a table");
+    }
+
+    /// A value that is not set is drawn in the weak colour, like a placeholder; a set one in the
+    /// normal colour: the text of a number field, a text field and a combo box.
+    #[test]
+    fn unset_values_are_drawn_in_the_weak_colour() {
+        for theme in [Theme::Dark, Theme::Light] {
+            let p = theme::of(theme);
+            let egui_ctx = t::themed(theme);
+            let colors = |text: &str| {
+                let mut doc = t::doc(text);
+                let mut state = UiState::default();
+                let live = Live::default();
+                let mut out = None;
+                for _ in 0..2 {
+                    out = Some(t::frame(&egui_ctx, Vec::new(), |ui| {
+                        let mut ctx = Ctx { doc: &mut doc, state: &mut state, live: &live };
+                        edit_int(ui, &mut ctx, &KeyPath::parse("general.resize_delta"), 77, None, None);
+                        edit_string(ui, &mut ctx, &KeyPath::parse("community_rules.url"), "https://x", "");
+                        edit_tristate(ui, &mut ctx, &KeyPath::parse("rules[0].follow"), None);
+                    }));
+                }
+                t::drawn_texts(&out.unwrap())
+            };
+            let color_of = |texts: &[(String, Color32, egui::Rect)], text: &str| {
+                texts.iter().find(|(t, _, _)| t == text).map(|(_, c, _)| *c).unwrap_or_else(|| panic!("{text}"))
+            };
+            let unset = colors("[[rules]]\nexe = \"a.exe\"\n");
+            for text in ["77", "https://x", "default"] {
+                assert_eq!(color_of(&unset, text), p.weak, "{theme:?}: unset {text}");
+            }
+            let set = colors(
+                "[general]\nresize_delta = 77\n[community_rules]\nurl = \"https://x\"\n[[rules]]\nexe = \"a.exe\"\n",
+            );
+            for text in ["77", "https://x"] {
+                assert_eq!(color_of(&set, text), p.widget_text, "{theme:?}: set {text}");
+            }
+        }
+    }
+
+    /// On the App rules page the condition of an app (its executable) has the required mark.
+    #[test]
+    fn the_condition_of_an_app_is_required() {
+        let mut doc = t::doc(
+            "[[rules]]
+exe = \"a.exe\"
+action = \"float\"
+",
+        );
+        let mut state = UiState::default();
+        let texts = t::render(&mut doc, &mut state, &Live::default(), super::super::rules_page::page);
+        assert!(t::shows(&texts, "Executable"), "{texts:?}");
+        assert_eq!(texts.iter().filter(|t| *t == s::REQUIRED_MARK).count(), 1, "{texts:?}");
+        assert!(!doc.is_dirty(), "rendering changes nothing");
     }
 }

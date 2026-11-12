@@ -125,6 +125,11 @@ fn every_option_is_documented() {
         units: _,
         scope: _,
         icon_size: _,
+        offset_ms: _,
+        online: _,
+        lyrics_dir: _,
+        reveal: _,
+        fallback: _,
     } = WidgetConfig::default();
     for key in [
         "type",
@@ -172,6 +177,11 @@ fn every_option_is_documented() {
         "units",
         "scope",
         "icon_size",
+        "offset_ms",
+        "online",
+        "lyrics_dir",
+        "reveal",
+        "fallback",
     ] {
         assert!(documented(key), "widget option {key} is not documented in docs/bar.md");
     }

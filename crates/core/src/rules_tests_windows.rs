@@ -208,7 +208,7 @@ fn variant_errors_name_the_rule_and_the_variant() {
     assert!(matches!(e, RuleError::NoWindowCondition { index: 1, .. }), "{e:?}");
     assert_eq!(
         e.to_string(),
-        "rule 1 (B), windows[0] (Dialogs): the window variant has no condition (set class or title)"
+        "rule 1 (B), windows[0] (Dialogs): the window variant has no condition (set class, title or path)"
     );
     let e = RuleSet::compile(&parse_rules(
         "[[rules]]\nexe = \"b.exe\"\n[[rules.windows]]\ntitle = \"x\"\n[[rules.windows]]\ntitle = { regex = \"(\" }\n",
@@ -258,4 +258,100 @@ fn a_skipped_untrusted_rule_with_variants_leaves_nothing_behind() {
     let e = layer.push_within(&rules[0], &budget).unwrap_err();
     assert!(matches!(e, RuleError::OverBudget { layer: false, .. }), "{e:?}");
     assert_eq!((layer.len(), layer.entries()), (0, 0));
+}
+
+// Alternatives: `{ any = [...] }`, `match = "any"` and conditions on the path of a variant.
+
+#[test]
+fn any_of_a_condition_matches_each_alternative() {
+    let rs = RuleSet::compile(&parse_rules(
+        "[[rules]]\nexe = \"chrome.exe\"\n[[rules.windows]]\nname = \"Video\"\n\
+         title = { any = [{ contains = \"YouTube\" }, { contains = \"Twitch\" }, \"Netflix\"] }\ntransparency = false\n",
+    ))
+    .unwrap();
+    assert_eq!(rs.len(), 4, "the rule and one flat rule per alternative");
+    for (title, video) in [("YouTube - Song", true), ("Twitch", true), ("netflix", true), ("Netflix - Show", false)] {
+        let o = rs.evaluate(&win("chrome.exe", "C", title));
+        assert_eq!(!o.transparency, video, "{title}");
+    }
+    // Every flat rule of the variant comes from it.
+    assert!((1..4).all(|i| rs.origin(i).is_some_and(|(_, o)| o.window == Some(0))));
+    // An `any` of the rule's own conditions, also nested in a list of conditions.
+    let rs = RuleSet::compile(&parse_rules(
+        "[[rules]]\nexe = \"a.exe\"\ntitle = [{ starts_with = \"A\" }, { any = [{ ends_with = \"1\" }, { ends_with = \"2\" }] }]\n\
+         action = \"float\"\n",
+    ))
+    .unwrap();
+    assert_eq!(rs.evaluate(&win("a.exe", "C", "A 2")).action, Some(RuleAction::Float));
+    assert_eq!(rs.evaluate(&win("a.exe", "C", "B 2")).action, None);
+    assert_eq!(rs.evaluate(&win("a.exe", "C", "A 3")).action, None);
+    // Written back as it was read.
+    let rules = parse_rules("[[rules]]\nexe = \"a.exe\"\ntitle = { any = [\"x\", { contains = \"y\" }] }\n");
+    assert!(toml::to_string(&rules[0]).unwrap().contains("[title]\nany = ["), "{}", toml::to_string(&rules[0]).unwrap());
+}
+
+#[test]
+fn match_any_needs_one_of_the_conditions() {
+    // A variant: its class or its title.
+    let rs = RuleSet::compile(&parse_rules(
+        "[[rules]]\nexe = \"app.exe\"\naction = \"tile\"\n[[rules.windows]]\nmatch = \"any\"\nclass = \"#32770\"\n\
+         title = { starts_with = \"Preferences\" }\naction = \"float\"\n",
+    ))
+    .unwrap();
+    assert_eq!(rs.evaluate(&win("app.exe", "#32770", "Save")).action, Some(RuleAction::Float));
+    assert_eq!(rs.evaluate(&win("app.exe", "Main", "Preferences - x")).action, Some(RuleAction::Float));
+    assert_eq!(rs.evaluate(&win("app.exe", "Main", "Editor")).action, Some(RuleAction::Tile));
+    // Both match: the same keys twice, the same outcome.
+    let o = rs.evaluate(&win("app.exe", "#32770", "Preferences"));
+    assert_eq!((o.action, o.matched.len()), (Some(RuleAction::Float), 3));
+    // The rule: its exe in any case, then one of its other conditions.
+    let rs = RuleSet::compile(&parse_rules(
+        "[[rules]]\nexe = \"app.exe\"\nmatch = \"any\"\nclass = \"Popup\"\ntitle = \"Palette\"\naction = \"float\"\n",
+    ))
+    .unwrap();
+    assert_eq!(rs.evaluate(&win("app.exe", "Popup", "x")).action, Some(RuleAction::Float));
+    assert_eq!(rs.evaluate(&win("app.exe", "Main", "Palette")).action, Some(RuleAction::Float));
+    assert_eq!(rs.evaluate(&win("other.exe", "Popup", "Palette")).action, None, "the exe must match");
+    assert_eq!(rs.evaluate(&win("app.exe", "Main", "x")).action, None);
+    // With `windows_match = "first"`, a variant that matches by two alternatives is one variant.
+    let rs = RuleSet::compile(&parse_rules(
+        "[[rules]]\nexe = \"app.exe\"\nwindows_match = \"first\"\n[[rules.windows]]\nmatch = \"any\"\nclass = \"D\"\ntitle = \"T\"\n\
+         workspace = \"A\"\n[[rules.windows]]\ntitle = \"T\"\nworkspace = \"B\"\n",
+    ))
+    .unwrap();
+    assert_eq!(rs.evaluate(&win("app.exe", "D", "T")).workspace, Some(WorkspaceRef::Name("A".into())));
+    assert_eq!(rs.evaluate(&win("app.exe", "X", "T")).workspace, Some(WorkspaceRef::Name("A".into())));
+}
+
+#[test]
+fn a_variant_can_narrow_by_the_path() {
+    let mut w = win("java.exe", "SunAwtFrame", "IDE");
+    w.path = r"C:\Program Files\JetBrains\IDEA\jbr\bin\java.exe".into();
+    let rs = RuleSet::compile(&parse_rules(
+        "[[rules]]\nexe = \"java.exe\"\naction = \"float\"\n[[rules.windows]]\npath = { contains = '\\JetBrains\\' }\n\
+         action = \"tile\"\n",
+    ))
+    .unwrap();
+    assert_eq!(rs.evaluate(&w).action, Some(RuleAction::Tile));
+    w.path = r"C:\Tools\Minecraft\java.exe".into();
+    assert_eq!(rs.evaluate(&w).action, Some(RuleAction::Float));
+    // The path alone is a condition of a variant.
+    assert!(RuleSet::compile(&parse_rules("[[rules]]\nexe = \"a.exe\"\n[[rules.windows]]\npath = \"x\"\n")).is_ok());
+}
+
+#[test]
+fn too_many_alternatives_are_an_error() {
+    let any = |n: usize| (0..n).map(|i| format!("\"t{i}\"")).collect::<Vec<_>>().join(", ");
+    // 8 × 8 = 64 flat rules of the rule are accepted (with the rule itself: not more).
+    let ok = format!("[[rules]]\nexe = \"a.exe\"\ntitle = [{{ any = [{}] }}, {{ any = [{}] }}]\n", any(8), any(8));
+    assert_eq!(RuleSet::compile(&parse_rules(&ok)).unwrap().len(), 64);
+    let too_many = format!("[[rules]]\nexe = \"a.exe\"\ntitle = [{{ any = [{}] }}, {{ any = [{}] }}]\n", any(9), any(8));
+    let e = RuleSet::compile(&parse_rules(&too_many)).unwrap_err();
+    assert!(matches!(e, RuleError::TooManyAlternatives { index: 0, .. }), "{e:?}");
+    // A pathological nesting is refused early, without building the combinations.
+    let deep = format!("[[rules]]\nexe = \"a.exe\"\ntitle = [{}]\n", vec![format!("{{ any = [{}] }}", any(10)); 12].join(", "));
+    assert!(matches!(RuleSet::compile(&parse_rules(&deep)), Err(RuleError::TooManyAlternatives { .. })));
+    // An empty `any` is an empty list.
+    let e = RuleSet::compile(&parse_rules("[[rules]]\nexe = \"a.exe\"\ntitle = { any = [] }\n")).unwrap_err();
+    assert!(matches!(e, RuleError::EmptyList { .. }), "{e:?}");
 }

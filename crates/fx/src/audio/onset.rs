@@ -203,6 +203,159 @@ impl OnsetDetector {
     }
 }
 
+/// The parts of the spectrum that [`BandOnsets`] watches, as ranges of the 16 bands: bass
+/// (40–260 Hz), mid (260 Hz–3.6 kHz) and treble (3.6–16 kHz), like the summaries of the
+/// analysis.
+pub const BAND_GROUPS: [std::ops::Range<usize>; 3] = [0..5, 5..12, 12..16];
+/// Shortest time between two onsets of a part, in seconds. Counted in whole hops, that is 4 hops
+/// (85 ms at 48 kHz): sixteenth notes up to about 175 BPM.
+pub const BAND_MIN_INTERVAL: f32 = 0.07;
+/// The dead zone of a band is this divided by the square root of its number of FFT bins, at
+/// least [`BAND_MIN_DEADZONE`]. The level of a band of few bins jitters a lot from hop to hop
+/// in a steady noise (one bin: about ±5 dB), of a wide band hardly: a narrow bass band of a
+/// noise must rise by about 12 dB to count, a treble band by about 1.2 dB.
+const BAND_NOISE: f32 = 0.2;
+/// Bands this far below the loudest band of the hop (30 dB) do not count: what rises there is
+/// the leakage of a loud sound in another part of the spectrum (the window of the FFT spreads
+/// every hit a little over all bands), not an instrument of its own.
+const BAND_RANGE: f32 = 0.5;
+/// The least dead zone of a band (about 1.2 dB).
+const BAND_MIN_DEADZONE: f32 = 0.02;
+/// How many deviations above the mean an onset of a part needs.
+const BAND_DEVIATIONS: f32 = 3.0;
+/// The least flux above the mean an onset of a part needs (the mean rise of its bands beyond
+/// their dead zones; 0.02 = 1.2 dB).
+const BAND_MIN_RISE: f32 = 0.02;
+/// The strongest flux of a part never falls below this.
+const BAND_MIN_PEAK: f32 = 0.08;
+
+/// The power of a band level (`0..=1` over -60..0 dB), relative to full scale.
+fn power(level: f32) -> f32 {
+    10f32.powf(6.0 * (level.clamp(0.0, 1.0) - 1.0))
+}
+
+/// The band level of a power ([`power`] reversed).
+fn unit(power: f32) -> f32 {
+    (power.max(1.0e-6).log10() / 6.0 + 1.0).clamp(0.0, 1.0)
+}
+
+/// The state of one part of the spectrum in [`BandOnsets`].
+#[derive(Debug, Clone)]
+struct Part {
+    mean: f32,
+    deviation: f32,
+    peak: f32,
+    candidate: Option<f32>,
+    since: f32,
+}
+
+impl Default for Part {
+    fn default() -> Self {
+        Self { mean: 0.0, deviation: 0.0, peak: BAND_MIN_PEAK, candidate: None, since: BAND_MIN_INTERVAL }
+    }
+}
+
+impl Part {
+    /// One hop with the flux `flux`, `dt` seconds after the previous one; the strength of an
+    /// onset that peaked at the previous hop.
+    fn push(&mut self, flux: f32, dt: f32) -> Option<f32> {
+        self.since = (self.since + dt).min(60.0);
+        self.peak = (self.peak * (-dt / PEAK_RELEASE_SECONDS).exp()).max(BAND_MIN_PEAK);
+        let mut found = None;
+        if let Some(c) = self.candidate {
+            if flux > c {
+                self.candidate = Some(flux);
+            } else {
+                self.candidate = None;
+                self.peak = self.peak.max(c);
+                found = Some((c / self.peak).clamp(0.0, 1.0));
+            }
+        }
+        let threshold = self.mean + (BAND_DEVIATIONS * self.deviation).max(BAND_MIN_RISE);
+        if found.is_none() && self.candidate.is_none() && flux > threshold && self.since >= BAND_MIN_INTERVAL {
+            self.candidate = Some(flux);
+            self.since = 0.0;
+        }
+        // Onsets themselves do not raise the threshold much.
+        let k = 1.0 - (-dt / STATS_SECONDS).exp();
+        let sample = flux.min(threshold);
+        self.mean += (sample - self.mean) * k;
+        self.deviation += ((sample - self.mean).abs() - self.deviation) * k;
+        found
+    }
+}
+
+/// Onset detection in the bass, the mids and the treble, for the `band` of the audio trace
+/// widget. The flux of a part is the mean rise of its bands (in the dB scale of the analysis,
+/// before the smoothing and the auto gain) over the higher of their two previous levels. A band
+/// counts only the power it gained beyond what its two neighbours lost (energy that moves to
+/// the next band, a tone with vibrato at a band edge or a gliding bass, is no onset), beyond a
+/// dead zone that grows for narrow bands ([`BAND_NOISE`], so that the jitter of a steady noise
+/// does not count); bands far below the loudest one ([`BAND_RANGE`]) do not count. An onset is
+/// a peak of this flux above its running mean plus [`BAND_DEVIATIONS`] running deviations (and
+/// at least [`BAND_MIN_RISE`]), at most one per [`BAND_MIN_INTERVAL`]; it is reported one hop
+/// late, at its peak, with its flux relative to the strongest of the part in the last seconds
+/// as strength.
+///
+/// Unlike [`OnsetDetector`] there are no rules for the beat: every clear rise of the part
+/// counts. In the bass that is a kick drum (also under a held bass note) or a bass note that
+/// rises clearly; in the mids a snare drum, a clap, a syllable, but also the click of a kick
+/// drum or a hi-hat that reaches down into the mids; in the treble the hi-hats (and the noise of
+/// a snare drum). The strength is relative to the strongest onset of the part, which a snare
+/// drum together with a hi-hat often sets: soft hi-hats then come out weak and need a higher
+/// `sensitivity` of the widget. Working on the levels before the smoothing, it is not blinded
+/// by the slow decay of the band levels (a hi-hat right after a snare drum).
+#[derive(Debug, Clone)]
+pub struct BandOnsets {
+    /// The dead zone of every band.
+    deadzone: [f32; BANDS],
+    prev: [[f32; BANDS]; 2],
+    parts: [Part; 3],
+}
+
+impl BandOnsets {
+    /// A detector for bands of `bins[k]` FFT bins each.
+    #[must_use]
+    pub fn new(bins: [usize; BANDS]) -> Self {
+        let deadzone = bins.map(|n| (BAND_NOISE / (n.max(1) as f32).sqrt()).max(BAND_MIN_DEADZONE));
+        Self { deadzone, prev: [[0.0; BANDS]; 2], parts: Default::default() }
+    }
+
+    /// Feeds the band levels of one hop (`0..=1` over the dB range of the analysis, before the
+    /// auto gain), `dt` seconds after the previous hop. Returns per part (bass, mid, treble) the
+    /// strength (`0..=1`) of an onset that peaked at the previous hop.
+    pub fn push(&mut self, bands: &[f32; BANDS], dt: f32) -> [Option<f32>; 3] {
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        let floor = bands.iter().copied().fold(0.0f32, f32::max) - BAND_RANGE;
+        // The rise of every band over the higher of its two previous levels, counting only the
+        // power it gained beyond what its neighbours lost: energy that merely moves to the next
+        // band (a tone with vibrato at a band edge, a gliding bass) is no onset.
+        let reference: [f32; BANDS] = std::array::from_fn(|k| self.prev[0][k].max(self.prev[1][k]));
+        let lost: [f32; BANDS] = std::array::from_fn(|k| (power(reference[k]) - power(bands[k])).max(0.0));
+        let rise: [f32; BANDS] = std::array::from_fn(|k| {
+            let neighbours = if k > 0 { lost[k - 1] } else { 0.0 } + if k + 1 < BANDS { lost[k + 1] } else { 0.0 };
+            let gained = (power(bands[k]) - power(reference[k]) - neighbours).max(0.0);
+            (unit(power(reference[k]) + gained) - reference[k] - self.deadzone[k]).max(0.0)
+        });
+        let flux = BAND_GROUPS.map(|group| {
+            let n = group.len().max(1) as f32;
+            if group.clone().map(|k| bands[k]).sum::<f32>() < SILENT_SUM {
+                return 0.0;
+            }
+            group.filter(|&k| bands[k] >= floor).map(|k| rise[k]).sum::<f32>() / n
+        });
+        self.prev = [*bands, self.prev[0]];
+        let [bass, mid, treble] = &mut self.parts;
+        [bass.push(flux[0], dt), mid.push(flux[1], dt), treble.push(flux[2], dt)]
+    }
+
+    /// Nothing but silence for `dt` seconds: the next sound rises from nothing.
+    pub fn silence(&mut self, dt: f32) {
+        let silent = [0.0; BANDS];
+        let _ = self.push(&silent, dt);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::audio::Analyzer;
@@ -363,5 +516,92 @@ mod tests {
         a.push(&clicks(1.0, 0.5, 0.8, 0.8, 0.0));
         assert!(a.frame().beats >= before + 2, "{} {before}", a.frame().beats);
         assert!(a.frame().raw_level > 0.0 || a.frame().level > 0.0);
+    }
+
+    /// Feeds `samples` in blocks of 480 and returns, per part (bass, mid, treble), the times of
+    /// its onsets from 1 s on.
+    fn band_onsets(samples: &[f32]) -> [Vec<f32>; 3] {
+        let mut a = Analyzer::new(RATE);
+        let mut out: [Vec<f32>; 3] = Default::default();
+        let mut counts = a.frame().band_beats;
+        for (i, block) in samples.chunks(480).enumerate() {
+            a.push(block);
+            let f = a.frame();
+            for g in 0..3 {
+                if f.band_beats[g] != counts[g] && i as f32 * 0.01 >= 1.0 {
+                    out[g].push(i as f32 * 0.01);
+                }
+            }
+            counts = f.band_beats;
+        }
+        out
+    }
+
+    /// Kick drums under a held bass note are onsets of the bass; hi-hats between them are onsets
+    /// of the treble and not of the bass or the mids (they are high-passed). The click of the
+    /// kick may reach the mids.
+    #[test]
+    fn band_onsets_find_kicks_under_a_held_bass_and_hi_hats() {
+        let mut noise = Noise(0x2545_f491);
+        let (mut prev, mut prev2) = (0.0, 0.0);
+        let samples: Vec<f32> = (0..RATE * 6)
+            .map(|i| {
+                let t = i as f32 / RATE as f32;
+                let in_beat = t % 0.5;
+                let kick = (2.0 * std::f32::consts::PI * (50.0 * in_beat + 2.1 * (1.0 - (-in_beat / 0.03).exp())))
+                    .sin()
+                    * (-in_beat / 0.15).exp();
+                let held = (2.0 * std::f32::consts::PI * 55.0 * t).sin();
+                let white = noise.next();
+                // Second difference: mostly above 5 kHz.
+                let hat = (white - 2.0 * prev + prev2) * (-((t + 0.25) % 0.5) / 0.03).exp();
+                (prev2, prev) = (prev, white);
+                0.4 * kick + 0.2 * held + 0.3 * hat
+            })
+            .collect();
+        let [bass, mid, treble] = band_onsets(&samples);
+        let on = |times: &[f32], offset: f32| times.iter().all(|t| ((t - offset).rem_euclid(0.5)) < 0.08);
+        assert!((9..=10).contains(&bass.len()), "one per kick: {bass:?}");
+        assert!(on(&bass, 0.0), "{bass:?}");
+        assert_eq!(treble.len(), 10, "one per hi-hat: {treble:?}");
+        assert!(on(&treble, 0.25), "{treble:?}");
+        assert!(on(&mid, 0.0), "the mids hear the click of a kick, not the hi-hats: {mid:?}");
+    }
+
+    /// Steady noise, a steady chord and silence make no band onsets.
+    #[test]
+    fn steady_sounds_make_no_band_onsets() {
+        for (seed, amplitude) in [(0xdead_beef, 0.3), (0x0bad_f00d, 0.02), (42, 1.0)] {
+            let mut noise = Noise(seed);
+            let samples: Vec<f32> = (0..RATE * 8).map(|_| amplitude * noise.next()).collect();
+            let found = band_onsets(&samples);
+            assert!(found.iter().all(|f| f.len() <= 1), "{amplitude}: {found:?}");
+        }
+        let chord: Vec<f32> = (0..RATE * 4)
+            .map(|i| {
+                let t = i as f32 / RATE as f32;
+                [55.0, 220.0, 277.0, 330.0, 4400.0]
+                    .iter()
+                    .map(|f| 0.1 * (2.0 * std::f32::consts::PI * f * t).sin())
+                    .sum()
+            })
+            .collect();
+        assert!(band_onsets(&chord).iter().all(Vec::is_empty), "{:?}", band_onsets(&chord));
+        assert!(band_onsets(&vec![0.0; RATE as usize * 3]).iter().all(Vec::is_empty));
+        // A pure tone with vibrato (5.5 Hz, 3 %) at a band edge moves its energy between two
+        // bands, inside a part (1164 Hz) and across parts (3.6 kHz): no onsets.
+        for f0 in [1164.0, 3600.0] {
+            let mut phase = 0.0f32;
+            let tone: Vec<f32> = (0..RATE * 6)
+                .map(|i| {
+                    let t = i as f32 / RATE as f32;
+                    phase +=
+                        2.0 * std::f32::consts::PI * f0 * (1.0 + 0.03 * (2.0 * std::f32::consts::PI * 5.5 * t).sin())
+                            / RATE as f32;
+                    0.2 * phase.sin()
+                })
+                .collect();
+            assert!(band_onsets(&tone).iter().all(Vec::is_empty), "{f0} Hz: {:?}", band_onsets(&tone));
+        }
     }
 }

@@ -1006,7 +1006,7 @@ fn run(
         while beat_at(beats + 1) <= t {
             beats += 1;
         }
-        trace.step(dt, &AudioInput { level: 0.7, raw_level: 0.6, beats, beat: 1.0 }, size);
+        trace.step(dt, &AudioInput { level: 0.7, raw_level: 0.6, beats, beat: 1.0, ..AudioInput::default() }, size);
         most = most.max(trace.len());
     }
     let mut segments = Vec::new();

@@ -665,6 +665,14 @@ pub struct WallpaperConfig {
     pub pause_on_lock: bool,
     /// Capture system audio for audio reactive wallpapers (and audio widgets).
     pub audio: bool,
+    /// The output device whose sound is captured: a part of its name as Windows shows it (e.g.
+    /// `"Speakers"` or `"USB"`, not case sensitive) or its full endpoint id; empty = the default
+    /// output device. `tesserac fx status` lists the names of the active output devices
+    /// (`audio.capture.devices`). It applies to everything audio reactive (one capture feeds
+    /// every wallpaper and widget). When no active output device matches, the default one is
+    /// captured and a warning is logged.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub audio_device: String,
     /// Widgets drawn over the wallpaper on chosen monitors, e.g. an audio trace that jumps with
     /// the music like a heart monitor.
     pub widgets: Vec<crate::widget::WallpaperWidget>,
@@ -689,6 +697,7 @@ impl Default for WallpaperConfig {
             pause_when_covered: true,
             pause_on_lock: true,
             audio: true,
+            audio_device: String::new(),
             widgets: Vec::new(),
         }
     }

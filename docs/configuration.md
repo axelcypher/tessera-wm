@@ -697,6 +697,7 @@ shown next.
 | `exe` | matcher |  | Condition on the executable file name, e.g. `firefox.exe`. |
 | `follow` | bool |  | Switch to the target workspace when the window opens there. |
 | `geometry` | Geometry |  | Fixed geometry for floating windows (implies `action = "float"` if no action is set; with `action = "manage"` the window floats even where the heuristics would ignore it). |
+| `match` | `"all"` \| `"any"` | `"all"` | How the rule's `class`, `title` and `path` conditions combine: all must match, or one is enough. The `exe` must match in any case. See [Alternatives](#alternatives-any). |
 | `monitor` | name or index |  | Monitor the window is placed on (index or configured monitor name). |
 | `name` | string |  | Optional human readable name, used in logs and the settings UI. |
 | `options` | list of `"tray-and-multi-window"` \| `"object-name-change"` \| `"layered"` \| `"slow-start"` \| `"border-overflow"` |  | Compatibility options for applications with unusual window behaviour. |
@@ -708,15 +709,16 @@ shown next.
 | `title` | matcher |  | Condition on the window title. |
 | `titlebar` | bool |  | Keep the title bar (`false` removes it while the window is managed, like komorebi's `remove_titlebar_applications`; `toggle-title-bars` switches the removal on and off). |
 | `transparency` | bool |  | Allow unfocused-window transparency for this window. |
-| `windows` | list of window variants |  | Windows of the application that behave differently, narrowed down by their `title` or `class`. See [Window variants](#window-variants). |
+| `windows` | list of window variants |  | Windows of the application that behave differently, narrowed down by their `title`, `class` or `path`. See [Window variants](#window-variants). |
 | `windows_match` | `"all"` \| `"first"` | `"all"` | Which window variants apply to a window that several of them match: all of them, in order, or only the first. |
 | `workspace` | name or index |  | Workspace the window is placed on (name or index on the target monitor). |
 
 ### Window variants
 
 `[[rules.windows]]` entries narrow the rule down to some of its windows and change what they do.
-A variant has a `title` and/or a `class` condition of its own (at least one), which is added to
-the rule's conditions, and any of the keys `action`, `workspace`, `monitor`, `enforce`, `slot`,
+A variant has a `title`, `class` and/or `path` condition of its own (at least one), which is
+added to the rule's conditions (`match = "any"`: one of the variant's conditions is enough), and
+any of the keys `action`, `workspace`, `monitor`, `enforce`, `slot`,
 `stack`, `geometry`, `sticky`, `scratchpad`, `follow`, `transparency`, `border`, `titlebar`,
 `options` and `name`. Every key the variant does not set comes from the rule.
 
@@ -785,7 +787,37 @@ result behaves the same.
 | `starts_with` | string |  | The value starts with this string. |
 
 * a list of matchers that must all match, e.g.
-  `title = [{ contains = "Meeting" }, { starts_with = "Zoom", negate = true }]`.
+  `title = [{ contains = "Meeting" }, { starts_with = "Zoom", negate = true }]`;
+* `{ any = [...] }`: at least one of the matchers must match, e.g.
+  `title = { any = [{ contains = "YouTube" }, { contains = "Twitch" }, "Netflix"] }`.
+
+### Alternatives (`any`)
+
+Conditions on *one* property offer alternatives with `{ any = [...] }` (see above; lists and
+`any` can be nested). Conditions on *different* properties all have to match by default;
+`match = "any"` makes one of them enough:
+
+```toml
+[[rules]]
+exe = "app.exe"
+action = "tile"
+
+  [[rules.windows]]
+  # Its dialogs by their class, or its settings window by its title.
+  match = "any"
+  class = "#32770"
+  title = { starts_with = "Preferences" }
+  action = "float"
+```
+
+In a rule, `match = "any"` concerns its `class`, `title` and `path`: the `exe` must match in any
+case (`exe = "app.exe"`, `match = "any"`, `class = "Popup"`, `title = "Palette"` are the popups
+and the palette of that application). In a window variant it concerns the variant's own
+conditions; the rule's conditions must match in any case.
+
+Tessera turns alternatives into rules of their own (one per alternative, in the place of the rule
+or variant), so a window that two alternatives match gets the same settings twice. A rule with
+its variants may make at most 64 such rules; `tesserac check` reports a rule with more (split it).
 
 Regular expressions use the [regex](https://docs.rs/regex) syntax and are case-insensitive unless
 `case_sensitive = true`.
@@ -902,6 +934,15 @@ Tessera places a window, and stacks it, in these cases:
 These do not place the window, so it keeps its tile: restoring it from the minimized state,
 its return from another virtual desktop, `toggle-float` back to tiling, a reload of the
 configuration, and your own commands (`move-to-workspace`, `unstack`, ...).
+
+**Minimizing keeps stacks**, with or without a group. A window you minimize out of a stack
+returns into that stack when you restore it: at its former place, in front and focused. If you
+moved the stack meanwhile (`move`, `move-to-workspace`, dragging it to another monitor), the
+window follows it. It joins the first former stack mate that is still tiled, also one you have
+given a tile of its own meanwhile. It gets a tile of its own, at its former position, only if
+none of them is tiled any more (closed, minimized or floating), or if they are on a workspace
+without tiling (it draws no stackbars). Tessera remembers the stack across a restart. A window
+that had a tile of its own returns to a tile of its own.
 
 ### Geometry and sticky windows
 
@@ -1302,6 +1343,7 @@ that do not apply to a widget's type are ignored.
 | `corner_radius` | number |  | Corner radius of the widget's background, border and highlight (0–100; default: `bar.widget_corner_radius`). |
 | `critical` | number |  | Critical threshold in percent for `cpu`, `memory`, `disk`, `gpu` (at or above) and `battery` (at or below). |
 | `empty_format` | string |  | `workspaces`: format of empty workspaces (default: `format`). |
+| `fallback` | `"hide"` \| `"title"` |  | `lyrics`: what it shows while a track has no synchronized lyrics: nothing (the default) or artist and title, muted. |
 | `font_family` | string |  | Text font of this widget (default: `bar.font_family`; icons keep `icon_font_family`). |
 | `font_size` | number |  | Text and icon size of this widget in logical pixels (4–72; default: `bar.font_size`). |
 | `font_weight` | 1–1000 or a name |  | `400` normal, `700` bold, or `"thin"`, `"extra-light"`, `"light"`, `"normal"`, `"medium"`, `"semi-bold"`, `"bold"`, `"extra-bold"`, `"black"` (default: normal). |
@@ -1318,22 +1360,26 @@ that do not apply to a widget's type are ignored.
 | `latitude` | number |  | `weather`: latitude of the place in degrees (with `longitude`, instead of `location`). |
 | `location` | string |  | `weather`: a place name, looked up once with Open-Meteo's geocoding (e.g. `"Berlin"`). |
 | `longitude` | number |  | `weather`: longitude of the place in degrees. |
+| `lyrics_dir` | string |  | `lyrics`: a folder with `.lrc` files named `Artist - Title.lrc` or `Title.lrc`; they win over the cache and LRCLIB. |
 | `margin` | number |  | Extra space on both sides of the widget, outside its background (0–100). |
-| `max_length` | integer |  | Truncate the text to this many characters (an ellipsis is added). |
+| `max_length` | integer |  | Truncate the text to this many characters (an ellipsis is added). `lyrics` keeps the end of a long line instead (default 60). |
 | `menu` | list of entries |  | `power`: the entries of the menu (default: lock, sleep, sign out, restart, shut down). An entry is a built-in action — `"lock"`, `"sleep"`, `"hibernate"`, `"sign-out"`, `"restart"`, `"shut-down"`, `"display-off"` or `"separator"` — or a table `{ label, action, command, confirm }` with a `label` and either an `action` or a `command` (any `tesserac` command), and `confirm = true/false` to ask first (or not). |
 | `offline_label` | string |  | `workspaces`, `layout`, `title`: text shown while the window manager is not running (`""` hides the widget). |
+| `offset_ms` | integer |  | `lyrics`: shifts the lyrics in time in milliseconds (-10000 to 10000; default 0); positive values show the words later. |
 | `on_click` | action or list of actions |  | Action(s) on a left click, replacing the built-in behaviour (see below). |
 | `on_middle_click` | action or list of actions |  | Action(s) on a middle click. |
 | `on_right_click` | action or list of actions |  | Action(s) on a right click. |
 | `on_scroll_down` | action or list of actions |  | Action(s) when scrolling down over the widget. |
 | `on_scroll_up` | action or list of actions |  | Action(s) when scrolling up over the widget. |
+| `online` | bool |  | `lyrics`: look lyrics up on LRCLIB, sending title, artist, album and length of the track to lrclib.net (default `true`; see [bar.md](bar.md#lyrics-05-s)). |
 | `padding` | number |  | Horizontal space inside the widget's cells (0–100; default: `bar.widget_padding`). |
 | `path` | string |  | `disk`: the drive or folder to report (default `C:\`). |
 | `populated_format` | string |  | `workspaces`: format of workspaces with windows (default: `format`). |
+| `reveal` | `"word"` \| `"line"` |  | `lyrics`: build the line up word by word as it is sung (the default) or show each line whole. |
 | `scope` | `"all"` \| `"monitor"` \| `"workspace"` |  | `taskbar`: every window (the default), the windows on the bar's monitor, or those of its focused workspace (see [bar.md](bar.md#taskbar)). |
 | `step` | integer |  | `volume`, `microphone`, `brightness`: percentage points per scroll step, over the widget and over its slider (1–100; default 2, brightness 5). |
 | `tooltip` | string |  | Tooltip format (same placeholders as `format`; a strftime format for `clock`). |
-| `type` | `"workspaces"` \| `"layout"` \| `"title"` \| `"clock"` \| `"cpu"` \| `"memory"` \| `"disk"` \| `"network"` \| `"battery"` \| `"volume"` \| `"media"` \| `"keyboard-layout"` \| `"uptime"` \| `"custom"` \| `"text"` \| `"separator"` \| `"power"` \| `"microphone"` \| `"wifi"` \| `"bluetooth"` \| `"brightness"` \| `"gpu"` \| `"weather"` \| `"tray"` \| `"taskbar"` |  | Widget type; may be omitted when the widget name is a type. |
+| `type` | `"workspaces"` \| `"layout"` \| `"title"` \| `"clock"` \| `"cpu"` \| `"memory"` \| `"disk"` \| `"network"` \| `"battery"` \| `"volume"` \| `"media"` \| `"lyrics"` \| `"keyboard-layout"` \| `"uptime"` \| `"custom"` \| `"text"` \| `"separator"` \| `"power"` \| `"microphone"` \| `"wifi"` \| `"bluetooth"` \| `"brightness"` \| `"gpu"` \| `"weather"` \| `"tray"` \| `"taskbar"` |  | Widget type; may be omitted when the widget name is a type. |
 | `units` | `"metric"` \| `"imperial"` |  | `weather`: °C and km/h (the default) or °F and mph. |
 | `warning` | number |  | Warning threshold in percent (as `critical`). |
 | `week_numbers` | bool |  | `clock`: show ISO week numbers in the calendar popup (default `false`). |
@@ -1360,6 +1406,7 @@ packages and their parameters.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `audio` | bool | `true` | Capture system audio for audio reactive wallpapers (and audio widgets). |
+| `audio_device` | string | `""` | The output device whose sound is captured: a part of its name (case does not matter) or its endpoint id; empty = the default device. `tesserac fx status` lists the active output devices (`audio.capture.devices`). Global for every audio reactive wallpaper and widget; without a match the default device is captured (see [wallpapers.md](wallpapers.md)). |
 | `default` | string | `"aurora"` | Wallpaper used for monitors without an explicit assignment. |
 | `directories` | list of string | `[]` | Additional directories searched for wallpaper packages. |
 | `enabled` | bool | `false` | Show animated wallpapers. |
@@ -1445,6 +1492,8 @@ silence_timeout = 4.0
 | `amplitude` | number | `0.12` | *audio-trace*: the largest displacement of the dot, as a fraction of the monitor height (0–0.5). |
 | `mode` | `"beat"` or `"level"` | `"beat"` | *audio-trace*: a heart beat pulse per beat, or the dot follows the loudness. |
 | `sensitivity` | number | `0.5` | *audio-trace*: 0–1; higher reacts to weaker beats and draws taller pulses. |
+| `band` | `"all"`, `"bass"`, `"mid"` or `"treble"` | `"all"` | *audio-trace*: the part of the sound that drives the line; with a band, every clear rise in that band is a beat (`"bass"`: kick drums, `"treble"`: hi-hats, best with `sensitivity` 0.7-0.8). |
+| `smoothing` | number | `0.0` | *audio-trace*: 0–1; extra smoothing of the loudness that `mode = "level"` and the jitter follow (time constant up to 0.5 s). |
 | `jitter` | number | `0.1` | *audio-trace*: 0–1; unrest of the line with the loudness between beats. |
 | `silence_threshold` | number | `0.08` | *audio-trace*: loudness below which it counts as silence (0–1 over −60–0 dBFS). |
 | `silence_timeout` | number | `4.0` | *audio-trace*: seconds of silence until no new line is drawn (1–30; 3–5 look best). |

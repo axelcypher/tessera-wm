@@ -81,8 +81,10 @@ pub(crate) fn widget_of(table: &Value) -> WallpaperWidget {
         speed: field(table, "speed").unwrap_or(d.speed),
         amplitude: field(table, "amplitude").unwrap_or(d.amplitude),
         mode: field(table, "mode").unwrap_or(d.mode),
+        band: field(table, "band").unwrap_or(d.band),
         sensitivity: field(table, "sensitivity").unwrap_or(d.sensitivity),
         jitter: field(table, "jitter").unwrap_or(d.jitter),
+        smoothing: field(table, "smoothing").unwrap_or(d.smoothing),
         silence_threshold: field(table, "silence_threshold").unwrap_or(d.silence_threshold),
         silence_timeout: field(table, "silence_timeout").unwrap_or(d.silence_timeout),
         color: field(table, "color").unwrap_or(d.color),
@@ -143,7 +145,7 @@ fn slider(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: f32, range: (
         .logarithmic(logarithmic)
         .max_decimals(2)
         .suffix(suffix);
-    let resp = ui.add(slider);
+    let resp = widgets::add_value(ui, widgets::is_unset(ctx, path), slider);
     if resp.changed() && v.to_bits() != current.to_bits() {
         ctx.set(path, rounded(v, 3));
     }
@@ -152,12 +154,18 @@ fn slider(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: f32, range: (
     }
 }
 
-/// The range of the values from 0 to 1 (glow, opacity, sensitivity, jitter, silence threshold).
+/// The range of the values from 0 to 1 (glow, opacity, sensitivity, jitter, smoothing, silence
+/// threshold).
 const UNIT: (f32, f32) = (0.0, 1.0);
+
+/// The choices of `band`: value and label.
+const BAND_CHOICES: &[(&str, &str)] =
+    &[("all", "the whole spectrum"), ("bass", "the bass"), ("mid", "the mids"), ("treble", "the treble")];
 
 /// A combo box of fixed choices stored as text.
 fn choice(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &str, options: &[(&str, &str)]) {
     let shown = options.iter().find(|(v, _)| *v == current).map_or(current, |(_, label)| *label);
+    let shown = widgets::value_text(shown, widgets::is_unset(ctx, path));
     widgets::combo(path).selected_text(shown).width(200.0).show_ui(ui, |ui| {
         for (value, label) in options {
             if ui.selectable_label(*value == current, *label).clicked() && *value != current {
@@ -542,11 +550,14 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
                 let mut pos = w.position;
                 let mut changed = false;
                 let mut stopped = false;
+                let unset = widgets::is_unset(ctx, &p);
                 ui.horizontal(|ui| {
                     for (v, axis) in pos.iter_mut().zip(["x", "y"]) {
                         let before = *v;
                         // Outside 0–1 is off the monitor; a value outside the range stays until edited.
-                        let resp = ui.add(
+                        let resp = widgets::add_value(
+                            ui,
+                            unset,
                             egui::DragValue::new(v)
                                 .range(POSITION_RANGE.0..=POSITION_RANGE.1)
                                 .clamp_existing_to_range(false)
@@ -577,20 +588,26 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             |ui, ctx| {
                 let named = w.direction.name();
                 let shown = named.map_or_else(|| format!("{}°", w.direction.degrees()), str::to_owned);
-                widgets::combo((path, "direction")).selected_text(shown).show_ui(ui, |ui| {
-                    for name in ["left", "right", "up", "down"] {
-                        if ui.selectable_label(named == Some(name), name).clicked() && named != Some(name) {
-                            ctx.set(&p, Value::String(name.to_owned()));
+                let unset = widgets::is_unset(ctx, &p);
+                widgets::combo((path, "direction")).selected_text(widgets::value_text(shown, unset)).show_ui(
+                    ui,
+                    |ui| {
+                        for name in ["left", "right", "up", "down"] {
+                            if ui.selectable_label(named == Some(name), name).clicked() && named != Some(name) {
+                                ctx.set(&p, Value::String(name.to_owned()));
+                            }
                         }
-                    }
-                    if ui.selectable_label(named.is_none(), "angle").clicked() && named.is_some() {
-                        ctx.set(&p, Value::Float(f64::from(w.direction.degrees())));
-                    }
-                });
+                        if ui.selectable_label(named.is_none(), "angle").clicked() && named.is_some() {
+                            ctx.set(&p, Value::Float(f64::from(w.direction.degrees())));
+                        }
+                    },
+                );
                 if let TraceDirection::Degrees(_) = w.direction {
                     let before = w.direction.degrees();
                     let mut deg = before;
-                    let resp = ui.add(
+                    let resp = widgets::add_value(
+                        ui,
+                        unset,
                         egui::DragValue::new(&mut deg)
                             .range(0.0..=359.9)
                             .clamp_existing_to_range(false)
@@ -663,6 +680,23 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             None,
             |ui, ctx| choice(ui, ctx, &p, mode, &[("beat", "the beat (heart beats)"), ("level", "the loudness")]),
         );
+        let p = path.key("band");
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &p,
+            "Listens to",
+            Some(
+                "Which part of the sound drives the line. A band pulses on every clear rise in it: bass on kick \
+                 drums, mids on snares and claps (and the click of a kick), treble on hi-hats. The whole spectrum \
+                 uses the beat detection of the analysis.",
+            ),
+            Some(
+                "Bass is 40–260 Hz, mids 260 Hz–3.6 kHz, treble 3.6–16 kHz. For the treble a sensitivity of 0.7–0.8 \
+                 is recommended (soft hi-hats come out weak); a bass line of its own pulses only in part.",
+            ),
+            |ui, ctx| choice(ui, ctx, &p, w.band.as_str(), BAND_CHOICES),
+        );
         let p = path.key("sensitivity");
         widgets::row_with_help(
             ui,
@@ -682,6 +716,16 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             Some("A little unrest of the line with the loudness between beats; 0 = flat."),
             None,
             |ui, ctx| slider(ui, ctx, &p, w.jitter, UNIT, ""),
+        );
+        let p = path.key("smoothing");
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &p,
+            "Smoothing",
+            Some("Calms the loudness that the line follows (loudness mode and jitter); 0 = none, 1 = half a second."),
+            None,
+            |ui, ctx| slider(ui, ctx, &p, w.smoothing, UNIT, ""),
         );
         let p = path.key("silence_threshold");
         widgets::row_with_help(
@@ -726,6 +770,7 @@ mod tests {
     use super::*;
     use crate::ui::test_support::{doc, render, shows, snapshot};
     use crate::ui::widgets::{Live, UiState};
+    use tessera_config::widget::TraceBand;
 
     /// C6/C12: the sliders cover the ranges the configuration allows and nothing is clamped by
     /// showing it: allowed values beyond the old slider ends (speed 1.5, thickness 15, dot size
@@ -852,5 +897,40 @@ mod tests {
         trace.segments(PREVIEW_MONITOR, &mut segments);
         assert_eq!(trace.state(), TraceState::Drawing);
         assert_eq!(polylines(&segments).len(), 1, "one connected line");
+    }
+
+    /// `band` and `smoothing` are read from the table, edited in the music settings and used by
+    /// the preview: with every band the made-up beat makes the line jump.
+    #[test]
+    fn band_and_smoothing_are_edited_and_previewed() {
+        let table: Value = toml::from_str::<Table>("band = \"treble\"\nsmoothing = 0.3\n").map(Value::Table).unwrap();
+        let w = widget_of(&table);
+        assert_eq!((w.band, w.smoothing), (TraceBand::Treble, 0.3));
+        let bad: Value = toml::from_str::<Table>("band = \"sub\"\n").map(Value::Table).unwrap();
+        assert_eq!(widget_of(&bad).band, TraceBand::All, "an unknown band falls back to the default");
+        assert!(TraceBand::ALL.iter().all(|b| BAND_CHOICES.iter().any(|(v, _)| *v == b.as_str())), "every band");
+
+        let mut d = doc("[[wallpaper.widgets]]\nkind = \"audio-trace\"\nband = \"bass\"\n");
+        let texts = render(&mut d, &mut UiState::default(), &Live::default(), editor);
+        for shown in ["Listens to", "the bass", "Smoothing"] {
+            assert!(shows(&texts, shown), "{shown}: {texts:?}");
+        }
+        assert!(!d.is_dirty());
+
+        for band in TraceBand::ALL {
+            let widget = WallpaperWidget { band, smoothing: 0.5, ..WallpaperWidget::default() };
+            let mut trace = Trace::new(TraceSettings::from_widget(&widget));
+            let mut t = 0.0;
+            for _ in 0..120 {
+                t += 1.0 / 30.0;
+                trace.step(1.0 / 30.0, &simulated_input(t), PREVIEW_MONITOR);
+            }
+            // The highest point of the line (the baseline is at y = 540, the amplitude 0.12).
+            let mut segments = Vec::new();
+            trace.segments(PREVIEW_MONITOR, &mut segments);
+            let top = segments.iter().map(|s| s[1].min(s[3])).fold(f32::MAX, f32::min);
+            let highest = (540.0 - top) / (0.12 * 1080.0);
+            assert!(highest > 0.5, "{band:?}: the line jumps ({highest})");
+        }
     }
 }

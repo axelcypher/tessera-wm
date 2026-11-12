@@ -35,7 +35,7 @@ const LANDSCAPE: [f32; 2] = [1920.0, 1080.0];
 const PORTRAIT: [f32; 2] = [1080.0, 1920.0];
 
 fn music(beats: u32) -> AudioInput {
-    AudioInput { level: 0.7, raw_level: 0.6, beats, beat: 1.0 }
+    AudioInput { level: 0.7, raw_level: 0.6, beats, beat: 1.0, ..AudioInput::default() }
 }
 
 fn silence(beats: u32) -> AudioInput {

@@ -37,7 +37,7 @@ const LANDSCAPE: [f32; 2] = [1920.0, 1080.0];
 const PORTRAIT: [f32; 2] = [1080.0, 1920.0];
 
 fn music(beats: u32) -> AudioInput {
-    AudioInput { level: 0.7, raw_level: 0.6, beats, beat: 1.0 }
+    AudioInput { level: 0.7, raw_level: 0.6, beats, beat: 1.0, ..AudioInput::default() }
 }
 
 fn silence(beats: u32) -> AudioInput {
@@ -361,7 +361,13 @@ fn widget_and_line(
         widgets.update(now, &audio);
         let dt = last.map_or(0.0, |l| now.saturating_duration_since(l).as_secs_f32());
         last = Some(now);
-        let input = AudioInput { level: audio.level, raw_level: audio.raw_level, beats: audio.beats, beat: audio.beat };
+        let input = AudioInput {
+            level: audio.level,
+            raw_level: audio.raw_level,
+            beats: audio.beats,
+            beat: audio.beat,
+            ..AudioInput::default()
+        };
         trace.step(dt, &input, size);
     }
     let (mut capsules, mut draws) = (Vec::new(), Vec::new());

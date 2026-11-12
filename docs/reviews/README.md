@@ -20,6 +20,7 @@ abgelegt und begründet die vergebene Note.
 | 1 – tessera-core (Nachprüfung: nur `manage` erzwingt, Drag-Bilder, kurzlebige Fenster) | 11 | 8.8 | **bestanden** | [phase-1-attempt-11.md](phase-1-attempt-11.md) |
 | 1 – tessera-core (Nachtrag, kurz: eigene Layouts mit Zeilen, Resize eigener Layouts) | 12 | 8.9 | **bestanden** | [phase-1-attempt-12.md](phase-1-attempt-12.md) |
 | 1 – tessera-core (Nachtrag, kurz: Regel `scratchpad = true`) | 13 | 8.9 | **bestanden** | [phase-1-attempt-13.md](phase-1-attempt-13.md) |
+| 1 – tessera-core (Nachtrag, kurz: Minimieren erhält Stacks) | 14 | 8.9 | **bestanden** | [phase-1-attempt-14.md](phase-1-attempt-14.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 2 | 8.0 | nicht bestanden | [phase-2-attempt-2.md](phase-2-attempt-2.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | vorläufig angenommen (Entscheidung des Auftraggebers) | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
@@ -49,6 +50,7 @@ abgelegt und begründet die vergebene Note.
 | 4 – Statusleiste tessera-bar (Nachprüfung: P4v5-N1) | 6 | 8.9 | **bestanden** | [phase-4-attempt-6.md](phase-4-attempt-6.md) |
 | 4 – Statusleiste tessera-bar (Nachtrag, kurz: Widget `taskbar`, `focus-window`) | 7 | 8.8 | **bestanden** | [phase-4-attempt-7.md](phase-4-attempt-7.md) |
 | 4 – Statusleiste tessera-bar (Nachprüfung, kurz: P4v7-N1 bis N3) | 8 | 8.9 | **bestanden** | [phase-4-attempt-8.md](phase-4-attempt-8.md) |
+| 4 – Statusleiste tessera-bar (Nachtrag, kurz: Widget `lyrics`, synchronisierte Liedtexte) | 9 | 8.8 | **bestanden** | [phase-4-attempt-9.md](phase-4-attempt-9.md) |
 | 5 – Animierte Wallpaper und RGB | 1 | 7.1 | nicht bestanden | [phase-5-attempt-1.md](phase-5-attempt-1.md) |
 | 5 – Animierte Wallpaper und RGB | 2 | 8.5 | **bestanden** | [phase-5-attempt-2.md](phase-5-attempt-2.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: QMK, Roccat, Corsair, HID, Szenen) | 3 | 8.2 | nicht bestanden | [phase-5-attempt-3.md](phase-5-attempt-3.md) |
@@ -71,6 +73,8 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung (Nachtrag: Politur der gesamten Oberfläche) | 9 | 8.7 | **bestanden** | [phase-6-attempt-9.md](phase-6-attempt-9.md) |
 | 6 – Einstellungsanwendung (Nachprüfung: N1–N10, Gestaltung wie Scry, kompakt) | 10 | 8.7 | **bestanden** | [phase-6-attempt-10.md](phase-6-attempt-10.md) |
 | 6 – Einstellungsanwendung (Nachprüfung: P6v10-N1 bis N8, Längen mit Einheit) | 11 | 8.8 | **bestanden** | [phase-6-attempt-11.md](phase-6-attempt-11.md) |
+| 6 – Einstellungsanwendung (Nachtrag: appweites Design – nicht gesetzt, Pflichtfelder, Mehr-Optionen, Akkordeons, Zeilenhöhen) | 12 | 8.7 | **bestanden** | [phase-6-attempt-12.md](phase-6-attempt-12.md) |
+| 6 – Einstellungsanwendung (Nachprüfung: P6v12-M1, P6v12-N1 bis N3) | 13 | 8.9 | **bestanden** | [phase-6-attempt-13.md](phase-6-attempt-13.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
@@ -91,6 +95,8 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v3-N1 bis N3) | 4 | 8.9 | **bestanden** | [phase-9-attempt-4.md](phase-9-attempt-4.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: P9v4-N1/N2) | 5 | 8.9 | **bestanden** | [phase-9-attempt-5.md](phase-9-attempt-5.md) |
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v5-N1/N2) | 6 | 9.0 | **bestanden** | [phase-9-attempt-6.md](phase-9-attempt-6.md) |
+| 9 – Wallpaper-Widgets (Nachtrag, kurz: `band`, `smoothing`, `[wallpaper] audio_device`) | 7 | 8.3 | nicht bestanden | [phase-9-attempt-7.md](phase-9-attempt-7.md) |
+| 9 – Wallpaper-Widgets (Nachprüfung: P9v7-N1 bis N4) | 8 | 8.8 | **bestanden** | [phase-9-attempt-8.md](phase-9-attempt-8.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
@@ -116,9 +122,25 @@ abgelegt und begründet die vergebene Note.
 | 14 – Automatische Updates (Nachtrag: P14v2-M1, N1, N2) | 3 | 8.8 | **bestanden** | [phase-14-attempt-3.md](phase-14-attempt-3.md) |
 | 15 – App-Regeln: Fenstervarianten und App-Seite | 1 | 8.75 | **bestanden** | [phase-15-attempt-1.md](phase-15-attempt-1.md) |
 | 15 – App-Regeln (Nachprüfung: P15-M1, P15-N1 bis N5) | 2 | 9.1 | **bestanden** | [phase-15-attempt-2.md](phase-15-attempt-2.md) |
+| 15 – App-Regeln (Nachtrag: ODER-Bedingungen, Pfad in Varianten, App-Icons) | 3 | 8.98 | **bestanden** | [phase-15-attempt-3.md](phase-15-attempt-3.md) |
+| 15 – App-Regeln (Nachprüfung: P15v3-M1, P15v3-N1/N2) | 4 | 8.83 | **bestanden** | [phase-15-attempt-4.md](phase-15-attempt-4.md) |
+| 15 – App-Regeln (Nachprüfung: P15v4-M1, P15v4-N1) | 5 | 9.35 | **bestanden** | [phase-15-attempt-5.md](phase-15-attempt-5.md) |
 
-## Offene Punkte (Stand 10.11.2026)
+## Offene Punkte (Stand 12.11.2026)
 
+- **Phase 4, Nachtrag Widget `lyrics` (Versuch 9):** Mit 8.8 bestanden. P4v9-N1 bis N6 (alle
+  niedrig: winzige Wiedergaberaten, absurde LRC-Zeitstempel, spät gemeldete Titellänge, Abfragen
+  im Pausenzustand, fehlende Tests für Anzeige und Validierung, Doku-Kleinigkeiten und Tooltip bei
+  Netzfehlern) sind vor dem Commit `ce9cb5d` behoben, nicht nachgeprüft; die Fälle der
+  Review-Tests stehen jetzt als Regressionstests in `lyrics.rs`, `lrc.rs`, `widget.rs` und
+  `validate.rs`. Live-Test mit echten Playern steht aus.
+- **Phase 9, Nachtrag `band`, `smoothing`, `[wallpaper] audio_device` (Versuche 7/8):** Versuch 7
+  mit 8.3 nicht bestanden (P9v7-N1: Band-Beats auf geglätteten Pegeln verpasst), nach dem Umbau
+  (Band-Onsets in der Analyse) Versuch 8 mit 8.8 bestanden. P9v8-N1 bis N4 (alle niedrig: leise
+  Hi-Hats ehrlich dokumentiert, Vibrato an Bandkanten pulst nicht mehr, Offbeat-Bass-Aussage
+  korrigiert, Gerät bleibt bei kurz unlesbarem Namen) danach behoben, nicht nachgeprüft; die
+  Review-Tests laufen als `crates/fx/tests/review_p9a7.rs` und `review_p9a8.rs`. Live-Test mit
+  echtem Loopback-Audio und echten Geräten steht aus.
 - **Phase 14 (Automatische Updates):** Bestanden (Versuch 2: 8.8, Nachtrag Versuch 3: 8.8).
   P14-H1, N1–N3, P14v2-M1, N1, N2 behoben und nachgeprüft. P14-N4 teilweise (ohne Test:
   `WinHttp::download`, Balloon-Klick, CLI-Ablauf). P14-M1: das Repository ist privat; die Doku
@@ -217,6 +239,13 @@ abgelegt und begründet die vergebene Note.
   `scratchpad`-Regel zählt), P1v13-N2 (`focus-app` und die Taskleiste zeigen ein verstecktes
   Scratchpad-Fenster wie `toggle-scratchpad`) und P1v13-N3 (dokumentiert, `tesserac check` warnt
   vor `enforce`). Die Tests des Reviewers stehen in `crates/core/src/wm/tests_p1v13.rs`.
+- **Nachtrag am 11.11.2026:** Minimieren erhält Stacks. Ein aus einem Stapel minimiertes Fenster
+  kommt beim Wiederherstellen in den Stapel zurück, auch nach einem Neustart und wenn der Stapel
+  inzwischen verschoben wurde. Phase 1, Versuch 14, kurzes Review (8.9, bestanden; geprüft wurden
+  die uncommitteten Änderungen). Behoben: P1v14-N1 (ein Park-Snapshot gilt nur noch, solange ein
+  Partner aus ihm auf dem Workspace gekachelt ist; sonst folgt das Fenster seinem Stapel) und
+  P1v14-N2 (`forget` entfernt geschlossene Fenster aus den `stack`-Listen). Die Tests des
+  Reviewers stehen in `crates/core/src/wm/tests_p1v14.rs`.
 - **Nachtrag am 03.11.2026 (Meldung des Auftraggebers):** Ein Neuladen mit geänderten `[[rules]]`
   verwaltet sichtbare, bisher ignorierte Fenster sofort (Claude Desktop mit
   `options = ["layered"]`); mit `unmanage` herausgenommene bleiben draußen. Phase 3, Versuch 11,
@@ -644,6 +673,18 @@ abgelegt und begründet die vergebene Note.
   verwarf die Aktion des Apps in den Hinweisen). Offen, niedrig: neue Varianten schreibt die
   Einstellungsanwendung als Inline-Liste (eine Variante je Zeile), nicht als
   `[[rules.windows]]`-Blöcke; bestehende Blöcke bleiben erhalten.
+  Nachtrag Versuch 3 (ODER-Bedingungen `{ any = [...] }` und `match = "any"`, `path` in
+  Varianten, Icons aller Apps; Rückmeldung des Auftraggebers vom 11.11.2026) mit 8.98 bestanden;
+  P15v3-M1 (Mittel: „Combine“ machte einen Pfad aus einer `match = "any"`-Gruppe zur Bedingung des
+  Apps) in Versuch 4 nachgeprüft (8.83), dessen P15v4-M1 (Mittel: Dauer-Neuzeichnen nach
+  aufgebrauchten Icon-Versuchen) in Versuch 5 (9.35). P15v5-N1 (Test über `update_at` und den
+  egui-Context) ist danach ergänzt, nicht nachgeprüft. Offen, niedrig: `Cavea.exe` und
+  `steamwebhelper.exe` bleiben ohne Icon, solange Windows ihren Pfad nirgends verzeichnet.
+- **Phase 6, Nachtrag Versuch 12/13 (appweites Design, 11.11.2026):** Versuch 12 mit 8.7
+  bestanden; P6v12-M1 (Mittel: „nicht gesetzt“ nur in den generischen Editoren ausgegraut) und
+  P6v12-N1 bis N3 in `ac5dc1c` behoben, in Versuch 13 nachgeprüft (8.9). P6v13-N1 (Tasten eines
+  Modus aus den Maschinen-Defaults nicht ausgegraut) ist danach behoben, nicht nachgeprüft.
+  Kontrollkästchen haben keinen eigenen Zustand „nicht gesetzt“ (dokumentiert).
 - **RGB-Geräte des Auftraggebers (Stand 15.10.2026, lesend am Rechner ermittelt):** WLED, eine
   eigene QMK-Tastatur mit SignalRGB-Firmware (vermutlich GMMK V2 96 ISO, `320f:505a`), Roccat
   Kone Aimo 16K (`1e7d:2e2c`), Corsair **H115i Platinum** (`1b1c:0c17`, Platinum-Familie; die

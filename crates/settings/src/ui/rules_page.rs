@@ -47,15 +47,9 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     if ctx.state.rule_app.as_ref().is_none_or(|k| !apps.iter().any(|a| &a.key == k)) {
         ctx.state.rule_app = apps.first().map(|a| a.key.clone());
     }
-    if ctx.live.running() {
-        let windows = &ctx.live.windows;
-        let running: Vec<String> = apps
-            .iter()
-            .filter_map(|a| a.exe.clone())
-            .filter(|e| windows.iter().any(|w| w.exe.eq_ignore_ascii_case(e)))
-            .collect();
-        ctx.state.app_icons.update(ui.ctx(), &running);
-    }
+    let windows: &[rules::OpenWindow] = if ctx.live.running() { &ctx.live.windows } else { &[] };
+    let wanted = super::app_icons::requests(&own, &apps, windows);
+    ctx.state.app_icons.update(ui.ctx(), &wanted);
     let split = ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(LIST_WIDTH);
@@ -137,7 +131,7 @@ fn app_list(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], apps: &[App]) {
         }
         let summary = app_rules::app_summary(own, app);
         let worst = app.rules.iter().filter_map(|i| ctx.doc.worst_under(&path.index(*i))).max();
-        let icon = app.exe.as_deref().and_then(|e| ctx.state.app_icons.get(e)).map(egui::TextureHandle::id);
+        let icon = ctx.state.app_icons.of_app(own, app).map(egui::TextureHandle::id);
         let selected = ctx.state.rule_app.as_ref() == Some(&app.key);
         if app_row(ui, selected, icon, &app.name, &summary, worst, app.other).clicked() {
             ctx.state.rule_app = Some(app.key.clone());
@@ -302,7 +296,7 @@ fn detail(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], apps: &[App]) {
         return;
     };
     let locked = ctx.locked(&rules_path());
-    let icon = app.exe.as_deref().and_then(|e| ctx.state.app_icons.get(e)).map(egui::TextureHandle::id);
+    let icon = ctx.state.app_icons.of_app(own, &app).map(egui::TextureHandle::id);
     ui.add_enabled_ui(!locked, |ui| match app.rules.as_slice() {
         [i] => single_detail(ui, ctx, own, &app, *i, icon),
         _ => group_detail(ui, ctx, own, &app, icon),
@@ -478,7 +472,8 @@ fn entry_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, in_group
     if in_group {
         generic::fields(ui, ctx, p, &["name"]);
     }
-    conditions_grid(ui, ctx, p, header);
+    let need = if header.len() > 1 { s::REQUIRED_ONE_OF_HINT } else { s::REQUIRED_HINT };
+    conditions_grid(ui, ctx, p, header, Some(need));
     live_line(ui, ctx, rules::matching_windows(t, &ctx.live.windows));
     let uncovered = ctx.live.community.as_ref().map(|s| s.uncovered.as_slice()).unwrap_or_default();
     for u in rules::uncovered_for(t, uncovered) {
@@ -506,8 +501,9 @@ fn condition_label(key: &str) -> &'static str {
     }
 }
 
-/// Rows of conditions (operator, text, suggestions; lists and nested conditions as before).
-fn conditions_grid(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, keys: &[&str]) {
+/// Rows of conditions (operator, text, suggestions; lists and nested conditions as before);
+/// `required`: the labels have the required mark with this tooltip.
+fn conditions_grid(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, keys: &[&str], required: Option<&str>) {
     if keys.is_empty() {
         return;
     }
@@ -515,11 +511,41 @@ fn conditions_grid(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, keys: &[&str]) {
         for key in keys {
             let kp = p.key(*key);
             let description = ctx.doc.schema_arc().node_at(&kp, None).and_then(|n| n.description().map(str::to_owned));
-            widgets::row(ui, ctx, &kp, condition_label(key), description.as_deref(), |ui, ctx| {
+            let editor = |ui: &mut Ui, ctx: &mut Ctx<'_>| {
                 let current = ctx.value(&kp);
                 matcher_editor(ui, ctx, &kp, current.as_ref());
-            });
+            };
+            let (label, description) = (condition_label(key), description.as_deref());
+            match required {
+                Some(hint) => widgets::required_row(ui, ctx, &kp, label, description, hint, editor),
+                None => widgets::row(ui, ctx, &kp, label, description, editor),
+            }
         }
+    });
+}
+
+/// "All must match" / "Any one matches" for the conditions of an entry or variant on its class,
+/// title and path (`match`), shown when it sets two or more of them (`whose`: "of the app",
+/// "of this variant").
+fn conditions_match_choice(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, whose: &str) {
+    let set = ["class", "title", "path"].iter().filter(|k| t.contains_key(**k)).count();
+    let any = t.get("match").and_then(Value::as_str) == Some("any");
+    if set < 2 && !any {
+        return;
+    }
+    let kp = p.key("match");
+    ui.horizontal(|ui| {
+        ui.label(format!("Conditions {whose}:"));
+        let options = [
+            (false, "All must match".to_owned(), "Class, title and path conditions must all match".to_owned()),
+            (true, "Any one matches".to_owned(), "One of the class, title and path conditions is enough".to_owned()),
+        ];
+        match widgets::segmented(ui, &any, &options).0 {
+            Some(true) => ctx.set(&kp, Value::String("any".into())),
+            Some(false) => ctx.reset(&kp),
+            None => {}
+        }
+        widgets::problem_icon(ui, ctx, &kp);
     });
 }
 
@@ -780,7 +806,7 @@ fn more_options(
         .count();
     let title = if set == 0 { s::MORE_OPTIONS.to_owned() } else { format!("{} ({set} set)", s::MORE_OPTIONS) };
     let open = keys.iter().filter(|k| **k != "action").any(|k| ctx.highlight_inside(&p.key(*k))).then_some(true);
-    egui::CollapsingHeader::new(title).id_salt((p, "more")).default_open(false).open(open).show(ui, |ui| {
+    widgets::more_options(ui, (p, "more"), &title, open, |ui| {
         if styled {
             generic::fields(ui, ctx, p, &["titlebar", "border", "transparency"]);
             take_switch(ui, ctx, p, t, app);
@@ -788,8 +814,17 @@ fn more_options(
         }
         if !conditions.is_empty() {
             ui.label(RichText::new("The app's own extra conditions").strong());
-            widgets::help_line(ui, "All of them must match, in addition to the executable.");
-            conditions_grid(ui, ctx, p, conditions);
+            let any = t.get("match").and_then(Value::as_str) == Some("any");
+            widgets::help_line(
+                ui,
+                if any {
+                    "One of them must match, in addition to the executable."
+                } else {
+                    "All of them must match, in addition to the executable."
+                },
+            );
+            conditions_grid(ui, ctx, p, conditions, None);
+            conditions_match_choice(ui, ctx, p, t, "of the app");
         }
         if windows_match {
             windows_match_choice(ui, ctx, p, t);
@@ -917,9 +952,10 @@ fn variants_section(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table) {
 
 fn variant_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, app: &Table, j: usize, v: &Table) {
     generic::fields(ui, ctx, path, &["name"]);
-    conditions_grid(ui, ctx, path, &["title", "class"]);
-    if !v.contains_key("title") && !v.contains_key("class") {
-        ui.label(RichText::new("A window variant needs a title or class condition.").color(widgets::error()));
+    conditions_grid(ui, ctx, path, &["title", "class", "path"], Some(s::REQUIRED_ONE_OF_HINT));
+    conditions_match_choice(ui, ctx, path, v, "of this variant");
+    if !["title", "class", "path"].iter().any(|k| v.contains_key(*k)) {
+        ui.label(RichText::new("A window variant needs a title, class or path condition.").color(widgets::error()));
     }
     live_line(ui, ctx, rules::variant_matching_windows(app, j, &ctx.live.windows));
     let uncovered = ctx.live.community.as_ref().map(|s| s.uncovered.as_slice()).unwrap_or_default();
@@ -1009,9 +1045,7 @@ fn community_section(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     };
     let title = count.map_or_else(|| "Community rules".to_owned(), |n| format!("Community rules ({n})"));
     let open = ctx.highlight_inside(&path).then_some(true);
-    let header = RichText::new(title).strong().size(widgets::SECTION_SIZE).family(theme::title_family(ui));
-    let resp = egui::CollapsingHeader::new(header)
-        .id_salt("community-rules")
+    let resp = widgets::accordion(ui, title, "community-rules")
         .default_open(false)
         .open(open)
         .show(ui, |ui| community(ui, ctx));
@@ -1035,7 +1069,7 @@ fn community(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     );
     generic::fields(ui, ctx, &path, &["enabled"]);
     community_status(ui, ctx);
-    egui::CollapsingHeader::new("Download settings and exclusions").id_salt("community-settings").show(ui, |ui| {
+    widgets::accordion(ui, "Download settings and exclusions", "community-settings").show(ui, |ui| {
         generic::fields(ui, ctx, &path, &["interval_hours", "url", "exclude"]);
     });
     community_list(ui, ctx);
@@ -1299,20 +1333,26 @@ fn condition_source(key: Option<&str>) -> Option<Source> {
 }
 
 /// Editor of a window condition: operator, text (with the values of the open windows for the
-/// executable and the class), "not" and case sensitivity. Several conditions that must all match
-/// are a list of such rows; conditions that are nested deeper are edited as TOML text.
+/// executable and the class), "not" and case sensitivity. Several conditions are a list of such
+/// rows that must all match (a list) or of which one must match (`{ any = [...] }`); conditions
+/// that are nested deeper are edited as TOML text.
 pub(crate) fn matcher_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: Option<&Value>) {
     let key = path.last_key().map(str::to_owned);
     let source = condition_source(key.as_deref());
-    match current {
-        Some(Value::Array(items)) => {
+    let list = match current {
+        Some(Value::Array(items)) => Some((items, ListMode::All)),
+        Some(v) => rules::any_items(v).map(|items| (items, ListMode::Any)),
+        None => None,
+    };
+    match (current, list) {
+        (_, Some((items, mode))) => {
             let simple: Option<Vec<SimpleMatcher>> = items.iter().map(rules::simple_matcher).collect();
             match simple {
-                Some(list) if !list.is_empty() => condition_list(ui, ctx, path, &list, source),
+                Some(list) if !list.is_empty() => condition_list(ui, ctx, path, &list, mode, source),
                 _ => widgets::edit_inline_toml(ui, ctx, path, current),
             }
         }
-        Some(v) if rules::simple_matcher(v).is_none() => widgets::edit_inline_toml(ui, ctx, path, current),
+        (Some(v), None) if rules::simple_matcher(v).is_none() => widgets::edit_inline_toml(ui, ctx, path, current),
         _ => {
             let m = current.and_then(rules::simple_matcher);
             ui.horizontal(|ui| {
@@ -1327,13 +1367,42 @@ pub(crate) fn matcher_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, cur
     }
 }
 
-/// Conditions that must all match: one row each with a "⋯" menu (move, remove) and a button
-/// that adds another one.
-fn condition_list(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, list: &[SimpleMatcher], source: Option<Source>) {
+/// How the conditions of a list combine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListMode {
+    /// A list: every condition must match.
+    All,
+    /// `{ any = [...] }`: at least one condition must match.
+    Any,
+}
+
+/// The value of a list of conditions in `mode`.
+fn list_value(items: Vec<Value>, mode: ListMode) -> Value {
+    match mode {
+        ListMode::All => Value::Array(items),
+        ListMode::Any => {
+            let mut t = Table::new();
+            t.insert("any".into(), Value::Array(items));
+            Value::Table(t)
+        }
+    }
+}
+
+/// Several conditions on one property: one row each with a "⋯" menu (move, remove), a button
+/// that adds another one, and the choice whether all of them or any one must match.
+fn condition_list(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    list: &[SimpleMatcher],
+    mode: ListMode,
+    source: Option<Source>,
+) {
     let len = list.len();
+    let items = if mode == ListMode::Any { path.key("any") } else { path.clone() };
     ui.vertical(|ui| {
         for (i, m) in list.iter().enumerate() {
-            let p = path.index(i);
+            let p = items.index(i);
             ui.horizontal(|ui| {
                 condition_row(ui, ctx, &p, Some(m), source, false);
                 widgets::problem_icon(ui, ctx, &p);
@@ -1341,22 +1410,35 @@ fn condition_list(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, list: &[Simple
                     if op == widgets::ElementOp::Remove && len == 2 {
                         // Back to a single condition.
                         ctx.set(path, rules::matcher_value(&list[1 - i]));
+                    } else if op == widgets::ElementOp::Remove && len == 1 {
+                        // P15v3-N1: the last condition of a list (`["x"]` from the file): no
+                        // condition on the property any more, not an empty list.
+                        ctx.reset(path);
                     } else {
-                        widgets::apply_element_op(ctx, path, i, op);
+                        widgets::apply_element_op(ctx, &items, i, op);
                     }
                 }
             });
         }
         ui.horizontal(|ui| {
             if ui.small_button(s::ADD).on_hover_text(s::ADD_CONDITION_HINT).clicked() {
-                ctx.insert(path, len, Value::String(String::new()));
+                ctx.insert(&items, len, Value::String(String::new()));
             }
-            widgets::hint(ui, "All conditions must match.");
+            let options = [
+                (ListMode::All, "All must match".to_owned(), "Every condition of the list must match".to_owned()),
+                (ListMode::Any, "Any one matches".to_owned(), "One condition of the list is enough".to_owned()),
+            ];
+            if let (Some(chosen), _) = widgets::segmented(ui, &mode, &options) {
+                let values: Vec<Value> = list.iter().map(rules::matcher_value).collect();
+                ctx.doc.end_edit();
+                ctx.set(path, list_value(values, chosen));
+                ctx.doc.end_edit();
+            }
         });
     });
 }
 
-/// One condition at `path`: operator ("any" removes it, where offered), text, the values of
+/// One condition at `path`: operator ("any value" removes it, where offered), text, the values of
 /// `source`, "not" and case sensitivity.
 fn condition_row(
     ui: &mut Ui,
@@ -1366,18 +1448,22 @@ fn condition_row(
     source: Option<Source>,
     any: bool,
 ) {
-    let shown = m.map_or("any", |m| m.op.label());
+    // "any value": no condition on the property (not "any" of a list).
+    let shown = m.map_or("any value", |m| m.op.label());
     let mut chosen: Option<Option<MatchOp>> = None;
-    widgets::combo((path, "op")).selected_text(shown).width(110.0).show_ui(ui, |ui| {
-        if any && ui.selectable_label(m.is_none(), "any").clicked() {
-            chosen = Some(None);
-        }
-        for op in MatchOp::ALL {
-            if ui.selectable_label(m.is_some_and(|m| m.op == op), op.label()).clicked() {
-                chosen = Some(Some(op));
+    widgets::combo((path, "op")).selected_text(widgets::value_text(shown, m.is_none())).width(110.0).show_ui(
+        ui,
+        |ui| {
+            if any && ui.selectable_label(m.is_none(), widgets::unset_text("any value")).clicked() {
+                chosen = Some(None);
             }
-        }
-    });
+            for op in MatchOp::ALL {
+                if ui.selectable_label(m.is_some_and(|m| m.op == op), op.label()).clicked() {
+                    chosen = Some(Some(op));
+                }
+            }
+        },
+    );
     let empty = SimpleMatcher { op: MatchOp::Equals, text: String::new(), negate: false, case_sensitive: false };
     match chosen {
         Some(None) => ctx.reset(path),
@@ -1685,6 +1771,49 @@ mod tests {
             assert!(ts::shows(&texts, want), "{want}: {texts:?}");
         }
         assert!(!d.is_dirty(), "rendering changes nothing");
+    }
+
+    /// Alternatives: a list of `any` conditions renders as rows with "Any one matches" chosen,
+    /// a variant with two conditions offers "match", and a path condition renders in a variant.
+    #[test]
+    fn alternatives_render_and_switch() {
+        let text = "[[rules]]\nname = \"Chrome\"\nexe = \"chrome.exe\"\n\
+                    [[rules.windows]]\nname = \"Video\"\ntitle = { any = [{ contains = \"YouTube\" }, \"Twitch\"] }\n\
+                    path = { contains = \"Chrome\" }\ntransparency = false\n";
+        let mut d = doc(text);
+        let live = Live::default();
+        let mut state = UiState { rule_app: Some(AppKey::Exe("chrome.exe".into())), ..UiState::default() };
+        let egui_ctx = egui::Context::default();
+        theme::install(&egui_ctx);
+        state.highlight = Some(KeyPath::parse("rules[0].windows[0].title"));
+        let _ = ts::render_in(&egui_ctx, &mut d, &mut state, &live, page);
+        let texts = ts::render_in(&egui_ctx, &mut d, &mut state, &live, page);
+        for want in [
+            "Video: When title (contains \"YouTube\" or is \"Twitch\") and path contains \"Chrome\" → Same as app · no transparency",
+            "Any one matches",
+            "All must match",
+            "Conditions of this variant:",
+            "Executable path",
+        ] {
+            assert!(ts::shows(&texts, want), "{want}: {texts:?}");
+        }
+        assert!(!d.is_dirty(), "rendering changes nothing");
+        // Switching a list keeps its conditions; `match = "any"` is written and removed again.
+        let title = KeyPath::parse("rules[0].windows[0].title");
+        let items = vec![Value::String("a".into()), Value::String("b".into())];
+        d.set(&title, list_value(items.clone(), ListMode::Any)).unwrap();
+        assert_eq!(rules::any_items(d.user_value(&title).unwrap()).map(Vec::len), Some(2));
+        d.set(&title, list_value(items, ListMode::All)).unwrap();
+        assert!(d.user_value(&title).unwrap().is_array());
+        let parsed: tessera_core::rules::Rule =
+            d.effective_value(&KeyPath::parse("rules[0]")).cloned().unwrap().try_into().unwrap();
+        assert_eq!(
+            parsed.windows[0].path,
+            Some(tessera_core::rules::Matcher::Pattern(tessera_core::rules::Pattern {
+                contains: Some("Chrome".into()),
+                ..tessera_core::rules::Pattern::default()
+            }))
+        );
     }
 
     fn render_rule(text: &str) -> Vec<String> {

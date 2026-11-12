@@ -22,8 +22,9 @@ use crate::weather::{self, FetchPolicy, Place, WeatherInfo, WeatherPlace, Weathe
 
 /// Timeouts of name resolution, connecting, sending and receiving (milliseconds).
 const TIMEOUT_MS: i32 = 15_000;
-/// Largest answer accepted (Open-Meteo's answers are about one kilobyte).
-const MAX_BODY: usize = 256 * 1024;
+/// Largest answer accepted (Open-Meteo's answers are about one kilobyte, a lyrics search of LRCLIB
+/// some hundred kilobytes).
+const MAX_BODY: usize = 1024 * 1024;
 
 /// A WinHTTP handle, closed when dropped.
 struct Handle(*mut core::ffi::c_void);
@@ -46,12 +47,16 @@ impl Drop for Handle {
 }
 
 /// A WinHTTP session (one per poller, reused for every request).
-struct Session(Handle);
+pub(crate) struct Session(Handle);
 
 impl Session {
     fn open() -> Result<Self, String> {
-        let agent = format!("tessera-bar/{}", env!("CARGO_PKG_VERSION"));
-        let agent = wide(&agent);
+        Self::open_as(&format!("tessera-bar/{}", env!("CARGO_PKG_VERSION")))
+    }
+
+    /// A session that sends `agent` as its user agent.
+    pub(crate) fn open_as(agent: &str) -> Result<Self, String> {
+        let agent = wide(agent);
         // SAFETY: NUL-terminated user agent; no explicit proxy.
         let raw = unsafe {
             WinHttpOpen(PCWSTR(agent.as_ptr()), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0)
@@ -65,6 +70,18 @@ impl Session {
 
     /// GETs `https://{host}{path}` and returns the body of a 200 answer.
     fn get(&self, host: &str, path: &str) -> Result<String, String> {
+        let (status, text) = self.request(host, path)?;
+        match status {
+            200 => Ok(text),
+            // Open-Meteo explains a rejected request in the body (see `parse_forecast`).
+            400 => Err(weather::parse_forecast(&text, false).err().unwrap_or_else(|| "bad request".to_owned())),
+            429 => Err("too many requests (Open-Meteo's daily limit)".to_owned()),
+            s => Err(format!("HTTP status {s}")),
+        }
+    }
+
+    /// GETs `https://{host}{path}` and returns the status code and the body of any answer.
+    pub(crate) fn request(&self, host: &str, path: &str) -> Result<(u32, String), String> {
         let host = wide(host);
         let path = wide(path);
         // SAFETY: valid session handle and NUL-terminated host name.
@@ -108,14 +125,7 @@ impl Session {
         }
         .map_err(|e| format!("no status code: {e}"))?;
         let body = Self::read_body(&request)?;
-        let text = String::from_utf8_lossy(&body).into_owned();
-        match status {
-            200 => Ok(text),
-            // Open-Meteo explains a rejected request in the body (see `parse_forecast`).
-            400 => Err(weather::parse_forecast(&text, false).err().unwrap_or_else(|| "bad request".to_owned())),
-            429 => Err("too many requests (Open-Meteo's daily limit)".to_owned()),
-            s => Err(format!("HTTP status {s}")),
-        }
+        Ok((status, String::from_utf8_lossy(&body).into_owned()))
     }
 
     fn read_body(request: &Handle) -> Result<Vec<u8>, String> {

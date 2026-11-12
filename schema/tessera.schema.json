@@ -349,6 +349,23 @@
       },
       "additionalProperties": false
     },
+    "AnyOf": {
+      "description": "Alternatives of a condition (`{ any = [\"a\", { contains = \"b\" }] }`): at least one must match.",
+      "type": "object",
+      "properties": {
+        "any": {
+          "description": "The alternatives.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Matcher"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "any"
+      ]
+    },
     "AppAction": {
       "description": "What a hotkey does in a given application.",
       "anyOf": [
@@ -1032,6 +1049,21 @@
         }
       },
       "additionalProperties": false
+    },
+    "ConditionsMatch": {
+      "description": "How the conditions of a rule or window variant on different properties combine.",
+      "oneOf": [
+        {
+          "description": "Every condition must match.",
+          "type": "string",
+          "const": "all"
+        },
+        {
+          "description": "At least one condition must match. In a rule this concerns its `class`, `title` and\n`path`; its `exe` must match in any case.",
+          "type": "string",
+          "const": "any"
+        }
+      ]
     },
     "CrossMonitorMove": {
       "description": "What happens when a container is moved past the edge of a monitor.",
@@ -1786,8 +1818,38 @@
         }
       ]
     },
+    "LyricsFallback": {
+      "description": "What the lyrics widget shows while a track has no synchronized lyrics.",
+      "oneOf": [
+        {
+          "description": "Nothing (the widget disappears).",
+          "type": "string",
+          "const": "hide"
+        },
+        {
+          "description": "Artist and title, muted.",
+          "type": "string",
+          "const": "title"
+        }
+      ]
+    },
+    "LyricsReveal": {
+      "description": "How the lyrics widget shows a line.",
+      "oneOf": [
+        {
+          "description": "Word by word as it is sung.",
+          "type": "string",
+          "const": "word"
+        },
+        {
+          "description": "The whole line from its start.",
+          "type": "string",
+          "const": "line"
+        }
+      ]
+    },
     "Matcher": {
-      "description": "A condition on one window property: a plain string (equals), a [`Pattern`], or a list of\nmatchers that must *all* match.",
+      "description": "A condition on one window property: a plain string (equals), a [`Pattern`], a list of\nmatchers that must *all* match, or `{ any = [...] }`: at least one of them must match.",
       "anyOf": [
         {
           "description": "The value equals the string (case-insensitive).",
@@ -1803,6 +1865,10 @@
           "items": {
             "$ref": "#/$defs/Matcher"
           }
+        },
+        {
+          "description": "At least one matcher of the list must match.",
+          "$ref": "#/$defs/AnyOf"
         }
       ]
     },
@@ -2726,6 +2792,10 @@
             }
           ]
         },
+        "match": {
+          "description": "How the rule's conditions on `class`, `title` and `path` combine: all must match\n(`\"all\"`), or at least one (`\"any\"`). Its `exe` must match in any case.",
+          "$ref": "#/$defs/ConditionsMatch"
+        },
         "monitor": {
           "description": "Monitor the window is placed on (index or configured monitor name).",
           "anyOf": [
@@ -2818,7 +2888,7 @@
           ]
         },
         "windows": {
-          "description": "Window variants: windows of the application that behave differently, narrowed down by\ntheir `title` or `class`. A variant overrides the keys of the rule that it sets; every\nother key comes from the rule.",
+          "description": "Window variants: windows of the application that behave differently, narrowed down by\ntheir `title`, `class` or `path`. A variant overrides the keys of the rule that it sets;\nevery other key comes from the rule.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/WindowVariant"
@@ -3084,6 +3154,31 @@
       "type": "string",
       "pattern": "^\\s*([01]?[0-9]|2[0-3]):[0-5][0-9]\\s*$|^\\s*24:00\\s*$"
     },
+    "TraceBand": {
+      "description": "Which part of the spectrum drives an audio trace.",
+      "oneOf": [
+        {
+          "description": "The whole spectrum: the overall loudness, and the beat detection of the audio analysis.",
+          "type": "string",
+          "const": "all"
+        },
+        {
+          "description": "The bass (40–260 Hz): kick drums and bass notes.",
+          "type": "string",
+          "const": "bass"
+        },
+        {
+          "description": "The mids (260 Hz–3.6 kHz): voices, snare drums and most instruments.",
+          "type": "string",
+          "const": "mid"
+        },
+        {
+          "description": "The treble (3.6–16 kHz): hi-hats and cymbals.",
+          "type": "string",
+          "const": "treble"
+        }
+      ]
+    },
     "TraceDirection": {
       "description": "Where the line travels: \"left\", \"right\", \"up\", \"down\" or an angle in degrees (counterclockwise from right: 0 = right, 90 = up)",
       "anyOf": [
@@ -3118,7 +3213,7 @@
           "const": "beat"
         },
         {
-          "description": "The dot follows the smoothed loudness.",
+          "description": "The dot follows the smoothed loudness (of `band`).",
           "type": "string",
           "const": "level"
         }
@@ -3207,6 +3302,10 @@
           "description": "Capture system audio for audio reactive wallpapers (and audio widgets).",
           "type": "boolean",
           "default": true
+        },
+        "audio_device": {
+          "description": "The output device whose sound is captured: a part of its name as Windows shows it (e.g.\n`\"Speakers\"` or `\"USB\"`, not case sensitive) or its full endpoint id; empty = the default\noutput device. `tesserac fx status` lists the names of the active output devices\n(`audio.capture.devices`). It applies to everything audio reactive (one capture feeds\nevery wallpaper and widget). When no active output device matches, the default one is\ncaptured and a warning is logged.",
+          "type": "string"
         },
         "default": {
           "description": "Wallpaper used for monitors without an explicit assignment.",
@@ -3531,6 +3630,11 @@
           "format": "float",
           "default": 0.11999999731779099
         },
+        "band": {
+          "description": "`audio-trace`: which part of the spectrum drives the line: `\"all\"` (the overall loudness\nand the beat detection of the audio analysis), `\"bass\"`, `\"mid\"` or `\"treble\"` (that\nband's level; in `\"beat\"` mode every clear rise of the band is a beat, so `\"bass\"` pulses\non kick drums, `\"treble\"` on hi-hats; for the treble a `sensitivity` of 0.7-0.8 is\nrecommended).",
+          "$ref": "#/$defs/TraceBand",
+          "default": "all"
+        },
         "color": {
           "description": "`audio-trace`: colour of the line and the dot (with alpha).",
           "$ref": "#/$defs/Color",
@@ -3627,6 +3731,12 @@
           "type": "number",
           "format": "float",
           "default": 4.0
+        },
+        "smoothing": {
+          "description": "`audio-trace`: extra smoothing of the level that the `\"level\"` mode and the jitter follow\n(0.0–1.0; 0 = none, 1 = a time constant of half a second). Beats are not delayed.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
         },
         "speed": {
           "description": "`audio-trace`: how fast the line travels, in monitor widths per second (0.01–2.0; 0.2\ncrosses the whole width in 5 seconds).",
@@ -3810,6 +3920,17 @@
             "null"
           ]
         },
+        "fallback": {
+          "description": "Lyrics widget: what it shows while a track has no synchronized lyrics: `hide` (nothing,\ndefault) or `title` (artist and title, muted).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LyricsFallback"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "font_family": {
           "description": "Text font of this widget (default: `bar.font_family`).",
           "type": [
@@ -3951,6 +4072,13 @@
           "maximum": 180.0,
           "minimum": -180.0
         },
+        "lyrics_dir": {
+          "description": "Lyrics widget: a folder with `.lrc` files named `Artist - Title.lrc` or `Title.lrc`; they\nwin over the cache and LRCLIB.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "margin": {
           "description": "Extra space on both sides of the widget, outside its background.",
           "type": [
@@ -3986,6 +4114,16 @@
             "string",
             "null"
           ]
+        },
+        "offset_ms": {
+          "description": "Lyrics widget: shifts the lyrics in time, in milliseconds (default 0). Positive values\nshow every word later, negative values earlier (for players whose reported position is\nahead of or behind what you hear).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "maximum": 10000,
+          "minimum": -10000
         },
         "on_click": {
           "description": "Action(s) on a left click.",
@@ -4042,6 +4180,13 @@
             }
           ]
         },
+        "online": {
+          "description": "Lyrics widget: look lyrics up on LRCLIB (lrclib.net) when no local file and no cached copy\nhas them (default `true`). Sends the title, artist, album and length of the playing track\nto lrclib.net.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "padding": {
           "description": "Horizontal padding inside the widget's cells (default: `bar.widget_padding`).",
           "type": [
@@ -4064,6 +4209,17 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "reveal": {
+          "description": "Lyrics widget: `word` builds the line up word by word as it is sung (default), `line`\nshows each line whole from its start.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LyricsReveal"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "scope": {
@@ -4274,6 +4430,11 @@
           "description": "The open windows as program icons, grouped by executable (like the taskbar).",
           "type": "string",
           "const": "taskbar"
+        },
+        {
+          "description": "The current line of the song's synchronized lyrics, built up word by word as it is sung\n(lyrics from local `.lrc` files or LRCLIB).",
+          "type": "string",
+          "const": "lyrics"
         }
       ]
     },
@@ -4288,7 +4449,7 @@
       ]
     },
     "WindowVariant": {
-      "description": "A window variant of a rule (`[[rules.windows]]`): some windows of the rule's application,\nnarrowed down by their `title` and/or `class`, that behave differently. The variant's\nconditions are added to the rule's; the keys it sets override the rule's, every other key\ncomes from the rule.",
+      "description": "A window variant of a rule (`[[rules.windows]]`): some windows of the rule's application,\nnarrowed down by their `title`, `class` and/or `path`, that behave differently. The variant's\nconditions are added to the rule's; the keys it sets override the rule's, every other key\ncomes from the rule.",
       "type": "object",
       "properties": {
         "action": {
@@ -4349,6 +4510,10 @@
             }
           ]
         },
+        "match": {
+          "description": "How the variant's own conditions combine: all must match (`\"all\"`), or at least one\n(`\"any\"`). The rule's conditions must match in any case.",
+          "$ref": "#/$defs/ConditionsMatch"
+        },
         "monitor": {
           "description": "Monitor the window is placed on (index or configured monitor name).",
           "anyOf": [
@@ -4373,6 +4538,17 @@
           "items": {
             "$ref": "#/$defs/RuleOption"
           }
+        },
+        "path": {
+          "description": "Condition on the full executable path (in addition to the rule's conditions).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Matcher"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "scratchpad": {
           "description": "Send the window to the scratchpad when Tessera manages it.",

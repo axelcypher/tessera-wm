@@ -14,6 +14,59 @@ such as `-rc.1`.
 
 ## [Unreleased]
 
+### Configuration
+
+* Rule conditions: `{ any = [...] }` lists alternatives for one property (at least one must
+  match), and the new key `match = "any"` of a rule or window variant makes one of its `class`,
+  `title` and `path` conditions enough (a rule's `exe` must match in any case).
+* Window variants (`[[rules.windows]]`) take a `path` condition, also on its own.
+* Bar: new widget type `lyrics` with the keys `offset_ms`, `online`, `lyrics_dir`, `reveal` and
+  `fallback` in `[bar.widgets.<name>]`.
+* Audio trace widgets (`kind = "audio-trace"`): `band` (`"all"`, `"bass"`, `"mid"`, `"treble"`)
+  picks the part of the sound that drives the line, and `smoothing` (0–1) calms the loudness that
+  `mode = "level"` and the jitter follow. The defaults behave as before.
+* `[wallpaper] audio_device` picks the output device whose sound is captured (a part of its name
+  or its endpoint id; empty = the default device as before). It applies to every audio reactive
+  wallpaper, effect and widget.
+* Going back to 0.2.0 with one of these in the user file: 0.2.0 does not know them and runs
+  without the user file ([configuration across versions](docs/installation.md#configuration-across-versions)).
+
+### Added
+
+* Bar: the `lyrics` widget shows the current line of the playing song's synchronized lyrics and
+  builds it up word by word as it is sung (exact with enhanced LRC, estimated from the
+  syllables otherwise), with `♪` in instrumental parts, a frozen line while paused, and seeks
+  followed. Lyrics come from local `.lrc` files, a cache in `%LOCALAPPDATA%\Tessera\lyrics` or
+  [LRCLIB](https://lrclib.net); with `online = true` (the default) the title, artist, album and
+  length of the track are sent to lrclib.net ([docs/bar.md](docs/bar.md#lyrics-05-s)).
+* Audio trace: with a band, the line pulses on the onsets the audio analysis finds in that part
+  of the spectrum (every clear rise, also a kick drum under a held bass note or a hi-hat right
+  after a snare drum), so `band = "bass"` pulses on kick drums, `"treble"` on the hi-hats. Soft
+  hi-hats need a higher sensitivity (0.7–0.8 is recommended for the treble), a bass line of its
+  own pulses only in part, and the mids also pulse on the click of a kick drum. The settings'
+  *Widgets* tab has **Listens to** and **Smoothing**, and the preview follows both.
+* Audio capture of a chosen output device (`[wallpaper] audio_device`). `tesserac fx status`
+  lists the active output devices (`audio.capture.devices`). If no active device matches, the
+  default one is captured; the status (`audio.capture.warning`) and the log say so.
+
+### Changed
+
+* Settings: unset values are greyed out everywhere ("not set", "Default (…)", empty fields),
+  required fields have a red "*", "More options" looks like a button, section titles stand out,
+  and setting rows follow fixed heights (32 px, 48 px with a help line). The *App rules* page
+  edits the new OR conditions ("All must match / Any one matches") and a variant's path.
+* Minimizing keeps stacks: a window minimized out of a stack returns into that stack when it is
+  restored (at its former place, in front and focused), also after a restart of Tessera and if
+  the stack was moved to another workspace or monitor meanwhile. Before, it came back as a tile
+  of its own. It still gets a tile of its own if none of its former stack mates is tiled any
+  more, or if they are on a workspace without tiling.
+
+### Fixed
+
+* Settings, *App rules*: apps without an open window showed a letter instead of their icon; the
+  icon is now found through the rule's path, the registry, Start-menu shortcuts and Store
+  packages too.
+
 ## [0.2.0] — 2026-11-10
 
 ### Configuration

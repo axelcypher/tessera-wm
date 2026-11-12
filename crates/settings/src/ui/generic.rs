@@ -414,7 +414,7 @@ fn render(
             None => {
                 let inherited = node.default().filter(|d| !d.is_null()).map(|d| d.to_string());
                 let text = inherited.map_or_else(|| s::NOT_SET.to_owned(), |d| format!("{} ({d})", s::NOT_SET));
-                if ui.button(text).on_hover_text("Click to set a value").clicked()
+                if ui.button(widgets::unset_text(text)).on_hover_text("Click to set a value").clicked()
                     && let Some(v) = inner_node.default_value()
                 {
                     ctx.set(path, v);
@@ -487,21 +487,24 @@ fn choice_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ChoiceSp
         default.unwrap_or_else(|| s::NOT_SET.to_owned())
     };
     let offers_default = spec.optional || default_known;
-    let shown = match (current, selected) {
-        _ if typing => s::OTHER_VALUE.to_owned(),
-        _ if by_default && default_known => unset(ctx),
-        (None, _) if spec.optional => unset(ctx),
-        (None, _) => s::DEFAULT_SUFFIX.to_owned(),
-        (Some(_), Some(i)) => items[i].label.clone(),
+    // (text, whether it stands for a value that is not set: then it is in the weak colour).
+    let (shown, shown_unset) = match (current, selected) {
+        _ if typing => (s::OTHER_VALUE.to_owned(), false),
+        _ if by_default && default_known => (unset(ctx), true),
+        (None, _) if spec.optional => (unset(ctx), true),
+        (None, _) => (s::DEFAULT_SUFFIX.to_owned(), true),
+        (Some(_), Some(i)) => (items[i].label.clone(), by_default),
         // Another value of an open list (a command, an angle) is edited in the text field.
-        (Some(_), None) if open => s::OTHER_VALUE.to_owned(),
-        (Some(v), None) => format!("{} ({})", value::display_short(v), s::NOT_LISTED),
+        (Some(_), None) if open => (s::OTHER_VALUE.to_owned(), false),
+        (Some(v), None) => (format!("{} ({})", value::display_short(v), s::NOT_LISTED), false),
     };
     let mut chosen: Option<Option<Value>> = None;
     let mut other = false;
-    widgets::combo((path, "choice")).selected_text(shown).width(220.0).show_ui(ui, |ui| {
+    let combo = widgets::combo((path, "choice")).selected_text(widgets::value_text(shown, shown_unset));
+    combo.width(220.0).show_ui(ui, |ui| {
         // The first entry removes the value from the file: "Default (x)", or "not set".
-        if offers_default && ui.selectable_label((by_default || current.is_none()) && !typing, unset(ctx)).clicked() {
+        let first = widgets::unset_text(unset(ctx));
+        if offers_default && ui.selectable_label((by_default || current.is_none()) && !typing, first).clicked() {
             chosen = Some(None);
         }
         for (i, item) in items.iter().enumerate() {
@@ -747,8 +750,7 @@ fn compound(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, node: Node<'_>) {
     let title = label_of(path);
     let help = help_of(path);
     let worst = ctx.doc.worst_under(path);
-    let mut header = RichText::new(&title).strong();
-    header = widgets::marked(header, worst);
+    let header = widgets::marked(RichText::new(&title), worst);
     let description = node.description().map(str::to_owned);
     match node.kind() {
         Kind::Optional(inner) if ctx.value(path).is_none() => {
@@ -780,7 +782,7 @@ fn compound(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, node: Node<'_>) {
         }
         Kind::Array(items) => {
             let open = ctx.highlight_inside(path).then_some(true);
-            let resp = egui::CollapsingHeader::new(header).id_salt(path).default_open(true).open(open).show(ui, |ui| {
+            let resp = widgets::accordion(ui, header, path).default_open(true).open(open).show(ui, |ui| {
                 if let Some(d) = &description {
                     widgets::hint(ui, d);
                 }
@@ -790,7 +792,7 @@ fn compound(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, node: Node<'_>) {
         }
         Kind::Object { .. } => {
             let open = ctx.highlight_inside(path).then_some(true);
-            let header = egui::CollapsingHeader::new(header).id_salt(path).default_open(path.len() <= 2).open(open);
+            let header = widgets::accordion(ui, header, path).default_open(path.len() <= 2).open(open);
             // A nested table is a group with its title as legend (Scry's `fieldset.nested`).
             let resp = widgets::group(ui, |ui| {
                 header.show(ui, |ui| {
@@ -847,19 +849,22 @@ pub(crate) fn collapsing_with_menu<R: Default>(
     widgets::card(ui, |ui| {
         let mut chosen = None;
         let mut title_clicked = false;
-        let mut header = state.show_header(ui, |ui| {
-            let resp = ui.add(egui::Label::new(title.strong()).sense(egui::Sense::click()));
+        // The header of an accordion: its arrow and title (`widgets::accordion`).
+        let header = ui.horizontal(|ui| {
+            state.show_toggle_button(ui, super::theme::paint_accordion_chevron);
+            let title = widgets::accordion_title(ui, title);
+            let resp = ui.add(egui::Label::new(title).sense(egui::Sense::click()));
             title_clicked = resp.clicked();
             ctx.take_highlight(path, &resp);
             // The actions at the right end of the header (Scry's card head).
             let actions = egui::Layout::right_to_left(egui::Align::Center);
             chosen = Some(ui.with_layout(actions, |ui| menu(ui, ctx)).inner);
         });
-        // A click on the title opens and closes the section, like the triangle.
+        // A click on the title opens and closes the section, like the arrow.
         if title_clicked {
-            header.toggle();
+            state.toggle(ui);
         }
-        header.body(|ui| body(ui, ctx));
+        state.show_body_indented(&header.response, ui, |ui| body(ui, ctx));
         chosen.unwrap_or_default()
     })
     .inner
@@ -1028,10 +1033,9 @@ pub(crate) fn everything(ui: &mut Ui, ctx: &mut Ctx<'_>, sections: &[String]) {
     for name in sections {
         let p = KeyPath::root().key(name.clone());
         let worst = ctx.doc.worst_under(&p);
-        let mut title = RichText::new(humanize(name)).strong().size(widgets::SECTION_SIZE);
-        title = widgets::marked(title, worst);
+        let title = widgets::marked(RichText::new(humanize(name)), worst);
         let open = ctx.highlight_inside(&p).then_some(true);
-        egui::CollapsingHeader::new(title).id_salt(("all", name)).open(open).show(ui, |ui| {
+        widgets::accordion(ui, title, ("all", name)).open(open).show(ui, |ui| {
             let schema = ctx.doc.schema_arc();
             match schema.node_at(&p, None).map(|n| n.non_null().kind()) {
                 Some(Kind::Object { .. }) => section(ui, ctx, &p, &[]),
@@ -1495,5 +1499,44 @@ mod tests {
             let path = key.replace("[]", "[0]").replace("<name>", "x");
             assert_eq!(label(&path), *text, "{key}");
         }
+    }
+
+    /// An unset choice ("Default (top)") is drawn in the weak colour, a set one in the normal
+    /// colour; a nested table folds under an accordion title in the size of section titles.
+    #[test]
+    fn unset_choices_are_weak_and_tables_are_accordions() {
+        use crate::ui::test_support::{drawn_color, drawn_texts, frame, shapes, themed};
+        let theme = egui::Theme::Dark;
+        let p = crate::ui::theme::of(theme);
+        let egui_ctx = themed(theme);
+        let draw = |text: &str| {
+            let mut d = doc(text);
+            let mut state = UiState::default();
+            let live = Live::default();
+            let mut out = None;
+            for _ in 0..3 {
+                out = Some(frame(&egui_ctx, Vec::new(), |ui| {
+                    let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+                    fields(ui, &mut ctx, &KeyPath::parse("bar"), &["position"]);
+                    section(ui, &mut ctx, &KeyPath::parse("border"), &[]);
+                }));
+            }
+            out.unwrap()
+        };
+        let color_of = |out: &egui::FullOutput, text: &str| {
+            let texts = drawn_texts(out);
+            texts.iter().find(|(t, _, _)| t == text).map(|(_, c, _)| *c).unwrap_or_else(|| panic!("{text}: {texts:?}"))
+        };
+        let unset = draw("");
+        assert_eq!(color_of(&unset, "Default (top)"), p.weak);
+        assert_eq!(color_of(&draw("[bar]\nposition = \"bottom\"\n"), "bottom"), p.widget_text);
+        let title = shapes(&unset).into_iter().find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == "Colors" => Some(t),
+            _ => None,
+        });
+        let title = title.unwrap();
+        let size = title.galley.job.sections[0].format.font_id.size;
+        assert_eq!(size, crate::ui::theme::ACCORDION_SIZE, "an accordion title");
+        assert_eq!(drawn_color(&title), p.text);
     }
 }

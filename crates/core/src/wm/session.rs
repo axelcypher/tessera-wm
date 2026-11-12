@@ -127,12 +127,18 @@ impl WindowManager {
     /// Where a minimized window returns to, by the current place of its workspace.
     fn place_of(&self, from: &MinimizedFrom) -> SessionPlace {
         match from {
-            MinimizedFrom::Workspace { workspace_uid, monitor_id, workspace, container, floating } => {
+            MinimizedFrom::Workspace { workspace_uid, monitor_id, workspace, container, floating, stack } => {
                 let current = self.monitors.iter().find_map(|m| {
                     m.workspaces.iter().position(|ws| ws.uid.get() == *workspace_uid).map(|wi| (m.info.id.clone(), wi))
                 });
                 let (monitor_id, workspace) = current.unwrap_or_else(|| (monitor_id.clone(), *workspace));
-                SessionPlace::Workspace { monitor_id, workspace, container: *container, floating: *floating }
+                SessionPlace::Workspace {
+                    monitor_id,
+                    workspace,
+                    container: *container,
+                    floating: *floating,
+                    stack: stack.clone(),
+                }
             }
             MinimizedFrom::Sticky => SessionPlace::Sticky,
             MinimizedFrom::Scratchpad { .. } => SessionPlace::Scratchpad,
@@ -253,6 +259,15 @@ impl WindowManager {
                 self.adopt_minimized(&info, &entry.place);
             }
         }
+        // Stack mates count only if they were taken over from the session: a handle that now
+        // belongs to another window (managed later by the enumeration) must not draw a restored
+        // window into its container.
+        let adopted: BTreeSet<WindowId> = self.windows.keys().copied().collect();
+        for m in self.windows.values_mut() {
+            if let Some(MinimizedFrom::Workspace { stack, .. }) = &mut m.minimized {
+                stack.retain(|x| adopted.contains(x));
+            }
+        }
         // Windows on another virtual desktop (cloaked by the shell) keep their place for when
         // they come back.
         let cloaked: Vec<WindowId> = self
@@ -319,7 +334,7 @@ impl WindowManager {
             return;
         }
         let from = match place {
-            SessionPlace::Workspace { monitor_id, workspace, container, floating } => MinimizedFrom::Workspace {
+            SessionPlace::Workspace { monitor_id, workspace, container, floating, stack } => MinimizedFrom::Workspace {
                 // The workspace at that index of that monitor (0 = none: `place_back` falls back to
                 // the monitor and index).
                 workspace_uid: self
@@ -332,6 +347,7 @@ impl WindowManager {
                 workspace: *workspace,
                 container: *container,
                 floating: *floating,
+                stack: stack.clone(),
             },
             SessionPlace::Sticky => MinimizedFrom::Sticky,
             SessionPlace::Scratchpad => MinimizedFrom::Scratchpad { visible: true },

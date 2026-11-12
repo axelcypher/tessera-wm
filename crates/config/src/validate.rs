@@ -9,7 +9,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use tessera_core::layout::Layout;
-use tessera_core::rules::{MonitorRef, Rule, RuleSet, WindowVariant, WindowsMatch, WorkspaceRef};
+use tessera_core::rules::{
+    ConditionsMatch, FlatRule, MAX_ALTERNATIVES, MonitorRef, Rule, RuleSet, TooManyAlternatives, WindowVariant,
+    WindowsMatch, WorkspaceRef,
+};
 
 use crate::Config;
 use crate::bar::{BarMonitor, BarMonitorKeyword, BarMonitors, WidgetKind};
@@ -215,16 +218,34 @@ fn rules(c: &mut Checker, cfg: &Config) {
     // Compile every rule and every window variant on its own so that all broken rules are
     // reported, not just the first.
     for (i, rule) in cfg.rules.iter().enumerate() {
-        for (j, flat) in rule.expand().iter().enumerate() {
-            let path = match j.checked_sub(1) {
+        let mut broken: BTreeSet<String> = BTreeSet::new();
+        for (w, v) in rule.windows.iter().enumerate() {
+            if v.class.is_none() && v.title.is_none() && v.path.is_none() {
+                let path = format!("rules[{i}].windows[{w}]");
+                c.error(&path, "the window variant has no condition (set class, title or path)");
+                broken.insert(path);
+            }
+        }
+        let flats = match rule.expand() {
+            Ok(flats) => flats,
+            Err(TooManyAlternatives) => {
+                c.error(
+                    format!("rules[{i}]"),
+                    format!(
+                        "too many alternatives: `any` lists and `match = \"any\"` combine to more than \
+                         {MAX_ALTERNATIVES} rules; split the rule"
+                    ),
+                );
+                continue;
+            }
+        };
+        for FlatRule { window, rule: flat } in &flats {
+            let path = match window {
                 Some(w) => format!("rules[{i}].windows[{w}]"),
                 None => format!("rules[{i}]"),
             };
-            if let Some(v) = j.checked_sub(1).and_then(|w| rule.windows.get(w))
-                && v.class.is_none()
-                && v.title.is_none()
-            {
-                c.error(path, "the window variant has no condition (set class or title)");
+            // Alternatives of one rule or variant share its problems: reported once.
+            if broken.contains(&path) {
                 continue;
             }
             if let Err(e) = RuleSet::compile(std::slice::from_ref(flat)) {
@@ -232,7 +253,29 @@ fn rules(c: &mut Checker, cfg: &Config) {
                 let message = e.to_string();
                 let message =
                     message.strip_prefix("rule 0").map_or_else(|| message.clone(), |rest| format!("rule {i}{rest}"));
-                c.error(path, message);
+                c.error(&path, message);
+                broken.insert(path);
+            }
+        }
+        // `match = "any"` needs two conditions to choose from (the rule's exe always counts).
+        let count = |conditions: [bool; 3]| conditions.iter().filter(|c| **c).count();
+        if rule.conditions == ConditionsMatch::Any
+            && count([rule.class.is_some(), rule.title.is_some(), rule.path.is_some()]) < 2
+        {
+            c.warn(
+                format!("rules[{i}].match"),
+                "\"any\" combines the rule's class, title and path conditions; with fewer than two it has no effect",
+            );
+        }
+        for (w, v) in rule.windows.iter().enumerate() {
+            if v.conditions == ConditionsMatch::Any
+                && count([v.class.is_some(), v.title.is_some(), v.path.is_some()]) < 2
+            {
+                c.warn(
+                    format!("rules[{i}].windows[{w}].match"),
+                    "\"any\" combines the variant's class, title and path conditions; with fewer than two it has no \
+                     effect",
+                );
             }
         }
         if rule.windows_match == WindowsMatch::First && rule.windows.len() < 2 {
@@ -629,6 +672,13 @@ fn bar(c: &mut Checker, cfg: &Config) {
                 i64::from(*sizes.end()),
             );
         }
+        if let Some(ms) = w.offset_ms {
+            let (lo, hi) = crate::bar::LYRICS_OFFSET_RANGE;
+            c.range_i(&format!("{base}.offset_ms"), i64::from(ms), i64::from(lo), i64::from(hi));
+        }
+        if w.lyrics_dir.as_deref().is_some_and(|d| d.trim().is_empty()) {
+            c.error(format!("{base}.lyrics_dir"), "must not be empty (remove it to use no local lyrics)");
+        }
         if let Some(ms) = w.interval_ms {
             let min = kind.min_interval_ms() as i64;
             c.range_i(&format!("{base}.interval_ms"), ms as i64, min, 86_400_000);
@@ -715,6 +765,11 @@ fn unused_widget_keys(c: &mut Checker, base: &str, kind: WidgetKind, w: &crate::
         ("units", w.units.is_some()),
         ("scope", w.scope.is_some()),
         ("icon_size", w.icon_size.is_some()),
+        ("offset_ms", w.offset_ms.is_some()),
+        ("online", w.online.is_some()),
+        ("lyrics_dir", w.lyrics_dir.is_some()),
+        ("reveal", w.reveal.is_some()),
+        ("fallback", w.fallback.is_some()),
     ];
     debug_assert!(set.iter().map(|(k, _)| *k).eq(crate::bar::WIDGET_KIND_KEYS), "every kind key is checked");
     for (key, _) in set.iter().filter(|(key, set)| *set && !kind.uses(key)) {
@@ -1261,6 +1316,9 @@ fn wallpaper_widgets(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
     if shown.iter().any(|x| x.uses_audio()) && !w.audio {
         c.warn("wallpaper.audio", "audio = false: audio widgets get no sound and stay flat");
     }
+    if !w.audio && !w.audio_device.trim().is_empty() {
+        c.warn("wallpaper.audio_device", "audio = false: no audio is captured, from this device or any other");
+    }
     for (i, x) in w.widgets.iter().enumerate() {
         let base = format!("wallpaper.widgets[{i}]");
         let f = |v: f32| f64::from(v);
@@ -1276,6 +1334,7 @@ fn wallpaper_widgets(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
         for (key, v) in [
             ("sensitivity", x.sensitivity),
             ("jitter", x.jitter),
+            ("smoothing", x.smoothing),
             ("silence_threshold", x.silence_threshold),
             ("glow", x.glow),
             ("opacity", x.opacity),
@@ -1715,6 +1774,30 @@ workspace = 0"
         assert!(w.len() == 1 && w[0].contains("rules[0].windows[0].stack"), "{w:?}");
     }
 
+    /// Alternatives: a broken alternative is reported once for its rule or variant, too many
+    /// alternatives are an error, `match = "any"` with fewer than two conditions has no effect, a
+    /// variant may narrow by its path alone.
+    #[test]
+    fn alternatives_are_checked() {
+        let e = errors(
+            "[[rules]]\nexe = \"a.exe\"\n[[rules.windows]]\ntitle = { any = [{ regex = \"(\" }, { regex = \"[\" }, \"ok\"] }\n",
+        );
+        assert!(e.len() == 1 && e[0].contains("rules[0].windows[0]") && e[0].contains("regex"), "{e:?}");
+        let many: Vec<String> = (0..9).map(|i| format!("\"t{i}\"")).collect();
+        let text =
+            format!("[[rules]]\nexe = \"a.exe\"\ntitle = [{{ any = [{0}] }}, {{ any = [{0}] }}]\n", many.join(", "));
+        let e = errors(&text);
+        assert!(e.len() == 1 && e[0].contains("rules[0]") && e[0].contains("too many alternatives"), "{e:?}");
+        let w = warnings(
+            "[[rules]]\nexe = \"a.exe\"\nmatch = \"any\"\ntitle = \"x\"\n[[rules.windows]]\nmatch = \"any\"\nclass = \"C\"\n",
+        );
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].contains("rules[0].match") && w[1].contains("rules[0].windows[0].match"), "{w:?}");
+        assert!(errors("[[rules]]\nexe = \"a.exe\"\n[[rules.windows]]\npath = { contains = \"x\" }\n").is_empty());
+        let w = warnings("[[rules]]\nexe = \"a.exe\"\nmatch = \"any\"\ntitle = \"x\"\nclass = \"y\"\n");
+        assert!(w.is_empty(), "{w:?}");
+    }
+
     /// A rule geometry in pixels so small that percent was probably meant (`99` instead of
     /// `"99%"`) is pointed out with the values in percent; real pixel sizes, percentages and
     /// small offsets of a real window are not.
@@ -2132,6 +2215,25 @@ icon_size = 64"
         assert!(warnings(&many).is_empty(), "disabled widgets need nothing");
     }
 
+    /// `band`, `smoothing` and `[wallpaper] audio_device`: a band name, 0–1, any text (empty
+    /// is the default device).
+    #[test]
+    fn audio_trace_bands_smoothing_and_the_audio_device() {
+        let ok = "[wallpaper]\nenabled = true\naudio_device = \"  Speakers \"\n[[wallpaper.widgets]]\n\
+                  band = \"bass\"\nsmoothing = 0.4\n";
+        assert!(errors(ok).is_empty() && warnings(ok).is_empty(), "{:?} {:?}", errors(ok), warnings(ok));
+        let cfg = crate::parse_str(ok, "test").unwrap();
+        assert_eq!(cfg.wallpaper.audio_device, "  Speakers ");
+        assert_eq!(cfg.wallpaper.widgets[0].band, crate::widget::TraceBand::Bass);
+        let e = errors("[[wallpaper.widgets]]\nsmoothing = 1.5\n");
+        assert!(e.iter().any(|x| x.contains("wallpaper.widgets[0].smoothing: must be between")), "{e:?}");
+        let err = crate::parse_str("[[wallpaper.widgets]]\nband = \"sub\"\n", "test").unwrap_err().to_string();
+        assert!(err.contains("unknown variant `sub`"), "{err}");
+        let w = warnings("[wallpaper]\naudio = false\naudio_device = \"USB\"\n");
+        assert!(w.iter().any(|x| x.starts_with("warning: wallpaper.audio_device: ")), "{w:?}");
+        assert!(warnings("[wallpaper]\naudio = false\naudio_device = \" \"\n").is_empty());
+    }
+
     #[test]
     fn scenes_are_validated() {
         let dir = std::env::temp_dir().join(format!("tessera-scene-test-{}", std::process::id()));
@@ -2342,5 +2444,20 @@ icon_size = 64"
         assert_eq!(missing(&validate(&cfg)), 2, "{:?}", validate(&cfg));
         assert_eq!(missing(&validate_with(&cfg, false)), 0);
         assert_eq!(validate_with(&cfg, false).len(), validate(&cfg).len() - 2);
+    }
+
+    /// P4v9-N5: the lyrics widget's own checks.
+    #[test]
+    fn lyrics_widget_keys_are_checked() {
+        let ok = "[bar]\nright = [\"lyrics\"]\n[bar.widgets.lyrics]\noffset_ms = -300\nlyrics_dir = 'D:\\Lyrics'\n\
+                  online = false\nreveal = \"line\"\nfallback = \"title\"\n";
+        assert!(errors(ok).is_empty(), "{:?}", errors(ok));
+        assert!(warnings(ok).is_empty(), "{:?}", warnings(ok));
+        let e = errors("[bar]\nright = [\"lyrics\"]\n[bar.widgets.lyrics]\noffset_ms = 20000\nlyrics_dir = \" \"\n");
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e.iter().any(|m| m.contains("offset_ms") && m.contains("between -10000 and 10000")), "{e:?}");
+        assert!(e.iter().any(|m| m.contains("lyrics_dir") && m.contains("must not be empty")), "{e:?}");
+        let w = warnings("[bar]\nright = [\"clock\"]\n[bar.widgets.clock]\nreveal = \"word\"\n");
+        assert!(w.iter().any(|m| m.contains("reveal is not used by clock widgets")), "{w:?}");
     }
 }

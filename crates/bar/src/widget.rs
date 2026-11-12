@@ -18,6 +18,7 @@ use tessera_core::snapshot::MonitorSnapshot;
 use tessera_core::{Command, Layout, StateSnapshot};
 
 use crate::format::{ClockFormat, Span, Template, Value, plain_text, truncate_spans};
+use crate::lyrics::{self, LyricsInfo, LyricsQuery, LyricsStatus};
 use crate::metrics::{self, BatteryState, PlaybackState, WifiState};
 use crate::sources::{self, SystemValues};
 use crate::taskbar;
@@ -76,6 +77,8 @@ pub mod icons {
     pub const GPU: &str = "\u{E7F4}";
     /// `ChevronUp`.
     pub const TRAY: &str = "\u{E70E}";
+    /// `MusicNote`.
+    pub const LYRICS: &str = "\u{EC4F}";
 }
 
 /// Maximum length of a sanitised window title or media text.
@@ -348,6 +351,7 @@ pub const fn default_format(kind: WidgetKind) -> &'static str {
         WidgetKind::Wifi | WidgetKind::Bluetooth | WidgetKind::Tray => "{icon}",
         WidgetKind::Weather => "{icon} {temp}{unit}",
         WidgetKind::Media => "{icon} {artist} \u{2013} {title}",
+        WidgetKind::Lyrics => "{icon} {line}",
         WidgetKind::KeyboardLayout => "{icon} {lang}",
         WidgetKind::Uptime => "{icon} {uptime}",
         WidgetKind::Custom => "{icon} {output}",
@@ -503,6 +507,8 @@ pub struct Widget {
     tooltip: Option<Format>,
     /// Weather: the query the widget shows (`None` without a place).
     weather: Option<WeatherQuery>,
+    /// Lyrics: the query whose lyrics the widget shows.
+    lyrics: Option<LyricsQuery>,
     interval: Option<Duration>,
     warning: Option<f32>,
     critical: Option<f32>,
@@ -542,6 +548,7 @@ impl Widget {
             state_formats,
             tooltip,
             weather: (kind == WidgetKind::Weather).then(|| sources::weather_query(&config)).flatten(),
+            lyrics: (kind == WidgetKind::Lyrics).then(|| LyricsQuery::of(&config)),
             config,
             alt: false,
             view: WidgetView::default(),
@@ -677,7 +684,8 @@ impl Widget {
     }
 
     fn finish_spans(&self, mut spans: Vec<Span>) -> Vec<Span> {
-        if let Some(max) = self.config.max_length {
+        // Lyrics keep the end of a long line (the newest words) themselves.
+        if let Some(max) = self.config.max_length.filter(|_| self.kind != WidgetKind::Lyrics) {
             truncate_spans(&mut spans, max);
         }
         spans
@@ -998,6 +1006,7 @@ impl Widget {
                 let query = self.weather.as_ref()?;
                 weather_content(v.weather.get(query)?, query, self.config.location.as_deref())
             }
+            WidgetKind::Lyrics => lyrics_content(v.lyrics.get(self.lyrics.as_ref()?)?, &self.config)?,
             WidgetKind::Workspaces | WidgetKind::Clock | WidgetKind::Taskbar => return None,
         })
     }
@@ -1035,6 +1044,12 @@ impl Widget {
             BarAction::Refresh => Action::Refresh,
             BarAction::ToggleAlt => Action::None,
         }
+    }
+
+    /// The lyrics query of a lyrics widget.
+    #[must_use]
+    pub const fn lyrics_query(&self) -> Option<&LyricsQuery> {
+        self.lyrics.as_ref()
     }
 
     /// The weather query of a weather widget.
@@ -1161,6 +1176,85 @@ fn bluetooth_content(b: &metrics::BluetoothInfo) -> Content<'static> {
         c.tone = Tone::Muted;
     }
     c.with("devices", Value::text(devices))
+}
+
+/// Longest lyrics line shown without `max_length`, in characters.
+pub const LYRICS_MAX_LENGTH: usize = 60;
+
+/// The last `max` characters of `s`, after an ellipsis when something was cut: the newest
+/// words of a long lyrics line stay visible.
+#[must_use]
+pub fn keep_tail(s: &str, max: usize) -> String {
+    let count = text::cluster_count(s);
+    if count <= max {
+        return s.to_owned();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let start = text::cluster_boundary(s, count - (max - 1));
+    format!("{}{}", text::ELLIPSIS, s[start..].trim_start())
+}
+
+/// The placeholders of a lyrics widget: `{line}` (what is shown: the words sung so far, the
+/// whole line with `reveal = "line"`, `♪` in a music break), `{full_line}`, `{next}`, `{title}`,
+/// `{artist}`, `{album}`, `{status}` and `{source}`. `None` hides the widget (no lyrics and
+/// `fallback = "hide"`).
+fn lyrics_content<'a>(info: &LyricsInfo, cfg: &WidgetConfig) -> Option<Content<'a>> {
+    use tessera_config::bar::{LyricsFallback, LyricsReveal};
+    let clean = |s: &str| text::sanitize_line(s, MAX_EXTERNAL_TEXT);
+    let (title, artist) = (clean(&info.title), clean(&info.artist));
+    let song = if artist.is_empty() { title.clone() } else { format!("{artist} \u{2013} {title}") };
+    let max = cfg.max_length.unwrap_or(LYRICS_MAX_LENGTH);
+    let mut fallback = false;
+    let (line, about) = match info.status {
+        LyricsStatus::Ready { music: true, source, .. } => (lyrics::MUSIC.to_owned(), source.label()),
+        LyricsStatus::Ready { source, .. } => {
+            let shown = if cfg.reveal == Some(LyricsReveal::Line) { &info.line } else { &info.sung };
+            (keep_tail(&clean(shown), max), source.label())
+        }
+        LyricsStatus::Instrumental => (lyrics::MUSIC.to_owned(), "instrumental"),
+        LyricsStatus::Searching | LyricsStatus::Missing | LyricsStatus::Unavailable => {
+            if cfg.fallback != Some(LyricsFallback::Title) || song.is_empty() {
+                return None;
+            }
+            fallback = true;
+            let about = match info.status {
+                LyricsStatus::Searching => "looking up lyrics",
+                LyricsStatus::Unavailable => "lyrics cannot be fetched right now",
+                _ => "no synchronized lyrics",
+            };
+            (keep_tail(&song, max), about)
+        }
+    };
+    let source = match info.status {
+        LyricsStatus::Ready { source, .. } => source.label(),
+        _ => "",
+    };
+    let next = clean(&info.next);
+    let mut tooltip = song;
+    if !next.is_empty() && matches!(info.status, LyricsStatus::Ready { .. }) {
+        tooltip.push_str(&format!(" \u{b7} next: {next}"));
+    }
+    tooltip.push_str(&format!(" \u{b7} {about}"));
+    if matches!(info.status, LyricsStatus::Ready { estimated: true, .. }) {
+        tooltip.push_str(", word timing estimated");
+    }
+    let icon = if info.playing { icons::LYRICS } else { icons::PAUSE };
+    let mut c = Content::new(icon)
+        .with("line", Value::text(line))
+        .with("full_line", Value::text(clean(&info.line)))
+        .with("next", Value::text(next))
+        .with("title", Value::text(title))
+        .with("artist", Value::text(artist))
+        .with("album", Value::text(clean(&info.album)))
+        .with("status", Value::text(if info.playing { "playing" } else { "paused" }))
+        .with("source", Value::text(source));
+    if fallback || !info.playing {
+        c.tone = Tone::Muted;
+    }
+    c.tooltip = Some(tooltip);
+    Some(c)
 }
 
 /// Placeholders of the weather widget.
@@ -1900,6 +1994,35 @@ mod tests {
                     .collect(),
                 foreground: None,
             }),
+            lyrics: [
+                (
+                    LyricsQuery::of(&WidgetConfig::default()),
+                    lyrics_info(LyricsStatus::Ready {
+                        source: crate::lyrics::LyricsSource::Lrclib,
+                        estimated: false,
+                        music: false,
+                    }),
+                ),
+                (
+                    LyricsQuery { dir: Some("missing".into()), ..LyricsQuery::of(&WidgetConfig::default()) },
+                    lyrics_info(LyricsStatus::Missing),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        }
+    }
+
+    fn lyrics_info(status: LyricsStatus) -> LyricsInfo {
+        LyricsInfo {
+            title: "Song".into(),
+            artist: "Band".into(),
+            album: "Album".into(),
+            playing: true,
+            status,
+            sung: "Hello".into(),
+            line: "Hello world".into(),
+            next: "Next line".into(),
         }
     }
 
@@ -1941,7 +2064,7 @@ mod tests {
             ..WidgetConfig::default()
         };
         type Probe = (&'static [&'static str], fn(&mut WidgetConfig, bool));
-        let probes: [Probe; 21] = [
+        let probes: [Probe; 26] = [
             (&["interval_ms"], |c, on| c.interval_ms = on.then_some(654_321)),
             (&["tooltip"], |c, on| c.tooltip = on.then(|| "probe".into())),
             (&["label"], |c, on| c.label = Some(if on { "PROBE" } else { "L" }.into())),
@@ -1969,6 +2092,15 @@ mod tests {
             (&["units"], |c, on| c.units = on.then_some(WeatherUnits::Imperial)),
             (&["scope"], |c, on| c.scope = on.then_some(tessera_config::bar::TaskbarScope::Monitor)),
             (&["icon_size"], |c, on| c.icon_size = on.then_some(24)),
+            (&["offset_ms"], |c, on| c.offset_ms = on.then_some(400)),
+            (&["online"], |c, on| c.online = on.then_some(false)),
+            (&["lyrics_dir"], |c, on| c.lyrics_dir = on.then(|| "C:\\lrc".into())),
+            (&["reveal"], |c, on| c.reveal = on.then_some(tessera_config::bar::LyricsReveal::Line)),
+            // A folder whose query has no lyrics in the values, so that the fallback shows.
+            (&["fallback"], |c, on| {
+                c.lyrics_dir = Some("missing".into());
+                c.fallback = on.then_some(tessera_config::bar::LyricsFallback::Title);
+            }),
             (&["week_start", "week_numbers"], |_, _| {}),
         ];
         let mut covered: Vec<&str> = probes.iter().flat_map(|(keys, _)| keys.iter().copied()).collect();
@@ -2005,5 +2137,48 @@ mod tests {
                 assert_eq!(does, action.applies_to(kind), "{kind:?} {action:?}");
             }
         }
+    }
+
+    /// P4v9-N5: what a lyrics widget shows in each state.
+    #[test]
+    fn lyrics_states() {
+        use crate::lyrics::LyricsSource;
+        use tessera_config::bar::{LyricsFallback, LyricsReveal};
+        let ready = |music| LyricsStatus::Ready { source: LyricsSource::Lrclib, estimated: true, music };
+        let shown = |info: &LyricsInfo, cfg: &WidgetConfig| {
+            lyrics_content(info, cfg).map(|c| {
+                let line = c.lookup("line").map(|v| format!("{v:?}")).unwrap_or_default();
+                (line, c.icon.into_owned(), c.tone, c.tooltip.unwrap_or_default())
+            })
+        };
+        let cfg = WidgetConfig::default();
+        let (line, icon, tone, tooltip) = shown(&lyrics_info(ready(false)), &cfg).unwrap();
+        assert!(line.contains("\"Hello\"") && !line.contains("world"), "{line}");
+        assert_eq!((icon.as_str(), tone), (icons::LYRICS, Tone::Normal));
+        assert_eq!(tooltip, "Band \u{2013} Song \u{b7} next: Next line \u{b7} LRCLIB, word timing estimated");
+        let whole = WidgetConfig { reveal: Some(LyricsReveal::Line), ..WidgetConfig::default() };
+        assert!(shown(&lyrics_info(ready(false)), &whole).unwrap().0.contains("Hello world"));
+        assert!(shown(&lyrics_info(ready(true)), &cfg).unwrap().0.contains(lyrics::MUSIC), "music break");
+        assert!(shown(&lyrics_info(LyricsStatus::Instrumental), &cfg).unwrap().0.contains(lyrics::MUSIC));
+        // Paused: frozen line, muted, pause icon.
+        let paused = LyricsInfo { playing: false, ..lyrics_info(ready(false)) };
+        let (_, icon, tone, _) = shown(&paused, &cfg).unwrap();
+        assert_eq!((icon.as_str(), tone), (icons::PAUSE, Tone::Muted));
+        // Without lyrics: hidden, or artist and title with `fallback = "title"`.
+        let title = WidgetConfig { fallback: Some(LyricsFallback::Title), ..WidgetConfig::default() };
+        for (status, about) in [
+            (LyricsStatus::Missing, "no synchronized lyrics"),
+            (LyricsStatus::Searching, "looking up lyrics"),
+            (LyricsStatus::Unavailable, "lyrics cannot be fetched right now"),
+        ] {
+            assert!(shown(&lyrics_info(status), &cfg).is_none(), "{status:?} hides by default");
+            let (line, _, tone, tooltip) = shown(&lyrics_info(status), &title).unwrap();
+            assert!(line.contains("Band \u{2013} Song") && tone == Tone::Muted, "{line}");
+            assert!(tooltip.ends_with(about), "{tooltip}");
+        }
+        // Long lines keep their end.
+        assert_eq!(keep_tail("one two three four", 9), "\u{2026}ree four");
+        assert_eq!(keep_tail("short", 9), "short");
+        assert_eq!(keep_tail("abc", 0), "");
     }
 }
