@@ -133,8 +133,7 @@ impl AppIcons {
                     let waited = now.saturating_duration_since(*at);
                     if retry_due(last, waited, request) {
                         due.push(request);
-                    } else {
-                        let left = backoff(last.failed).saturating_sub(waited);
+                    } else if let Some(left) = timed_retry_in(last, waited) {
                         next = Some(next.map_or(left, |n| n.min(left)));
                     }
                 }
@@ -183,6 +182,13 @@ impl AppIcons {
 fn backoff(failed: u32) -> Duration {
     let doublings = failed.saturating_sub(1).min(10);
     RETRY_FIRST.saturating_mul(1 << doublings).min(RETRY_MAX)
+}
+
+/// When the next timed attempt for an icon that `last` did not find is due, `waited` after it;
+/// `None` after the [`TIMED_ATTEMPTS`] (P15v4-M1: no repaint is scheduled for it then, only a
+/// change brings it back).
+fn timed_retry_in(last: &Attempt, waited: Duration) -> Option<Duration> {
+    (last.failed < TIMED_ATTEMPTS).then(|| backoff(last.failed).saturating_sub(waited))
 }
 
 /// Whether an icon that `last` did not find is looked for again after `waited`: when the app
@@ -349,8 +355,11 @@ mod tests {
         let still_running = Attempt { running: true, ..last.clone() };
         assert!(!retry_due(&still_running, Duration::ZERO, &IconRequest { running: true, ..same.clone() }));
         // P15v3-N2: after the timed attempts only a change looks again.
-        let given_up = Attempt { failed: TIMED_ATTEMPTS, ..last };
+        let given_up = Attempt { failed: TIMED_ATTEMPTS, ..last.clone() };
         assert!(!retry_due(&given_up, Duration::from_secs(24 * 3600), &same));
+        // P15v4-M1: and no repaint is scheduled for it (a zero wait would repaint for ever).
+        assert_eq!(timed_retry_in(&given_up, Duration::from_secs(3600)), None);
+        assert_eq!(timed_retry_in(&last, Duration::from_secs(1)), Some(backoff(4) - Duration::from_secs(1)));
         assert!(retry_due(&given_up, Duration::ZERO, &IconRequest { running: true, ..same.clone() }), "started");
         assert!(retry_due(&given_up, Duration::ZERO, &moved), "another path");
     }
