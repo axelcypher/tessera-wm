@@ -590,6 +590,16 @@ fn add_to_group(ctx: &mut Ctx<'_>, own: &[Value], apps: &[App], app: &App, g: us
         return;
     };
     let len = own.get(g).and_then(Value::as_table).map_or(0, |t| app_rules::members(t).len());
+    // P15v6-N1: not beyond the limit of alternatives (the file could not be saved then).
+    if let Some(mut grown) = own.get(g).and_then(Value::as_table).cloned() {
+        let mut list = app_rules::members(&grown).to_vec();
+        list.push(member.clone());
+        grown.insert(app_rules::APPS.into(), Value::Array(list));
+        if let Err(e) = app_rules::within_alternatives(&grown) {
+            ctx.act(Action::Notice(NoticeKind::Warning, e));
+            return;
+        }
+    }
     ctx.doc.end_edit();
     ctx.insert(&rules_path().index(g).key(app_rules::APPS), len, member);
     ctx.doc.end_edit();

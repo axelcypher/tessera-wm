@@ -657,7 +657,23 @@ pub fn make_group(rules: &[Value], selected: &[usize]) -> Result<Table, String> 
     for (k, v) in settings {
         group.insert(k, v);
     }
+    within_alternatives(&group)?;
     Ok(group)
+}
+
+/// P15v6-N1: an entry that Tessera can compile with respect to the limit of alternatives (every
+/// app of a group times its window variants): `Err` with the reason when it expands to more than
+/// [`tessera_core::rules::MAX_ALTERNATIVES`] flat rules. Entries that do not parse pass (their
+/// problem is reported where they are edited).
+pub fn within_alternatives(entry: &Table) -> Result<(), String> {
+    let Ok(rule) = Value::Table(entry.clone()).try_into::<tessera_core::rules::Rule>() else { return Ok(()) };
+    match rule.expand() {
+        Ok(_) => Ok(()),
+        Err(_) => Err(format!(
+            "The group would have more than {} combinations of apps and window variants; split it.",
+            tessera_core::rules::MAX_ALTERNATIVES
+        )),
+    }
 }
 
 /// The result of [`combine`].
@@ -1147,6 +1163,22 @@ mod tests {
         // Without names: "Group".
         let r = rules("[[rules]]\nexe = \"a.exe\"\nborder = false\n[[rules]]\nexe = \"b.exe\"\nborder = false\n");
         assert_eq!(make_group(&r, &[1, 0]).unwrap()["name"].as_str(), Some("Group"));
+    }
+
+    /// P15v6-N1: a group with more combinations of apps and variants than Tessera compiles (five
+    /// apps with 13 variants each: 70 flat rules) is refused.
+    #[test]
+    fn making_a_group_stays_within_the_limit_of_alternatives() {
+        let variants: String =
+            (0..13).map(|i| format!("[[rules.windows]]\ntitle = \"t{i}\"\nborder = false\n")).collect();
+        let text: String =
+            (0..5).map(|i| format!("[[rules]]\nexe = \"a{i}.exe\"\nborder = true\n{variants}")).collect();
+        let e = make_group(&rules(&text), &[0, 1, 2, 3, 4]).unwrap_err();
+        assert!(e.contains("more than 64"), "{e}");
+        assert!(make_group(&rules(&text), &[0, 1, 2, 3]).is_ok(), "4 × 14 = 56 flat rules");
+        let mut big = Table::new();
+        big.insert(APPS.into(), Value::Array((0..65).map(|i| Value::String(format!("a{i}.exe"))).collect()));
+        assert!(within_alternatives(&big).is_err());
     }
 
     #[test]

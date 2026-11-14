@@ -452,3 +452,17 @@ fn group_errors_name_the_rule_and_the_app() {
     assert_eq!(rs.evaluate(&win("a.exe", "Q", "Y")).action, Some(RuleAction::Float));
     assert_eq!(rs.evaluate(&win("a.exe", "Q", "Z")).action, None);
 }
+
+/// P15v6-N2: a wrong key in an app of a group is named in the error.
+#[test]
+fn a_wrong_key_in_a_group_app_is_named() {
+    #[derive(Debug, serde::Deserialize)]
+    struct File {
+        #[allow(dead_code)]
+        rules: Vec<Rule>,
+    }
+    let e = toml::from_str::<File>("[[rules]]\napps = [\"a.exe\", { exe = \"b.exe\", titel = \"x\" }]\n").unwrap_err();
+    assert!(e.to_string().contains("titel"), "{e}");
+    let e = toml::from_str::<File>("[[rules]]\napps = [1]\n").unwrap_err();
+    assert!(e.to_string().contains("an executable name or a table of conditions"), "{e}");
+}

@@ -125,6 +125,7 @@ abgelegt und begründet die vergebene Note.
 | 15 – App-Regeln (Nachtrag: ODER-Bedingungen, Pfad in Varianten, App-Icons) | 3 | 8.98 | **bestanden** | [phase-15-attempt-3.md](phase-15-attempt-3.md) |
 | 15 – App-Regeln (Nachprüfung: P15v3-M1, P15v3-N1/N2) | 4 | 8.83 | **bestanden** | [phase-15-attempt-4.md](phase-15-attempt-4.md) |
 | 15 – App-Regeln (Nachprüfung: P15v4-M1, P15v4-N1) | 5 | 9.35 | **bestanden** | [phase-15-attempt-5.md](phase-15-attempt-5.md) |
+| 15 – App-Regeln (Nachtrag: App-Gruppen) | 6 | 9.1 | **bestanden** | [phase-15-attempt-6.md](phase-15-attempt-6.md) |
 
 ## Offene Punkte (Stand 12.11.2026)
 
@@ -680,6 +681,10 @@ abgelegt und begründet die vergebene Note.
   aufgebrauchten Icon-Versuchen) in Versuch 5 (9.35). P15v5-N1 (Test über `update_at` und den
   egui-Context) ist danach ergänzt, nicht nachgeprüft. Offen, niedrig: `Cavea.exe` und
   `steamwebhelper.exe` bleiben ohne Icon, solange Windows ihren Pfad nirgends verzeichnet.
+  Nachtrag Versuch 6 (App-Gruppen `apps`, Wunsch des Auftraggebers vom 14.11.2026; die eigene
+  Regel einer App gewinnt immer über ihre Gruppe) mit 9.1 bestanden. P15v6-N1 (Grenze von 64
+  Alternativen bei „Make a group“ und „Add to group…“) und P15v6-N2 (falscher Schlüssel in einer
+  App-Tabelle wird jetzt genannt) sind danach behoben, nicht nachgeprüft.
 - **Phase 6, Nachtrag Versuch 12/13 (appweites Design, 11.11.2026):** Versuch 12 mit 8.7
   bestanden; P6v12-M1 (Mittel: „nicht gesetzt“ nur in den generischen Editoren ausgegraut) und
   P6v12-N1 bis N3 in `ac5dc1c` behoben, in Versuch 13 nachgeprüft (8.9). P6v13-N1 (Tasten eines
