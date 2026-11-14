@@ -244,14 +244,37 @@ pub const NOTHING_TO_SAVE: &str = "Nothing to save: tessera.toml already has thi
 pub const TEXT_INVALID: &str = "Not saved: the text in the TOML editor (Advanced) is not valid";
 pub const WAIT_FOR_SAVE: &str = "Wait until saving has finished.";
 
-// komorebi / yasb import.
-pub const IMPORT_TITLE: &str = "Import from komorebi / yasb";
-pub const IMPORT_INTRO: &str = "Converts komorebi.json, applications.json, whkdrc or komorebi.ahk and komorebi.bar.json, \
-                                and a yasb bar (config.yaml with its styles.css). Nothing is written until you save.";
-pub const IMPORT_YASB_HINT: &str = "The yasb bar is used instead of komorebi.bar.json. Without a styles.css, the one next to \
-                                    config.yaml is used (yasb usually keeps both in %USERPROFILE%\\.config\\yasb).";
+// Import (the dialog of the ⋯ menu). No text names the programs the files come from.
+pub const IMPORT_TITLE: &str = "Import settings";
+pub const IMPORT_INTRO: &str = "Bring over the settings of the window manager, hotkey program or bar you used before. \
+                                Tessera tells by their content what the files hold. Nothing is written until you save.";
+pub const IMPORT_CHOOSE: &str = "Choose files…";
+pub const IMPORT_CHOOSE_HINT: &str = "Choose one or more files; Tessera sorts them by what they hold";
+pub const IMPORT_LOOK: &str = "Look in the usual places";
+pub const IMPORT_LOOK_HINT: &str = "Look for settings files where those programs usually keep them";
+pub const IMPORT_EMPTY: &str = "No files chosen yet.";
+pub const IMPORT_NOTHING_FOUND: &str = "Nothing to import was found in the usual places. Choose the files instead.";
+pub const IMPORT_FOUND: &str = "Found";
+pub const IMPORT_CHANGE: &str = "Change…";
+pub const IMPORT_CHANGE_HINT: &str = "Choose another file for this";
+pub const IMPORT_USE_HINT: &str = "Import this (clear the tick to leave it out)";
+pub const IMPORT_KIND_WINDOWS: &str = "Window settings";
+pub const IMPORT_KIND_RULES: &str = "App rules";
+pub const IMPORT_KIND_HOTKEYS: &str = "Hotkeys";
+pub const IMPORT_KIND_BAR: &str = "Bar";
+pub const IMPORT_KIND_STYLES: &str = "Bar styles";
+pub const IMPORT_UNKNOWN_ONE: &str = "One file holds no settings Tessera can import; it was left out.";
+pub const IMPORT_UNKNOWN_MANY: &str = "files hold no settings Tessera can import; they were left out.";
 pub const IMPORT_PREVIEW: &str = "Preview";
-pub const IMPORT_LOAD: &str = "Load into editor (replaces the current content)";
+pub const IMPORT_CONVERTING: &str = "Converting…";
+pub const IMPORT_APPROXIMATED: &str = "Approximated";
+pub const IMPORT_SKIPPED: &str = "Skipped";
+pub const IMPORT_PROBLEMS: &str = "To check after loading";
+pub const IMPORT_HOTKEYS_NOTE: &str =
+    "Hotkeys were imported: stop the program that handled them so far, or turn off Tessera's hotkeys.";
+pub const IMPORT_LOAD: &str = "Load into the editor";
+pub const IMPORT_LOAD_HINT: &str = "Replaces the settings in the editor; nothing is written until you save (Undo brings \
+                                    the previous settings back).";
 pub const IMPORT_LOADED: &str = "The imported configuration was loaded into the editor (Undo brings back the previous \
                                  content). Review it and save to write tessera.toml; the previous file is kept as tessera.toml.bak (the four versions before \
                                  it as tessera.toml.bak.1 to .bak.4).";
@@ -388,14 +411,15 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     (
         "community_rules.enabled",
         "Use the community rules",
-        "Download komorebi's community application rules regularly and apply them below your own rules.",
+        "Download the community-maintained rules for applications with unusual windows regularly and apply them \
+         below your own rules.",
     ),
     (
         "community_rules.interval_hours",
         "Check for a new version every (hours)",
         "Each check is one HTTPS request; an unchanged file is not downloaded again.",
     ),
-    ("community_rules.url", "Download address", "The HTTPS address of the community applications.json."),
+    ("community_rules.url", "Download address", "The HTTPS address of the community list."),
     (
         "community_rules.exclude",
         "Excluded community entries",
@@ -719,9 +743,302 @@ pub fn humanize(key: &str) -> String {
     if text.is_empty() { key.to_owned() } else { text }
 }
 
+// Texts without the names of other programs.
+// Not shown: the names the texts are checked for.
+/// The programs whose names the settings never show (the client's decision of 14.11.2026): the
+/// importer supports their files, but the interface names the settings by what they are.
+const OTHER_PROGRAMS: [&str; 3] = ["komorebi", "yasb", "whkd"];
+
+/// Whether `text` names one of the programs the import supports (case does not matter; also as
+/// part of a word, e.g. `komorebic`). Every text the settings show must not.
+pub(crate) fn names_other_programs(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    OTHER_PROGRAMS.iter().any(|name| lower.contains(name))
+}
+
+/// The unset value of `community_rules.url`: its default address names a program.
+pub const COMMUNITY_LIST: &str = "the community list";
+
+// Not shown: the phrases that are replaced.
+/// Phrases of the schema descriptions that name other programs, with the neutral wording the
+/// settings show instead (the schema and the documentation keep the names). A space in a phrase
+/// stands for any whitespace (the descriptions wrap their lines).
+const NEUTRAL_HELP: &[(&str, &str)] = &[
+    (
+        "`[community_rules]`: komorebi's community application rules",
+        "`[community_rules]`: community-maintained rules for applications with unusual windows",
+    ),
+    ("komorebi's community application rules", "the community-maintained rules for applications with unusual windows"),
+    (" (or whkd's `\"ignore\"`)", " (or `\"ignore\"`)"),
+    (" (like whkd's application specific bindings)", ""),
+    (" as Task Manager shows it and whkd matches it", " as Task Manager shows it"),
+    (" (komorebi `initial_workspace_rules`)", ""),
+    (" (komorebi `workspace_rules`)", ""),
+    ("komorebi's default, \"cloak\",", "Cloaking, which other window managers use by default,"),
+    ("(disable when using whkd/AutoHotkey)", "(turn off when another program handles the hotkeys)"),
+    (", like komorebi's `remove_titlebar_applications`", ""),
+    ("Several komorebi options", "Several options of other window managers"),
+    ("Accepted for komorebi compatibility", "Accepted so that imported settings stay valid"),
+    (" (komorebi's default)", ""),
+];
+
+/// Finds `phrase` in `text`, a space of the phrase matching any run of whitespace: the byte
+/// range of the match.
+fn find_phrase(text: &str, phrase: &str) -> Option<std::ops::Range<usize>> {
+    let words: Vec<&str> = phrase.split(' ').collect();
+    let lead = phrase.starts_with(' ');
+    let first = words.iter().find(|w| !w.is_empty())?;
+    let mut from = 0;
+    while let Some(found) = text[from..].find(first) {
+        let start = from + found;
+        from = start + first.len();
+        // The leading space of the phrase: whitespace before the first word.
+        let begin = if lead {
+            let before = text[..start].trim_end_matches(char::is_whitespace);
+            if before.len() == start {
+                continue;
+            }
+            before.len()
+        } else {
+            start
+        };
+        let mut at = start + first.len();
+        let mut ok = true;
+        for word in words.iter().skip_while(|w| w.is_empty()).skip(1) {
+            let rest = &text[at..];
+            let gap = rest.len() - rest.trim_start_matches(char::is_whitespace).len();
+            if gap == 0 || !rest[gap..].starts_with(word) {
+                ok = false;
+                break;
+            }
+            at += gap + word.len();
+        }
+        if ok {
+            return Some(begin..at);
+        }
+    }
+    None
+}
+
+/// The phrases of [`NEUTRAL_HELP`] replaced in `text`.
+fn neutral_phrases(text: &str) -> String {
+    let mut out = text.to_owned();
+    for (phrase, neutral) in NEUTRAL_HELP {
+        while let Some(range) = find_phrase(&out, phrase) {
+            out.replace_range(range, neutral);
+        }
+    }
+    out
+}
+
+/// A help text of the schema (a description of a setting or of a choice) as the settings show
+/// it: without the names of the programs the import supports. Used for every schema text the
+/// settings show (see [`crate::backend::config::schema_json`]).
+pub fn neutral_help(text: &str) -> std::borrow::Cow<'_, str> {
+    if !names_other_programs(text) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let out = neutral_phrases(text);
+    // A description written after this table: still no name (in plainer words).
+    let out = if names_other_programs(&out) { crate::backend::config::neutral_text(&out) } else { out };
+    std::borrow::Cow::Owned(out)
+}
+
+/// The string literals of the Rust `source` that name one of the programs the import supports
+/// ([`names_other_programs`]), with their line numbers. Comments, identifiers, items marked
+/// `#[cfg(test)]` (test code) and items after a comment `// Not shown: <why>` (the tables that
+/// list the names to avoid them) are left out. Used by the tests that keep the names out of the
+/// interface (this module's and the test over every page).
+#[cfg(test)]
+pub(crate) fn literals_naming_programs(source: &str) -> Vec<(usize, String)> {
+    let bytes = source.as_bytes();
+    let line_of = |at: usize| source[..at].matches('\n').count() + 1;
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut out = Vec::new();
+    let (mut i, mut depth) = (0usize, 0usize);
+    // The nesting depth at which an item marked `#[cfg(test)]` started (it is skipped).
+    let mut skipping: Option<usize> = None;
+    while i < bytes.len() {
+        let rest = &source[i..];
+        let after_ident = i > 0 && ident(bytes[i - 1]);
+        if let Some(comment) = rest.strip_prefix("//") {
+            if comment.trim_start().starts_with("Not shown:") {
+                skipping = skipping.or(Some(depth));
+            }
+            i += rest.find('\n').unwrap_or(rest.len());
+        } else if rest.starts_with("/*") {
+            i += rest.find("*/").map_or(rest.len(), |e| e + 2);
+        } else if rest.starts_with("#[cfg(test)]") {
+            skipping = skipping.or(Some(depth));
+            i += "#[cfg(test)]".len();
+        } else if !after_ident
+            && let Some(raw) = rest.strip_prefix("br").or_else(|| rest.strip_prefix('r'))
+            && let hashes = raw.len() - raw.trim_start_matches('#').len()
+            && raw[hashes..].starts_with('"')
+        {
+            let open = rest.len() - raw.len() + hashes + 1;
+            let close = format!("\"{}", "#".repeat(hashes));
+            let end = rest[open..].find(&close).map_or(rest.len(), |e| open + e);
+            if skipping.is_none() && names_other_programs(&rest[open..end]) {
+                out.push((line_of(i), rest[open..end].to_owned()));
+            }
+            i += (end + close.len()).min(rest.len());
+        } else if bytes[i] == b'"' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j] != b'"' {
+                j += if bytes[j] == b'\\' { 2 } else { 1 };
+            }
+            let text = &source[i + 1..j.min(bytes.len())];
+            if skipping.is_none() && names_other_programs(text) {
+                out.push((line_of(i), text.to_owned()));
+            }
+            i = j + 1;
+        } else if bytes[i] == b'\'' {
+            // A character literal ('"', '\'', '\u{..}') or a lifetime.
+            if rest[1..].starts_with('\\') {
+                i += rest[2..].find('\'').map_or(rest.len(), |e| e + 3);
+            } else if let Some(c) = rest[1..].chars().next()
+                && rest[1 + c.len_utf8()..].starts_with('\'')
+            {
+                i += 2 + c.len_utf8();
+            } else {
+                i += 1;
+            }
+        } else {
+            match bytes[i] {
+                b'{' | b'(' | b'[' => depth += 1,
+                b'}' | b')' | b']' => {
+                    depth = depth.saturating_sub(1);
+                    if bytes[i] == b'}' && skipping == Some(depth) {
+                        skipping = None;
+                    }
+                }
+                b';' if skipping == Some(depth) => skipping = None,
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The interface code of the settings: the strings table and every module of the pages and
+    /// dialogs, without the test-only files.
+    fn ui_sources() -> Vec<(String, String)> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![dir.join("strings.rs")];
+        let mut pages: Vec<_> = std::fs::read_dir(dir.join("ui"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                let name = p.file_name().unwrap().to_string_lossy();
+                name.ends_with(".rs") && !name.starts_with("review_") && name != "test_support.rs"
+            })
+            .collect();
+        pages.sort();
+        files.extend(pages);
+        files
+            .into_iter()
+            .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&p).unwrap()))
+            .collect()
+    }
+
+    /// Modules whose texts another change rewrites (the community rules text of the rules page);
+    /// remove an entry once that change is merged.
+    const REWORDED_ELSEWHERE: &[&str] = &["rules_page.rs"];
+
+    /// No string literal of the interface names komorebi, yasb or whkd (case does not matter).
+    #[test]
+    fn no_literal_names_another_program() {
+        let mut found = Vec::new();
+        for (name, source) in ui_sources() {
+            if REWORDED_ELSEWHERE.contains(&name.as_str()) {
+                continue;
+            }
+            for (line, text) in literals_naming_programs(&source) {
+                found.push(format!("{name}:{line}: {text:?}"));
+            }
+        }
+        assert!(found.is_empty(), "texts that name other programs:\n{}", found.join("\n"));
+    }
+
+    #[test]
+    fn the_scanner_skips_comments_identifiers_and_test_code() {
+        let source = r##"
+// komorebi in a comment
+/* whkd in a block comment */
+fn komorebi_files(yasb: u8) -> &'static str { let c = '"'; let q = '\''; "shown text" }
+const A: &str = "Import from yasb";
+const B: &str = r#"raw "whkd" text"#;
+#[cfg(test)]
+const ALL: [&str; 1] = ["komorebi in test code"];
+const C: &str = "after the test item: KOMOREBI";
+#[cfg(test)]
+mod tests {
+    fn f() { let s = "komorebi.json"; { "nested yasb" }; }
+}
+const D: &str = "a\"quoted\" yasb";
+// Not shown: a table of the names.
+const NAMES: [&str; 1] = ["whkd"];
+"##;
+        let found = literals_naming_programs(source);
+        let texts: Vec<&str> = found.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["Import from yasb", "raw \"whkd\" text", "after the test item: KOMOREBI", "a\\\"quoted\\\" yasb"]
+        );
+        assert_eq!(found[0].0, 5, "line numbers");
+        assert!(names_other_programs("Komorebic") && !names_other_programs("the window manager"));
+    }
+
+    /// Every description of the schema as the settings show it (labels' tooltips, choices, help
+    /// lines, search) and every help line of the strings table names none of the programs, and
+    /// the neutral phrases cover all of the schema's descriptions (no fallback wording needed).
+    #[test]
+    fn schema_texts_are_neutral() {
+        fn walk(v: &serde_json::Value, key: &str, out: &mut Vec<String>) {
+            match v {
+                serde_json::Value::Object(m) => m.iter().for_each(|(k, x)| walk(x, k, out)),
+                serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, key, out)),
+                serde_json::Value::String(t) if key == "description" || key == "title" => out.push(t.clone()),
+                _ => {}
+            }
+        }
+        let mut shown = Vec::new();
+        walk(&crate::backend::config::schema_json(), "", &mut shown);
+        assert!(shown.len() > 100, "the schema's descriptions were walked");
+        for text in &shown {
+            assert!(!names_other_programs(text), "{text}");
+        }
+        let mut raw = Vec::new();
+        walk(&serde_json::from_str(&tessera_config::Config::json_schema()).unwrap(), "", &mut raw);
+        let named: Vec<&String> = raw.iter().filter(|t| names_other_programs(t)).collect();
+        assert!(named.len() >= 15, "the schema names the programs in {} descriptions", named.len());
+        for text in named {
+            let reworded = neutral_phrases(text);
+            assert!(!names_other_programs(&reworded), "add a phrase to NEUTRAL_HELP for:\n{text}\n→ {reworded}");
+            assert!(shown.contains(&reworded), "the settings show the reworded text");
+        }
+        for (key, label, help) in SETTINGS {
+            assert!(!names_other_programs(label) && !names_other_programs(help), "{key}");
+        }
+    }
+
+    #[test]
+    fn neutral_help_rewords_wrapped_phrases() {
+        assert_eq!(
+            neutral_help("Keep it (`false` removes it, like komorebi's\n`remove_titlebar_applications`; more)."),
+            "Keep it (`false` removes it; more)."
+        );
+        assert_eq!(neutral_help("Plain help."), "Plain help.");
+        assert!(matches!(neutral_help("Plain help."), std::borrow::Cow::Borrowed(_)));
+        // A text the table does not know yet still names no program.
+        assert!(!names_other_programs(&neutral_help("Works like yasb's clock.")));
+    }
 
     #[test]
     fn labels() {

@@ -1243,7 +1243,7 @@ impl App {
                     self.jump(page, target);
                     ctx.request_repaint();
                 }
-                Action::OpenImport => self.import = Some(import::ImportDialog::discovered()),
+                Action::OpenImport => self.import = Some(import::ImportDialog::default()),
                 Action::Autostart(request) => {
                     let outcome = self.autostart.apply(request);
                     let kind = if outcome.ok { NoticeKind::Success } else { NoticeKind::Error };

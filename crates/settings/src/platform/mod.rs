@@ -346,6 +346,33 @@ pub fn pick_file(
     rx
 }
 
+/// [`pick_file`] for one or more files: the files chosen (none when cancelled).
+#[must_use]
+pub fn pick_files(
+    title: &str,
+    label: &str,
+    extensions: &'static [&'static str],
+) -> std::sync::mpsc::Receiver<Result<Vec<std::path::PathBuf>, String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (title, label) = (title.to_owned(), label.to_owned());
+    let spawned = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
+        #[cfg(windows)]
+        let result = windows::open_files_dialog(&title, &label, extensions);
+        #[cfg(not(windows))]
+        let result = {
+            let _ = (title, label, extensions);
+            Err("choosing files needs Windows".to_owned())
+        };
+        let _ = tx.send(result);
+    });
+    if let Err(e) = spawned {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = tx.send(Err(format!("cannot show the file dialog: {e}")));
+        return rx;
+    }
+    rx
+}
+
 /// Opens a folder or file with the system file manager / default application.
 pub fn open_path(path: &Path) -> io::Result<()> {
     let program = if cfg!(windows) {

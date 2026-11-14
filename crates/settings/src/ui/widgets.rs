@@ -51,7 +51,7 @@ pub(crate) enum Action {
     Job(Job),
     /// Show a message.
     Notice(NoticeKind, String),
-    /// Open the komorebi import dialog.
+    /// Open the dialog "Import settings".
     OpenImport,
     /// Open a folder or file.
     OpenPath(std::path::PathBuf),

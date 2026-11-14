@@ -32,6 +32,16 @@ pub(super) fn logical_drives() -> u32 {
 /// Shows the system's "Open" dialog (on the calling thread, which it blocks) for one existing
 /// file of the kinds `extensions` (`label` names them). `Ok(None)` when cancelled.
 pub(super) fn open_file_dialog(title: &str, label: &str, extensions: &[&str]) -> Result<Option<PathBuf>, String> {
+    open_dialog(title, label, extensions, false).map(|paths| paths.into_iter().next())
+}
+
+/// [`open_file_dialog`] for one or more files (an empty list when cancelled).
+pub(super) fn open_files_dialog(title: &str, label: &str, extensions: &[&str]) -> Result<Vec<PathBuf>, String> {
+    open_dialog(title, label, extensions, true)
+}
+
+/// The "Open" dialog of [`open_file_dialog`]; with `multi`, several files can be chosen.
+fn open_dialog(title: &str, label: &str, extensions: &[&str], multi: bool) -> Result<Vec<PathBuf>, String> {
     use windows::Win32::Foundation::ERROR_CANCELLED;
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx,
@@ -39,14 +49,15 @@ pub(super) fn open_file_dialog(title: &str, label: &str, extensions: &[&str]) ->
     };
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{
-        FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+        FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog,
+        SIGDN_FILESYSPATH,
     };
     use windows::core::PCWSTR;
 
     // SAFETY: initializes COM (single-threaded apartment, as the dialog needs) for this thread;
     // balanced below when it succeeded.
     let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
-    let result = (|| -> windows::core::Result<Option<PathBuf>> {
+    let result = (|| -> windows::core::Result<Vec<PathBuf>> {
         let patterns: Vec<String> = extensions.iter().map(|e| format!("*.{e}")).collect();
         let (name, spec, all, any) =
             (HSTRING::from(label), HSTRING::from(patterns.join(";")), HSTRING::from("All files"), HSTRING::from("*.*"));
@@ -60,15 +71,24 @@ pub(super) fn open_file_dialog(title: &str, label: &str, extensions: &[&str]) ->
             let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
             dialog.SetTitle(&HSTRING::from(title))?;
             dialog.SetFileTypes(&filters)?;
-            dialog.SetOptions(dialog.GetOptions()? | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)?;
-            if let Err(e) = dialog.Show(None) {
-                return if e.code() == ERROR_CANCELLED.to_hresult() { Ok(None) } else { Err(e) };
+            let mut options = dialog.GetOptions()? | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM;
+            if multi {
+                options |= FOS_ALLOWMULTISELECT;
             }
-            let item = dialog.GetResult()?;
-            let name = item.GetDisplayName(SIGDN_FILESYSPATH)?;
-            let path = name.to_string().map(PathBuf::from).ok();
-            CoTaskMemFree(Some(name.0.cast()));
-            Ok(path)
+            dialog.SetOptions(options)?;
+            if let Err(e) = dialog.Show(None) {
+                return if e.code() == ERROR_CANCELLED.to_hresult() { Ok(Vec::new()) } else { Err(e) };
+            }
+            let items = dialog.GetResults()?;
+            let mut paths = Vec::new();
+            for i in 0..items.GetCount()? {
+                let name = items.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+                if let Ok(path) = name.to_string() {
+                    paths.push(PathBuf::from(path));
+                }
+                CoTaskMemFree(Some(name.0.cast()));
+            }
+            Ok(paths)
         }
     })();
     if initialized {

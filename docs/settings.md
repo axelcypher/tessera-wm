@@ -608,26 +608,33 @@ amber dot while there is such text):
 If `tessera.toml` cannot be parsed when the settings open, only this page is available until
 the syntax error is fixed.
 
-### Import from komorebi or yasb
+### Import settings
 
-**File → Import from komorebi / yasb…** converts a komorebi configuration and/or a yasb bar
-with the same migration as `tesserac migrate` (see [migration.md](migration.md)). The dialog
-finds `komorebi.json`, `applications.json`, `whkdrc` or `komorebi.ahk` and `komorebi.bar.json`
-in their usual locations (or next to a `komorebi.json` you enter); **Browse…** next to each field
-chooses a file.
+**⋯ → Import settings…** converts a komorebi configuration, its hotkeys (`whkdrc` or
+`komorebi.ahk`) and/or a yasb bar with the same migration as `tesserac migrate` (see
+[migration.md](migration.md)). The dialog does not name these programs: it lists the settings by
+what they are.
 
-To import a yasb bar ([what is converted](migration.md#yasb)), enter its `config.yaml` (yasb
-keeps it in `%USERPROFILE%\.config\yasb`). Its stylesheet is taken from `styles.css` next to `config.yaml`
-unless you enter another file, like `tesserac migrate --yasb`; without a stylesheet the report
-says so. The yasb bar replaces `komorebi.bar.json`: if both are given, only the yasb bar is
-migrated (the report says so). yasb's files are not looked for on their own, as with
-`tesserac migrate`.
+* **Choose files…** chooses one or more files at once. Tessera tells by their content (and by the
+  file name where the content does not tell) what each holds: *Window settings*
+  (`komorebi.json`), *App rules* (`applications.json`), *Hotkeys* (`whkdrc` or `komorebi.ahk`),
+  *Bar* (`komorebi.bar.json` or yasb's `config.yaml`) or *Bar styles* (yasb's `styles.css`). A
+  file that holds none of these is left out (the dialog says how many).
+* **Look in the usual places** finds the komorebi files where `tesserac migrate` looks for them
+  and a yasb bar in `YASB_CONFIG_HOME` or `%USERPROFILE%\.config\yasb` (with the `styles.css`
+  next to its `config.yaml`). A yasb bar found there is used instead of `komorebi.bar.json`.
 
-**Preview** shows the resulting `tessera.toml`, the migration report (what was converted,
-approximated or skipped) and any problem when the result is loaded together with the machine
-files. **Load into editor** replaces the current content of the editor with the result (Undo
-brings back the previous content); nothing is written until you save, and the previous file is
-kept as a [backup](#backups).
+Each kind found has a tick (clear it to leave that file out) and **Change…** (choose another
+file; a file of another kind goes to its own place). File paths are not shown. A yasb bar without
+a stylesheet takes the `styles.css` next to its `config.yaml`, like `tesserac migrate --yasb`.
+
+The preview follows the files: "N settings imported, N approximated, N skipped", the approximated
+and skipped settings by kind, a note when hotkeys were imported (stop the program that handled
+them so far, or turn off Tessera's hotkeys) and any problem when the result is loaded together
+with the machine files. The texts use the neutral wording of the migration
+(`tessera_config::migrate::Wording::Neutral`). **Load into the editor** replaces the current
+content of the editor with the result (Undo brings back the previous content); nothing is written
+until you save, and the previous file is kept as a [backup](#backups).
 
 ## Saving
 

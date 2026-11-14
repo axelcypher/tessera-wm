@@ -138,7 +138,7 @@ impl MarkedEventReceiver for NodeCounter {
 
 /// Parses `config.yaml`: the document (which keeps the order of mapping keys) and the same as a
 /// JSON object (whose keys are sorted).
-fn parse_yaml(text: &str) -> Result<(Yaml, Map<String, Value>), String> {
+pub(super) fn parse_yaml(text: &str) -> Result<(Yaml, Map<String, Value>), String> {
     let text = fix_surrogate_escapes(text);
     // The loader copies the anchored node for every alias, so nested aliases grow exponentially:
     // count first (in time linear in the size of the file) and refuse a file that would expand
