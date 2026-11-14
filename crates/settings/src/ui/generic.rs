@@ -406,7 +406,11 @@ fn render(
         }
         Editor::Text => {
             let v = current.and_then(Value::as_str).unwrap_or_default().to_owned();
-            widgets::edit_string(ui, ctx, path, &v, "");
+            match unset_display(path, &v).filter(|_| widgets::is_unset(ctx, path)) {
+                // A default that names another program: an empty field with a neutral hint.
+                Some(hint) => widgets::edit_string(ui, ctx, path, "", hint),
+                None => widgets::edit_string(ui, ctx, path, &v, ""),
+            }
         }
         Editor::Choice(spec) => choice_editor(ui, ctx, path, spec, current),
         Editor::Optional(inner, inner_node) => match current {
@@ -425,6 +429,17 @@ fn render(
         Editor::UnionText(alts) => scalar_union(ui, ctx, path, alts, current),
         Editor::Toml => widgets::edit_inline_toml(ui, ctx, path, current),
     }
+}
+
+/// What a text that is not set shows instead of its default `value` when that default names one
+/// of the programs the import supports (the settings never show those names): "the community
+/// list" for the download address of the community rules, "default" for any other. `None`: the
+/// default is shown as it is.
+pub(crate) fn unset_display(path: &KeyPath, value: &str) -> Option<&'static str> {
+    if !s::names_other_programs(value) {
+        return None;
+    }
+    Some(if *path == KeyPath::parse("community_rules.url") { s::COMMUNITY_LIST } else { s::DEFAULT_LABEL })
 }
 
 /// What an integer without a value and without a default in the schema shows: 0, the value
@@ -1538,5 +1553,72 @@ mod tests {
         let size = title.galley.job.sections[0].format.font_id.size;
         assert_eq!(size, crate::ui::theme::ACCORDION_SIZE, "an accordion title");
         assert_eq!(drawn_color(&title), p.text);
+    }
+    /// Every default the settings can show as an unset value names none of the programs the
+    /// import supports: the download address of the community rules (whose default names one)
+    /// is shown as "the community list", in an empty field.
+    #[test]
+    fn defaults_name_no_other_program() {
+        fn strings(v: &Value, path: &KeyPath, out: &mut Vec<(KeyPath, String)>) {
+            match v {
+                Value::String(t) => out.push((path.clone(), t.clone())),
+                Value::Table(t) => t.iter().for_each(|(k, x)| strings(x, &path.key(k), out)),
+                Value::Array(a) => a.iter().enumerate().for_each(|(i, x)| strings(x, &path.index(i), out)),
+                _ => {}
+            }
+        }
+        fn json_defaults(v: &Json, out: &mut Vec<String>) {
+            match v {
+                Json::Object(m) => {
+                    for (k, x) in m {
+                        if k == "default" {
+                            let mut found = Vec::new();
+                            collect(x, &mut found);
+                            out.extend(found);
+                        } else {
+                            json_defaults(x, out);
+                        }
+                    }
+                }
+                Json::Array(a) => a.iter().for_each(|x| json_defaults(x, out)),
+                _ => {}
+            }
+        }
+        fn collect(v: &Json, out: &mut Vec<String>) {
+            match v {
+                Json::String(t) => out.push(t.clone()),
+                Json::Object(m) => m.values().for_each(|x| collect(x, out)),
+                Json::Array(a) => a.iter().for_each(|x| collect(x, out)),
+                _ => {}
+            }
+        }
+        let url = KeyPath::parse("community_rules.url");
+        let mut builtin = Vec::new();
+        strings(&Value::Table(crate::backend::config::builtin_defaults()), &KeyPath::root(), &mut builtin);
+        assert!(builtin.iter().any(|(p, v)| *p == url && s::names_other_programs(v)), "the case this covers");
+        for (path, value) in &builtin {
+            let shown = unset_display(path, value).unwrap_or(value);
+            assert!(!s::names_other_programs(shown), "{path}: {shown}");
+        }
+        let mut schema = Vec::new();
+        json_defaults(&schema_json(), &mut schema);
+        for value in &schema {
+            let shown = unset_display(&url, value).unwrap_or(value);
+            assert!(!s::names_other_programs(shown), "{shown}");
+        }
+        assert_eq!(unset_display(&url, &builtin.iter().find(|(p, _)| *p == url).unwrap().1), Some(s::COMMUNITY_LIST));
+        assert_eq!(unset_display(&url, "https://example.org/rules.json"), None, "an address of the user's is shown");
+
+        // As the field shows it: an empty field with the neutral hint while it is not set.
+        let live = Live::default();
+        let mut state = UiState::default();
+        let community = KeyPath::parse("community_rules");
+        let mut d = doc("");
+        let texts = render(&mut d, &mut state, &live, |ui, ctx| fields(ui, ctx, &community, &["url"]));
+        assert!(shows(&texts, s::COMMUNITY_LIST), "{texts:?}");
+        assert!(texts.iter().all(|t| !s::names_other_programs(t)), "{texts:?}");
+        let mut d = doc("[community_rules]\nurl = \"https://example.org/rules.json\"\n");
+        let texts = render(&mut d, &mut state, &live, |ui, ctx| fields(ui, ctx, &community, &["url"]));
+        assert!(shows(&texts, "https://example.org/rules.json"), "{texts:?}");
     }
 }

@@ -407,4 +407,17 @@ mod tests {
         }
         assert_eq!((stem("axis"), stem("status"), stem("bus")), ("axis", "status", "bus"));
     }
+
+    /// No entry of the search names the programs the import supports: the schema descriptions
+    /// it shows are in the neutral wording (`schema_json`), and the community rules are found by
+    /// what they are.
+    #[test]
+    fn entries_name_no_other_program() {
+        let index = index();
+        for e in &index {
+            assert!(!s::names_other_programs(&e.label) && !s::names_other_programs(&e.description), "{e:?}");
+        }
+        let e = first(&index, "unusual windows");
+        assert!(e.key.starts_with("community_rules"), "{e:?}");
+    }
 }

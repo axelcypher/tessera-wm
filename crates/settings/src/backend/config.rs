@@ -37,10 +37,41 @@ pub fn default_template() -> &'static str {
     cfg::DEFAULT_CONFIG_TEMPLATE
 }
 
-/// The JSON schema of `tessera.toml`.
+/// The JSON schema of `tessera.toml`, as the settings show it: every description in the neutral
+/// wording of [`crate::strings::neutral_help`] (the labels' tooltips, the descriptions of choices,
+/// the help lines and the search all take their texts from here).
 #[must_use]
 pub fn schema_json() -> serde_json::Value {
-    serde_json::from_str(&cfg::Config::json_schema()).unwrap_or(serde_json::Value::Bool(true))
+    let mut schema = serde_json::from_str(&cfg::Config::json_schema()).unwrap_or(serde_json::Value::Bool(true));
+    neutral_descriptions(&mut schema);
+    schema
+}
+
+/// Rewords every `description` of `schema` with [`crate::strings::neutral_help`].
+fn neutral_descriptions(schema: &mut serde_json::Value) {
+    match schema {
+        serde_json::Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                match value {
+                    serde_json::Value::String(text) if key == "description" => {
+                        if let std::borrow::Cow::Owned(neutral) = crate::strings::neutral_help(text) {
+                            *text = neutral;
+                        }
+                    }
+                    _ => neutral_descriptions(value),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(neutral_descriptions),
+        _ => {}
+    }
+}
+
+/// `text` without the names of the programs the import supports (see
+/// [`cfg::migrate::neutral_text`]).
+#[must_use]
+pub fn neutral_text(text: &str) -> String {
+    cfg::migrate::neutral_text(text)
 }
 
 /// The built-in defaults as a value tree (field order = declaration order).
@@ -521,18 +552,58 @@ pub fn discover_komorebi() -> KomorebiFiles {
     }
 }
 
-/// Looks for the other komorebi files next to a `komorebi.json`.
+/// "Look in the usual places" of the import: the komorebi files in their standard locations and
+/// a yasb bar in `YASB_CONFIG_HOME` or `%USERPROFILE%\.config\yasb`. A yasb bar found there is
+/// used instead of `komorebi.bar.json` (komorebi's quickstart writes that file whether the bar is
+/// used or not); its `styles.css` is taken from next to it.
 #[must_use]
-pub fn discover_near(komorebi_json: &Path) -> KomorebiFiles {
-    let d = cfg::migrate::discover_near(komorebi_json);
-    KomorebiFiles {
-        komorebi_json: Some(komorebi_json.to_path_buf()),
-        applications_json: d.applications_json,
-        whkdrc: d.whkdrc,
-        ahk: d.ahk,
-        bar_json: d.bar_json,
-        yasb_config: None,
-        yasb_styles: None,
+pub fn discover_usual() -> KomorebiFiles {
+    let mut files = discover_komorebi();
+    let yasb_home = std::env::var_os("YASB_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| cfg::paths::home_dir().map(|h| h.join(".config").join("yasb")));
+    if let Some(config) = yasb_home.map(|d| d.join("config.yaml")).filter(|p| p.is_file()) {
+        files.bar_json = None;
+        files.yasb_styles = Some(config.with_file_name("styles.css")).filter(|p| p.is_file());
+        files.yasb_config = Some(config);
+    }
+    files
+}
+
+/// The kind of a file of the import (see [`cfg::migrate::detect`]).
+pub use cfg::migrate::FileKind;
+
+/// Reads the file at `path` and tells which kind of file to import it is (`None`: none of them).
+pub fn detect_file(path: &Path) -> Result<Option<FileKind>, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Cannot read the file: {e}"))?;
+    let text = cfg::decode_text(&bytes).map_err(|e| format!("Cannot read the file: {e}"))?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(cfg::migrate::detect(&name, &text))
+}
+
+/// Puts the file at `path` of `kind` into its place in `files` (a hotkey file replaces a hotkey
+/// script and the other way round, and the same for the two kinds of bar).
+pub fn place_file(files: &mut KomorebiFiles, kind: FileKind, path: PathBuf) {
+    match kind {
+        FileKind::KomorebiJson => files.komorebi_json = Some(path),
+        FileKind::ApplicationsJson => files.applications_json = Some(path),
+        FileKind::Whkdrc => {
+            files.ahk = None;
+            files.whkdrc = Some(path);
+        }
+        FileKind::Ahk => {
+            files.whkdrc = None;
+            files.ahk = Some(path);
+        }
+        FileKind::BarJson => {
+            files.yasb_config = None;
+            files.bar_json = Some(path);
+        }
+        FileKind::YasbConfig => {
+            files.bar_json = None;
+            files.yasb_config = Some(path);
+        }
+        FileKind::YasbStyles => files.yasb_styles = Some(path),
     }
 }
 
@@ -546,36 +617,54 @@ pub fn yasb_styles_path(files: &KomorebiFiles) -> Option<PathBuf> {
     })
 }
 
-/// Result of a komorebi migration, before anything is written.
+/// One setting the import approximated or skipped: the kind of settings it belongs to
+/// ("Hotkeys", "Bar", ...) and what happened, without the names of other programs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewItem {
+    pub setting: String,
+    pub message: String,
+}
+
+/// Result of a komorebi migration, before anything is written. Every text is in the neutral
+/// wording ([`cfg::migrate::Wording::Neutral`]): the settings never name the other programs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationPreview {
     /// The resulting `tessera.toml`.
     pub toml: String,
-    /// The migration report (Markdown).
+    /// The report (Markdown).
     pub report: String,
-    /// Number of migrated, approximated and skipped items.
+    /// Number of imported, approximated and skipped items.
     pub counts: [usize; 3],
+    /// The approximated settings.
+    pub approximated: Vec<PreviewItem>,
+    /// The skipped settings.
+    pub skipped: Vec<PreviewItem>,
     /// Findings when the result is loaded together with the machine files.
     pub problems: Vec<String>,
-    /// Hotkeys were migrated (whkd/AutoHotkey must be stopped).
+    /// Hotkeys were imported (the program that handled them so far must be stopped).
     pub has_hotkeys: bool,
 }
 
-fn read_optional(path: Option<&Path>) -> Result<Option<String>, String> {
+/// Reads a file of the import; `kind` names it in the error (paths are not shown: they usually
+/// contain the names of the other programs).
+fn read_optional(path: Option<&Path>, kind: &str) -> Result<Option<String>, String> {
     match path {
         Some(p) => {
-            let bytes = std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
-            cfg::decode_text(&bytes).map(Some).map_err(|e| format!("{}: {e}", p.display()))
+            let bytes = std::fs::read(p).map_err(|e| format!("Cannot read the {kind}: {e}"))?;
+            cfg::decode_text(&bytes).map(Some).map_err(|e| format!("Cannot read the {kind}: {e}"))
         }
         None => Ok(None),
     }
 }
 
+/// The error of an import without files.
+pub const NO_FILES: &str = "No files to import were given.";
+
 /// Converts the given komorebi and yasb files (blocking file IO). `target` is the configuration
 /// file the result is meant for (to check it together with the machine files).
 pub fn migrate_komorebi(files: &KomorebiFiles, target: &Path) -> Result<MigrationPreview, String> {
-    use cfg::migrate::{MigrationInput, ReportLevel};
-    let komorebi_json = read_optional(files.komorebi_json.as_deref())?;
+    use cfg::migrate::{MigrationInput, ReportLevel, Wording};
+    let komorebi_json = read_optional(files.komorebi_json.as_deref(), "window settings")?;
     let base = files.komorebi_json.as_deref().and_then(Path::parent).unwrap_or(Path::new(".")).to_path_buf();
     let application_files: Vec<PathBuf> = match (&files.applications_json, &komorebi_json) {
         (Some(p), _) => vec![p.clone()],
@@ -590,7 +679,7 @@ pub fn migrate_komorebi(files: &KomorebiFiles, target: &Path) -> Result<Migratio
         && application_files.is_empty()
         && files.yasb_config.is_none()
     {
-        return Err("no komorebi or yasb configuration was given".into());
+        return Err(NO_FILES.into());
     }
     let custom_layouts = match &komorebi_json {
         Some(text) => cfg::migrate::read_custom_layouts(text, &base),
@@ -598,41 +687,45 @@ pub fn migrate_komorebi(files: &KomorebiFiles, target: &Path) -> Result<Migratio
     };
     let mut applications = Vec::new();
     for p in &application_files {
-        applications.extend(read_optional(Some(p))?);
+        applications.extend(read_optional(Some(p), "app rules")?);
     }
     let mut applications = applications.into_iter();
-    let whkdrc = read_optional(files.whkdrc.as_deref())?;
-    let ahk = if whkdrc.is_some() { None } else { read_optional(files.ahk.as_deref())? };
+    let whkdrc = read_optional(files.whkdrc.as_deref(), "hotkeys")?;
+    let ahk = if whkdrc.is_some() { None } else { read_optional(files.ahk.as_deref(), "hotkeys")? };
     let input = MigrationInput {
         komorebi_json,
         applications_json: applications.next(),
         extra_applications_json: applications.collect(),
         whkdrc,
         ahk,
-        bar_json: read_optional(files.bar_json.as_deref())?,
-        yasb_config: read_optional(files.yasb_config.as_deref())?,
-        yasb_styles: read_optional(yasb_styles_path(files).as_deref())?,
+        bar_json: read_optional(files.bar_json.as_deref(), "bar settings")?,
+        yasb_config: read_optional(files.yasb_config.as_deref(), "bar settings")?,
+        yasb_styles: read_optional(yasb_styles_path(files).as_deref(), "bar styles")?,
         custom_layouts,
     };
-    let origin = match (input.yasb_config.is_some(), input.komorebi_json.is_some() || input.whkdrc.is_some()) {
-        (true, true) => "komorebi and yasb",
-        (true, false) => "yasb",
-        (false, _) => "komorebi",
-    };
-    let (config, report) = cfg::migrate::migrate(&input);
-    let body = config.to_minimal_toml().map_err(|e| format!("cannot serialize the result: {e}"))?;
+    let origin = cfg::migrate::origin_phrase(&input, Wording::Neutral);
+    let (config, report) = cfg::migrate::migrate_with(&input, Wording::Neutral);
+    let body = config.to_minimal_toml().map_err(|e| format!("Cannot convert the settings: {e}"))?;
     let toml = format!(
         "#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/HEAD/schema/tessera.schema.json\n\
-         # Migrated from {origin} by the Tessera settings. Values not listed here use Tessera's defaults.\n\n{body}"
+         # {origin} by the Tessera settings. Values not listed here use Tessera's defaults.\n\n{body}"
     );
-    if let Some(e) = text_error(&toml, "migrated configuration") {
-        return Err(format!("internal error: the migrated configuration does not load: {e}"));
+    if let Some(e) = text_error(&toml, "imported configuration") {
+        return Err(cfg::migrate::neutral_text(&format!("Internal error: the imported settings do not load: {e}")));
     }
     let problems = match cfg::load_from_str(&cfg::Sources::standard(Some(target)), &toml, &cfg::LoadOptions::standard())
     {
         Ok(loaded) => loaded.warnings.iter().map(ToString::to_string).collect(),
         Err(cfg::ConfigError::Invalid(d)) => d.iter().map(ToString::to_string).collect(),
         Err(e) => vec![e.to_string()],
+    };
+    let items = |level: ReportLevel| -> Vec<PreviewItem> {
+        report
+            .entries
+            .iter()
+            .filter(|e| e.level == level)
+            .map(|e| PreviewItem { setting: e.source.to_owned(), message: e.message.clone() })
+            .collect()
     };
     Ok(MigrationPreview {
         report: report.to_markdown(),
@@ -641,7 +734,9 @@ pub fn migrate_komorebi(files: &KomorebiFiles, target: &Path) -> Result<Migratio
             report.count(ReportLevel::Approximated),
             report.count(ReportLevel::Skipped),
         ],
-        problems,
+        approximated: items(ReportLevel::Approximated),
+        skipped: items(ReportLevel::Skipped),
+        problems: problems.iter().map(|p: &String| cfg::migrate::neutral_text(p)).collect(),
         has_hotkeys: report.hotkey_bindings.is_some_and(|n| n > 0),
         toml,
     })
@@ -878,8 +973,13 @@ mod tests {
         let preview = migrate_komorebi(&files, &dir.join("tessera.toml")).unwrap();
         assert!(preview.toml.contains("focus left"), "{}", preview.toml);
         assert!(preview.has_hotkeys);
-        assert!(preview.report.contains("migration report"));
-        assert!(migrate_komorebi(&KomorebiFiles::default(), &dir.join("tessera.toml")).is_err());
+        assert!(preview.report.starts_with("# Imported settings"), "{}", preview.report);
+        assert!(preview.toml.contains("# Imported by the Tessera settings."), "{}", preview.toml);
+        assert_eq!(migrate_komorebi(&KomorebiFiles::default(), &dir.join("tessera.toml")), Err(NO_FILES.to_owned()));
+        let missing = KomorebiFiles { whkdrc: Some(dir.join("komorebi").join("whkdrc")), ..KomorebiFiles::default() };
+        let error = migrate_komorebi(&missing, &dir.join("tessera.toml")).unwrap_err();
+        assert!(error.starts_with("Cannot read the hotkeys: "), "{error}");
+        assert!(!crate::strings::names_other_programs(&error), "no path in the error: {error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -905,7 +1005,8 @@ mod tests {
         let files = KomorebiFiles { yasb_config: Some(config.clone()), ..KomorebiFiles::default() };
         assert_eq!(yasb_styles_path(&files), Some(yasb.join("styles.css")), "styles.css next to config.yaml");
         let preview = migrate_komorebi(&files, &target).unwrap();
-        assert!(preview.toml.contains("Migrated from yasb"), "{}", preview.toml);
+        assert!(preview.toml.contains("# Imported by the Tessera settings."), "{}", preview.toml);
+        assert!(!crate::strings::names_other_programs(&preview.toml.lines().take(3).collect::<String>()));
         let t: Table = toml::from_str(&preview.toml).unwrap();
         assert_eq!(t["bar"]["font_family"].as_str(), Some("Cascadia Code"), "{}", preview.toml);
         assert!(
@@ -928,6 +1029,14 @@ mod tests {
         assert_eq!(yasb_styles_path(&files), None);
         let preview = migrate_komorebi(&files, &target).unwrap();
         assert!(preview.report.contains("no styles.css was given"), "{}", preview.report);
+        assert!(
+            preview
+                .approximated
+                .iter()
+                .chain(&preview.skipped)
+                .all(|i| !crate::strings::names_other_programs(&i.message)),
+            "{preview:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
