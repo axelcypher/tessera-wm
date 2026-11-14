@@ -90,7 +90,8 @@ fn changing_a_widget_type_keeps_its_options() {
     let mut d =
         doc("[bar.widgets.data]\ntype = \"disk\"\npath = \"D:\\\\\"\nwarning = 80.0\n[bar]\nright = [\"data\"]\n");
     let live = Live::default();
-    let mut state = UiState { bar_widget: Some("data".into()), ..UiState::default() };
+    let sub = Some(super::pages::Sub::of("widgets"));
+    let mut state = UiState { bar_widget: Some("data".into()), sub, ..UiState::default() };
     {
         let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
         ctx.set(&KeyPath::parse("bar.widgets.data.type"), Value::String("clock".into()));

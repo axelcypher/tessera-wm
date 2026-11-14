@@ -1,4 +1,4 @@
-//! The "Desktop icons" tab of the Wallpaper page: `[desktop_icons]`, the opacity, hiding and
+//! The subpage "Desktop icons" of the Wallpaper page: `[desktop_icons]`, the opacity, hiding and
 //! auto-hiding of the icons on the desktop, with buttons that try it out on the running Tessera
 //! and a status line that follows what it does ([`StatusRefresh`]).
 
@@ -12,7 +12,6 @@ use crate::keypath::KeyPath;
 use crate::value;
 use crate::worker::{CommandReason, Job};
 
-use super::theme;
 use super::widgets::{self, Action, Ctx};
 
 /// The section edited here.
@@ -92,17 +91,22 @@ fn end_edit(ctx: &mut Ctx<'_>, resp: &egui::Response) {
     }
 }
 
+/// The description of the subpage "Desktop icons" of the Wallpaper page.
+pub(crate) const DESCRIPTION: &str = "Translucent icons, hidden on request, or faded out while the desktop is not \
+     used. Windows' own \"Show desktop icons\" setting stays as it is; Tessera gives the icons back when it stops.";
+
+/// The rows of `[desktop_icons]` and the buttons that try them out (the subpage "Desktop icons" of
+/// the Wallpaper page).
 pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let section = KeyPath::parse(SECTION);
-    widgets::section_title_at(
-        ui,
-        Some((ctx, &section)),
-        "Desktop icons",
-        Some(
-            "Translucent icons, hidden on request, or faded out while the desktop is not used. Windows' own \
-             \"Show desktop icons\" setting stays as it is; Tessera gives the icons back when it stops.",
-        ),
-    );
+    super::kit::section_at(ui, ctx, &section, "Look and hiding", None, |ui, ctx| rows(ui, ctx, &section));
+    super::kit::section(ui, "Try it now", Some("On the running Tessera, without saving."), |ui| {
+        now(ui, ctx);
+    });
+}
+
+/// The settings of the icons.
+fn rows(ui: &mut Ui, ctx: &mut Ctx<'_>, section: &KeyPath) {
     widgets::grid(ui, "desktop-icons", |ui| {
         let p = section.key("opacity");
         widgets::row_with_help(
@@ -191,7 +195,10 @@ pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             },
         );
     });
-    ui.add_space(theme::GAP_L);
+}
+
+/// The buttons that hide or show the icons now, and what the running Tessera does with them.
+fn now(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let running = ctx.live.running();
     let status = ctx.live.desktop_icons.clone().filter(|_| running);
     let locked = status.as_ref().is_some_and(|s| s.locked);

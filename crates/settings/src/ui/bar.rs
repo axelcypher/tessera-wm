@@ -1,5 +1,7 @@
-//! The status bar: appearance, the monitors that show it, the widgets in the left, center and
-//! right sections, the options of each widget and the settings of the bar on some monitors.
+//! The status bar (Look › Bar): where it shows as the page's quick choice (off, at the top, at
+//! the bottom), and tiles that open the subpages: the monitors that show it, the widgets in the
+//! left, center and right sections with the options of each widget, its size and behaviour, its
+//! appearance and the settings of the bar on some monitors.
 
 use eframe::egui::{self, RichText, Ui};
 use tessera_config::bar::{BarAction, WidgetKind};
@@ -9,24 +11,88 @@ use crate::choices::{self, Source};
 use crate::keypath::KeyPath;
 use crate::strings as s;
 
+use super::kit::{self, Icon, Part};
+use super::pages::{Page, Sub, SubDef, short};
 use super::theme;
 use super::widgets::{self, Ctx, MenuItem};
 use super::{generic, monitor_list};
 
-/// The subpages of the Bar page of which there is only one, with the settings they show (see
-/// [`super::pages::SubDef`]).
-pub(crate) const SUBPAGES: &[super::pages::SubDef] = &[];
+/// The description in the header of the page.
+const DESCRIPTION: &str = "The status bar at the edge of the monitors: where it shows, its widgets and its look.";
 
-/// The subpage of the Bar page that shows `path`, for subpages of list elements (`None`: the static
-/// subpages decide, see [`super::pages::Page::locate`]).
-pub(crate) fn locate(path: &KeyPath, doc: &crate::document::Document) -> Option<super::pages::Sub> {
-    let _ = (path, doc);
-    None
+/// The keys of `[bar]` on the subpage "Size and behaviour".
+const SIZE_KEYS: [&str; 5] = ["height", "margin", "padding", "reserve_space", "hide_on_fullscreen"];
+
+/// The sections of the subpage "Appearance": title and keys of `[bar]`.
+const APPEARANCE_GROUPS: [(&str, &[&str]); 4] = [
+    ("Colours", &["background", "foreground", "accent", "muted", "warning_color", "critical_color", "backdrop"]),
+    ("Fonts", &["font_family", "font_size", "icon_font_family"]),
+    ("Edge", &["border_width", "border_color", "corner_radius"]),
+    (
+        "Widgets",
+        &["widget_background", "widget_hover_background", "widget_corner_radius", "widget_padding", "widget_spacing"],
+    ),
+];
+
+/// The keys of `[bar]` the page itself edits (its quick choice).
+const MAIN_KEYS: [&str; 2] = ["enabled", "position"];
+
+/// The subpages of the Bar page. Keys of `[bar]` no subpage lists (newer settings) are on
+/// "Appearance" too (see [`locate`]).
+pub(crate) const SUBPAGES: &[SubDef] = &[
+    SubDef { id: "monitors", title: "Monitors", keys: &["bar.monitors"] },
+    SubDef { id: "widgets", title: "Widgets", keys: &["bar.left", "bar.center", "bar.right", "bar.widgets"] },
+    SubDef {
+        id: "size",
+        title: "Size and behaviour",
+        keys: &["bar.height", "bar.margin", "bar.padding", "bar.reserve_space", "bar.hide_on_fullscreen"],
+    },
+    SubDef {
+        id: "appearance",
+        title: "Appearance",
+        keys: &[
+            "bar.background",
+            "bar.foreground",
+            "bar.accent",
+            "bar.muted",
+            "bar.warning_color",
+            "bar.critical_color",
+            "bar.backdrop",
+            "bar.font_family",
+            "bar.font_size",
+            "bar.icon_font_family",
+            "bar.border_width",
+            "bar.border_color",
+            "bar.corner_radius",
+            "bar.widget_background",
+            "bar.widget_hover_background",
+            "bar.widget_corner_radius",
+            "bar.widget_padding",
+            "bar.widget_spacing",
+        ],
+    },
+    SubDef { id: "overrides", title: "Per monitor", keys: &["bar.overrides"] },
+];
+
+/// The subpage of the Bar page that shows `path` when no subpage lists it: a key of `[bar]` that
+/// is newer than this page is on "Appearance" (its last section shows every key no other place
+/// shows); `enabled` and `position` are on the page itself.
+pub(crate) fn locate(path: &KeyPath, doc: &crate::document::Document) -> Option<Sub> {
+    let _ = doc;
+    let keys = path.without_indices();
+    if keys.first().copied() != Some("bar") {
+        return None;
+    }
+    let key = keys.get(1).copied()?;
+    if MAIN_KEYS.contains(&key) || super::pages::locate_in(SUBPAGES, path).is_some() {
+        return None;
+    }
+    Some(Sub::of("appearance"))
 }
 
 /// The title of a subpage of the Bar page that shows a list element (`None`: the title of its
-/// [`super::pages::SubDef`]).
-pub(crate) fn sub_title(sub: &super::pages::Sub, doc: &crate::document::Document) -> Option<String> {
+/// [`SubDef`]).
+pub(crate) fn sub_title(sub: &Sub, doc: &crate::document::Document) -> Option<String> {
     let _ = (sub, doc);
     None
 }
@@ -42,34 +108,227 @@ const GESTURES: [(&str, &str); 5] = [
     ("on_scroll_down", "Scroll down"),
 ];
 
-pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::page_title(
-        ui,
-        s::PAGE_BAR,
-        Some("The built-in status bar (tessera-bar). See docs/bar.md for the widget formats."),
-    );
+/// Where the bar shows: the quick choice of the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Placement {
+    Off,
+    Top,
+    Bottom,
+}
+
+/// The options of the quick choice.
+const PLACEMENTS: [(Placement, &str, &str); 3] = [
+    (Placement::Off, "Off", "No bar. Tessera does not start it."),
+    (Placement::Top, "Top", "A bar at the top edge of the monitors."),
+    (Placement::Bottom, "Bottom", "A bar at the bottom edge of the monitors."),
+];
+
+/// Where the bar shows by `[bar] enabled` and `position` (their defaults when the file does not
+/// set them); `None` for a position the quick choice does not offer.
+pub(crate) fn placement(ctx: &Ctx<'_>) -> Option<Placement> {
     let bar = KeyPath::parse("bar");
-    generic::fields(ui, ctx, &bar, &["enabled", "position", "height"]);
-    monitor_selection(ui, ctx, &bar.key("monitors"), "Which monitors show a bar.");
-    widgets::section_title(
-        ui,
-        "Widgets",
-        Some(
-            "Click a widget to edit its options; its menu button moves or removes it. Built-in widget names need no definition.",
-        ),
-    );
-    layout(ui, ctx);
-    ui.add_space(theme::GAP_L);
-    widget_options(ui, ctx);
-    overrides(ui, ctx);
-    ui.add_space(theme::GROUP_GAP);
-    // Colours, fonts and sizes: folded, but open for a jump to one of them (search, problems).
-    let shown = ["enabled", "position", "height", "monitors", "left", "center", "right", "widgets", "overrides"];
-    let open = ctx.highlight_inside(&bar) && !shown.iter().any(|k| ctx.highlight_inside(&bar.key(*k)));
-    widgets::accordion(ui, "Appearance", "bar-appearance").open(open.then_some(true)).show(ui, |ui| {
-        widgets::hint(ui, "Colours, fonts and sizes of the bar.");
-        generic::section(ui, ctx, &bar, &shown);
+    if !ctx.value(&bar.key("enabled")).and_then(|v| v.as_bool()).unwrap_or(true) {
+        return Some(Placement::Off);
+    }
+    match ctx.value(&bar.key("position")).as_ref().and_then(Value::as_str) {
+        None | Some("top") => Some(Placement::Top),
+        Some("bottom") => Some(Placement::Bottom),
+        Some(_) => None,
+    }
+}
+
+/// Stores the quick choice: off turns the bar off (its position stays); top and bottom turn it
+/// on and set the position. Only what changes is written, as one undo step.
+pub(crate) fn set_placement(ctx: &mut Ctx<'_>, to: Placement) {
+    let bar = KeyPath::parse("bar");
+    let enabled = ctx.value(&bar.key("enabled")).and_then(|v| v.as_bool()).unwrap_or(true);
+    ctx.doc.end_edit();
+    let mark = ctx.doc.undo_mark();
+    match to {
+        Placement::Off => {
+            if enabled {
+                ctx.set(&bar.key("enabled"), Value::Boolean(false));
+            }
+        }
+        Placement::Top | Placement::Bottom => {
+            if !enabled {
+                ctx.set(&bar.key("enabled"), Value::Boolean(true));
+            }
+            let name = if to == Placement::Top { "top" } else { "bottom" };
+            let position = ctx.value(&bar.key("position"));
+            if position.as_ref().and_then(Value::as_str).unwrap_or("top") != name {
+                ctx.set(&bar.key("position"), Value::String(name.to_owned()));
+            }
+        }
+    }
+    ctx.doc.join_since(mark);
+    ctx.doc.end_edit();
+}
+
+pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    if let Some(sub) = ctx.state.sub.clone() {
+        subpage(ui, ctx, &sub);
+        return;
+    }
+    kit::page_header(ui, ctx, Page::Bar, DESCRIPTION);
+    let bar = KeyPath::parse("bar");
+    let choices: Vec<kit::Choice<'_, Placement>> = PLACEMENTS
+        .iter()
+        .map(|(value, title, description)| kit::Choice { value: *value, title, description })
+        .collect();
+    let current = placement(ctx);
+    let locked = MAIN_KEYS.iter().any(|k| ctx.locked(&bar.key(*k)));
+    let picked = ui.add_enabled_ui(!locked, |ui| kit::quick_choice(ui, &choices, current.as_ref())).inner;
+    if let Some(to) = picked {
+        set_placement(ctx, to);
+    }
+    defaults_line(ui, ctx, &bar);
+    kit::tiles(ui, |ui| {
+        let monitors = [Part::of(ctx, &bar.key("monitors"), |v| selection_text(Some(v)), "all monitors")];
+        kit::open_tile(ui, ctx, Page::Bar, Sub::of("monitors"), Icon::Monitor, "Monitors", &monitors);
+        let count = |side: &'static str| move |v: &Value| format!("{} {side}", v.as_array().map_or(0, Vec::len));
+        let sections = [
+            Part::of(ctx, &bar.key("left"), count("left"), "left not set"),
+            Part::of(ctx, &bar.key("center"), count("center"), "center not set"),
+            Part::of(ctx, &bar.key("right"), count("right"), "right not set"),
+        ];
+        kit::open_tile(ui, ctx, Page::Bar, Sub::of("widgets"), Icon::Widget, "Widgets", &sections);
+        let size = [
+            Part::of(ctx, &bar.key("height"), |v| format!("{} px high", short(v)), "height not set"),
+            Part::of(
+                ctx,
+                &bar.key("reserve_space"),
+                |v| if v.as_bool() == Some(false) { "windows may cover it" } else { "keeps its space free" }.to_owned(),
+                "",
+            ),
+            Part::of(
+                ctx,
+                &bar.key("hide_on_fullscreen"),
+                |v| {
+                    if v.as_bool() == Some(false) { "stays over fullscreen apps" } else { "hides for fullscreen apps" }
+                        .to_owned()
+                },
+                "",
+            ),
+        ];
+        kit::open_tile(ui, ctx, Page::Bar, Sub::of("size"), Icon::Bar, "Size and behaviour", &size);
+        let look = [
+            Part::of(ctx, &bar.key("font_family"), short, "font not set"),
+            Part::of(ctx, &bar.key("font_size"), |v| format!("{} px", short(v)), ""),
+            Part::of(ctx, &bar.key("backdrop"), |v| format!("backdrop {}", short(v)), ""),
+        ];
+        kit::open_tile(ui, ctx, Page::Bar, Sub::of("appearance"), Icon::Palette, "Appearance", &look);
+        let entries = ctx.doc.own_items(&bar.key("overrides")).len();
+        let overrides = match entries {
+            0 => Part::unset("the same on every monitor"),
+            1 => Part::set("other settings on 1 group of monitors"),
+            n => Part::set(format!("other settings on {n} groups of monitors")),
+        };
+        kit::open_tile(ui, ctx, Page::Bar, Sub::of("overrides"), Icon::Layout, "Per monitor", &[overrides]);
     });
+}
+
+/// Below the quick choice: the defaults it shows while the file does not set `enabled` or
+/// `position` (grey italics), so that an unset choice differs from a set one.
+fn defaults_line(ui: &mut Ui, ctx: &Ctx<'_>, bar: &KeyPath) {
+    let text = |key: &str, v: &Value| match key {
+        "enabled" => format!("the bar is {}", short(v)),
+        _ => format!("at the {}", short(v)),
+    };
+    let unset: Vec<String> = MAIN_KEYS
+        .iter()
+        .filter(|k| widgets::is_unset(ctx, &bar.key(**k)))
+        .filter_map(|k| ctx.value(&bar.key(*k)).map(|v| text(k, &v)))
+        .collect();
+    if !unset.is_empty() {
+        ui.label(widgets::unset_text(format!("Not set in the file: {}", unset.join(", "))));
+        ui.add_space(theme::GAP_L);
+    }
+}
+
+/// A subpage of the Bar page.
+fn subpage(ui: &mut Ui, ctx: &mut Ctx<'_>, sub: &Sub) {
+    let bar = KeyPath::parse("bar");
+    match sub.id {
+        "monitors" => {
+            kit::sub_header(ui, ctx, Page::Bar, sub, Some("Which monitors show a bar."));
+            kit::card(ui, |ui| monitor_selection(ui, ctx, &bar.key("monitors"), "Which monitors show a bar."));
+        }
+        "widgets" => {
+            kit::sub_header(
+                ui,
+                ctx,
+                Page::Bar,
+                sub,
+                Some(
+                    "Click a widget to edit its options; its menu button moves or removes it. Built-in widget \
+                     names need no definition.",
+                ),
+            );
+            select_from_highlight(ctx);
+            kit::section(ui, "Sections", None, |ui| layout(ui, ctx));
+            kit::section(ui, "New widget", None, |ui| new_widget_row(ui, ctx));
+            widget_options(ui, ctx);
+        }
+        "size" => {
+            kit::sub_header(
+                ui,
+                ctx,
+                Page::Bar,
+                sub,
+                Some("The height of the bar, the space around it and when it makes way for windows."),
+            );
+            kit::card(ui, |ui| generic::fields(ui, ctx, &bar, &SIZE_KEYS));
+        }
+        "overrides" => {
+            kit::sub_header(
+                ui,
+                ctx,
+                Page::Bar,
+                sub,
+                Some(
+                    "Other settings of the bar on some monitors: position, height, margin, padding or own widgets. \
+                     When several entries select a monitor, later entries win.",
+                ),
+            );
+            overrides(ui, ctx);
+        }
+        _ => {
+            kit::sub_header(ui, ctx, Page::Bar, sub, Some("Colours, fonts and the look of the widgets."));
+            for (title, keys) in APPEARANCE_GROUPS {
+                kit::section(ui, title, None, |ui| generic::fields(ui, ctx, &bar, keys));
+            }
+            // Settings newer than this page.
+            let shown = shown_keys();
+            if !generic::section_keys(ctx, &bar, &shown).is_empty() {
+                kit::section(ui, s::MORE_OPTIONS, None, |ui| generic::section(ui, ctx, &bar, &shown));
+            }
+        }
+    }
+}
+
+/// The keys of `[bar]` the page and its subpages show (every other key is under "More options"
+/// of "Appearance").
+fn shown_keys() -> Vec<&'static str> {
+    let mut shown: Vec<&str> = vec!["monitors", "left", "center", "right", "widgets", "overrides"];
+    shown.extend(MAIN_KEYS);
+    shown.extend(SIZE_KEYS);
+    shown.extend(APPEARANCE_GROUPS.iter().flat_map(|(_, keys)| keys.iter().copied()));
+    shown
+}
+
+/// A jump (search, problems) to an option of a widget selects that widget.
+fn select_from_highlight(ctx: &mut Ctx<'_>) {
+    let widgets_path = KeyPath::parse("bar.widgets");
+    let name = ctx
+        .state
+        .highlight
+        .as_ref()
+        .filter(|h| h.starts_with(&widgets_path) && **h != widgets_path)
+        .and_then(|h| h.without_indices().get(2).map(|n| (*n).to_owned()));
+    if let Some(name) = name {
+        ctx.state.bar_widget = Some(name);
+    }
 }
 
 /// Which monitors show a bar (`bar.monitors`) or an override applies to: the one monitor list
@@ -99,7 +358,8 @@ fn layout(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             let ui = &mut cols[c];
             let path = KeyPath::parse("bar").key(*key);
             ui.horizontal(|ui| {
-                ui.strong(*title);
+                let resp = ui.strong(*title);
+                ctx.take_highlight(&path, &resp);
                 widgets::status(ui, ctx, &path);
             });
             let items: Vec<String> =
@@ -309,11 +569,12 @@ fn quick_add(ui: &mut Ui, ctx: &mut Ctx<'_>) {
 fn new_widget_row(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let widgets_path = KeyPath::parse("bar.widgets");
     if ctx.locked(&widgets_path) {
+        widgets::hint(ui, s::LOCKED_HINT);
         return;
     }
     let kinds = new_widget_kinds(ctx);
     ui.horizontal(|ui| {
-        ui.strong("New widget:");
+        ui.label("Name");
         let name = ctx.state.new_keys.entry(widgets_path.clone()).or_default();
         ui.add(widgets::field(name).hint_text("name, e.g. clock2").desired_width(150.0));
         let name = name.trim().to_owned();
@@ -371,10 +632,13 @@ enum OptionsAction {
     Remove,
 }
 
+/// The options of the selected widget: those of its type, the lyrics of a lyrics widget and the
+/// mouse actions, each in a section of the subpage "Widgets".
 fn widget_options(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    new_widget_row(ui, ctx);
     let Some(selected) = ctx.state.bar_widget.clone() else {
-        widgets::hint(ui, "Select a widget above to edit its options.");
+        kit::section(ui, "Widget options", None, |ui| {
+            widgets::hint(ui, "Select a widget above to edit its options.");
+        });
         return;
     };
     let wp = KeyPath::parse("bar.widgets").key(selected.clone());
@@ -385,39 +649,39 @@ fn widget_options(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         (Some(k), None) => format!("{} (built-in)", k.name()),
         (None, _) => "unknown".to_owned(),
     };
-    ui.add_space(theme::GROUP_GAP);
-    ui.horizontal(|ui| {
-        let resp = ui.label(RichText::new(format!("Widget \"{selected}\"")).strong().size(widgets::SECTION_SIZE));
-        ctx.take_highlight(&wp, &resp);
-        let set = ctx.doc.user_value(&wp).is_some();
-        let reason = (!set).then_some("The widget has no options in tessera.toml.");
-        let items = [MenuItem::new(OptionsAction::Remove, format!("Remove the options of \"{selected}\""))
-            .hint("Use the widget's defaults again (it stays in the bar)")
-            .disabled_if(reason.or(ctx.locked(&wp).then_some(s::LOCKED_HINT)))];
-        if widgets::menu(ui, &items) == Some(OptionsAction::Remove) {
-            ctx.reset(&wp);
-        }
-    });
-    widgets::hint(
-        ui,
-        &format!(
-            "Type: {kind_text}. Only the options of this type are shown; empty options use the widget's defaults."
-        ),
-    );
+    let intro =
+        format!("Type: {kind_text}. Only the options of this type are shown; empty options use the widget's defaults.");
+    kit::section_title(ui, Some((ctx, &wp)), &format!("Widget \"{selected}\""), Some(&intro));
     let mut skip: Vec<&str> = GESTURES.iter().map(|(k, _)| *k).collect();
     if kind == Some(WidgetKind::Lyrics) {
-        lyrics_options(ui, ctx, &wp);
         skip.extend(LYRICS_KEYS);
     }
-    generic::section(ui, ctx, &wp, &skip);
-    ui.add_space(theme::GAP_M);
-    ui.label(RichText::new("Mouse actions").strong());
-    widgets::grid(ui, (&wp, "actions"), |ui| {
-        for (key, label) in GESTURES {
-            let p = wp.key(key);
-            let description = ctx.doc.schema_arc().node_at(&p, None).and_then(|n| n.description().map(str::to_owned));
-            widgets::row(ui, ctx, &p, label, description.as_deref(), |ui, ctx| action_editor(ui, ctx, &p, kind));
-        }
+    kit::card(ui, |ui| {
+        ui.horizontal(|ui| {
+            widgets::help_line(ui, "Options");
+            let set = ctx.doc.user_value(&wp).is_some();
+            let reason = (!set).then_some("The widget has no options in tessera.toml.");
+            let items = [MenuItem::new(OptionsAction::Remove, format!("Remove the options of \"{selected}\""))
+                .hint("Use the widget's defaults again (it stays in the bar)")
+                .disabled_if(reason.or(ctx.locked(&wp).then_some(s::LOCKED_HINT)))];
+            if widgets::menu(ui, &items) == Some(OptionsAction::Remove) {
+                ctx.reset(&wp);
+            }
+        });
+        generic::section(ui, ctx, &wp, &skip);
+    });
+    if kind == Some(WidgetKind::Lyrics) {
+        lyrics_options(ui, ctx, &wp);
+    }
+    kit::section(ui, "Mouse actions", None, |ui| {
+        widgets::grid(ui, (&wp, "actions"), |ui| {
+            for (key, label) in GESTURES {
+                let p = wp.key(key);
+                let description =
+                    ctx.doc.schema_arc().node_at(&p, None).and_then(|n| n.description().map(str::to_owned));
+                widgets::row(ui, ctx, &p, label, description.as_deref(), |ui, ctx| action_editor(ui, ctx, &p, kind));
+            }
+        });
     });
 }
 
@@ -425,16 +689,23 @@ fn widget_options(ui: &mut Ui, ctx: &mut Ctx<'_>) {
 const LYRICS_KEYS: [&str; 5] = ["offset_ms", "online", "lyrics_dir", "reveal", "fallback"];
 
 /// The options of a lyrics widget (`offset_ms`, `online`, `lyrics_dir`, `reveal`, `fallback`)
-/// in a group of their own, with what the widget shows when.
+/// in a section of their own, with what the widget shows when.
 fn lyrics_options(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath) {
-    ui.add_space(theme::GAP_M);
-    ui.label(RichText::new("Lyrics").strong());
-    widgets::hint(
+    kit::section_title(
         ui,
-        "Shows the current line while a song with synchronized lyrics plays, word by word as it is sung; \
-         for other songs artist and title (see Without lyrics). Hidden while nothing plays.",
+        None,
+        "Lyrics",
+        Some(
+            "Shows the current line while a song with synchronized lyrics plays, word by word as it is sung; \
+             for other songs artist and title (see Without lyrics). Hidden while nothing plays.",
+        ),
     );
     let text = |ctx: &Ctx<'_>, key: &str| ctx.value(&wp.key(key)).and_then(|v| v.as_str().map(str::to_owned));
+    kit::card(ui, |ui| lyrics_rows(ui, ctx, wp, text));
+}
+
+/// The rows of [`lyrics_options`].
+fn lyrics_rows(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, text: impl Fn(&Ctx<'_>, &str) -> Option<String>) {
     widgets::grid(ui, (wp, "lyrics"), |ui| {
         let p = wp.key("offset_ms");
         let (lo, hi) = tessera_config::bar::LYRICS_OFFSET_RANGE;
@@ -621,20 +892,12 @@ pub(crate) fn action_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, kind
 /// options that differ there.
 fn overrides(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let path = KeyPath::parse("bar.overrides");
-    widgets::section_title_at(
-        ui,
-        Some((ctx, &path)),
-        "Per monitor",
-        Some(
-            "Other settings of the bar on some monitors: position, height, margin, padding or own widgets. \
-             When several entries select a monitor, later entries win.",
-        ),
-    );
     let own = ctx.doc.own_items(&path);
     let len = own.len();
     let locked = ctx.locked(&path);
     if own.is_empty() {
-        widgets::hint(ui, "Every monitor shows the bar as set above.");
+        kit::card(ui, |ui| widgets::hint(ui, "Every monitor shows the bar as the other subpages set it."));
+        ui.add_space(theme::GAP_M);
     }
     for (i, o) in own.iter().enumerate() {
         let p = path.index(i);
@@ -662,7 +925,9 @@ fn overrides(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         }
     }
     ui.add_enabled_ui(!locked, |ui| {
-        if ui.button(format!("{} settings for some monitors", s::ADD)).clicked() {
+        let add = ui.button(format!("{} settings for some monitors", s::ADD));
+        ctx.take_highlight(&path, &add);
+        if add.clicked() {
             let mut t = Table::new();
             t.insert("monitors".into(), Value::String("primary".into()));
             ctx.insert(&path, len, Value::Table(t));
@@ -699,6 +964,11 @@ mod tests {
         Live { snapshot: Some(snapshot), ..Live::default() }
     }
 
+    /// The state with the subpage "Widgets" open.
+    fn widgets_sub() -> UiState {
+        UiState { sub: Some(Sub::of("widgets")), ..UiState::default() }
+    }
+
     fn s(text: &str) -> Value {
         Value::String(text.into())
     }
@@ -711,9 +981,11 @@ mod tests {
                     [[bar.overrides]]\nmonitors = [\"DELL\"]\nheight = 24\n[[bar.overrides]]\n";
         let mut d = doc(text);
         for live in [Live::default(), live_with_monitors(2)] {
-            let mut state = UiState::default();
-            state.custom_values.insert(KeyPath::parse("bar.monitors.#add"));
-            show(&mut d, &mut state, &live, page);
+            for sub in [None, Some("monitors"), Some("overrides")] {
+                let mut state = UiState { sub: sub.map(Sub::of), ..UiState::default() };
+                state.custom_values.insert(KeyPath::parse("bar.monitors.#add"));
+                show(&mut d, &mut state, &live, page);
+            }
         }
         assert!(!d.is_dirty(), "rendering changes nothing");
         let kept = d.user_value(&KeyPath::parse("bar.monitors")).cloned();
@@ -738,7 +1010,7 @@ mod tests {
             "[bar.widgets.clock]\non_click = \"popup\"\non_right_click = []\non_middle_click = \"exec calc.exe\"\n\
              on_scroll_up = [\"toggle-alt\", \"retile\"]\n",
         );
-        let mut state = UiState { bar_widget: Some("clock".into()), ..UiState::default() };
+        let mut state = UiState { bar_widget: Some("clock".into()), ..widgets_sub() };
         state.custom_values.insert(KeyPath::parse("bar.widgets.clock.on_scroll_down"));
         show(&mut d, &mut state, &Live::default(), page);
         assert!(!d.is_dirty(), "rendering changes nothing");
@@ -750,7 +1022,7 @@ mod tests {
         let mut d = doc(
             "[bar.widgets.data]\ntype = \"disk\"\npath = \"D:\\\\\"\nmenu = [\"lock\"]\n[bar]\nright = [\"data\"]\n",
         );
-        let mut state = UiState::default();
+        let mut state = widgets_sub();
         let live = Live { drives: Some(vec!["C:\\".into(), "D:\\".into()]), ..Live::default() };
         let keys = |d: &mut Document, name: &str| {
             let mut state = UiState::default();
@@ -821,7 +1093,7 @@ mod tests {
     #[test]
     fn lyrics_are_one_click_away() {
         let mut d = doc("[bar]\ncenter = [\"title\"]\nright = [\"clock\"]\n");
-        let mut state = UiState::default();
+        let mut state = widgets_sub();
         let c = egui::Context::default();
         theme::install(&c);
         let mut texts = Vec::new();
@@ -861,7 +1133,7 @@ mod tests {
     #[test]
     fn lyrics_options_read_well() {
         let mut d = doc("[bar.widgets.lyrics]\nfallback = \"hide\"\n[bar]\ncenter = [\"lyrics\"]\n");
-        let mut state = UiState { bar_widget: Some("lyrics".into()), ..UiState::default() };
+        let mut state = UiState { bar_widget: Some("lyrics".into()), ..widgets_sub() };
         let texts = render(&mut d, &mut state, &Live::default(), page);
         for shown in [
             "Offset",
@@ -940,7 +1212,7 @@ mod tests {
     #[test]
     fn picking_a_type_suggests_a_name() {
         let mut d = doc("");
-        let mut state = UiState::default();
+        let mut state = widgets_sub();
         let c = egui::Context::default();
         theme::install(&c);
         let mut texts = Vec::new();
@@ -982,5 +1254,130 @@ mod tests {
         pick(&mut texts, "clock — time and date", &mut state);
         assert_eq!(name(&state).as_deref(), Some("words"), "a typed name stays");
         assert!(!d.is_dirty(), "picking changes nothing");
+    }
+
+    /// Every key of `[bar]` is on the page (the quick choice) or on exactly the subpage `locate`
+    /// returns for it, and that subpage shows it; newer keys go to "Appearance".
+    #[test]
+    fn every_key_has_its_place() {
+        let d = doc("");
+        let at = |p: &str| Page::Bar.locate(&KeyPath::parse(p), &d).map(|s| s.id);
+        assert_eq!(at("bar.enabled"), None);
+        assert_eq!(at("bar.position"), None);
+        assert_eq!(at("bar.monitors"), Some("monitors"));
+        assert_eq!(at("bar.right[2]"), Some("widgets"));
+        assert_eq!(at("bar.widgets.clock.format"), Some("widgets"));
+        assert_eq!(at("bar.height"), Some("size"));
+        assert_eq!(at("bar.margin.top"), Some("size"));
+        assert_eq!(at("bar.font_size"), Some("appearance"));
+        assert_eq!(at("bar.overrides[0].height"), Some("overrides"));
+        assert_eq!(at("bar.from_a_newer_version"), Some("appearance"), "shown under More options there");
+        let schema = crate::schema::Schema::new(crate::backend::config::schema_json());
+        let Some(crate::schema::Kind::Object { fields, .. }) =
+            schema.node_at(&KeyPath::parse("bar"), None).map(|n| n.non_null().kind())
+        else {
+            panic!("[bar] is a table");
+        };
+        let shown = shown_keys();
+        for (name, _) in &fields {
+            assert_eq!(shown.iter().filter(|k| *k == name).count(), 1, "bar.{name} is shown once");
+            let sub = at(&format!("bar.{name}"));
+            match sub {
+                None => assert!(MAIN_KEYS.contains(name), "bar.{name}"),
+                Some("size") => assert!(SIZE_KEYS.contains(name), "bar.{name}"),
+                Some("appearance") => {
+                    assert!(APPEARANCE_GROUPS.iter().any(|(_, k)| k.contains(name)), "bar.{name}");
+                }
+                Some(other) => assert!(SUBPAGES.iter().any(|d| d.id == other), "bar.{name}: {other}"),
+            }
+        }
+        assert_eq!(shown.len(), fields.len(), "{shown:?}");
+    }
+
+    /// The quick choice writes `enabled` and `position`, only what changes and as one undo step;
+    /// a click on its tile does the same.
+    #[test]
+    fn the_quick_choice_writes_enabled_and_position() {
+        let live = Live::default();
+        let mut state = UiState::default();
+        let mut d = doc("");
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        assert_eq!(placement(&ctx), Some(Placement::Top), "the defaults: on, at the top");
+        set_placement(&mut ctx, Placement::Bottom);
+        assert_eq!(placement(&ctx), Some(Placement::Bottom));
+        assert_eq!(d.user_value(&KeyPath::parse("bar.position")).cloned(), Some(s("bottom")));
+        assert!(d.user_value(&KeyPath::parse("bar.enabled")).is_none(), "on already");
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        set_placement(&mut ctx, Placement::Off);
+        assert_eq!(d.user_value(&KeyPath::parse("bar.enabled")).cloned(), Some(Value::Boolean(false)));
+        assert_eq!(d.user_value(&KeyPath::parse("bar.position")).cloned(), Some(s("bottom")), "kept");
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        set_placement(&mut ctx, Placement::Top);
+        assert_eq!(d.user_value(&KeyPath::parse("bar.enabled")).cloned(), Some(Value::Boolean(true)));
+        assert_eq!(d.user_value(&KeyPath::parse("bar.position")).cloned(), Some(s("top")));
+        assert!(d.undo(), "one step");
+        assert_eq!(d.user_value(&KeyPath::parse("bar.enabled")).cloned(), Some(Value::Boolean(false)));
+        assert_eq!(d.user_value(&KeyPath::parse("bar.position")).cloned(), Some(s("bottom")));
+
+        let mut d = doc("[bar]\nenabled = true\n");
+        let mut state = UiState::default();
+        let c = egui::Context::default();
+        theme::install(&c);
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = page_frame(&c, Vec::new(), &mut d, &mut state);
+        }
+        let at = texts.iter().find(|(t, _)| t == "Off").map(|(_, r)| r.center()).unwrap();
+        for events in click(at) {
+            page_frame(&c, events, &mut d, &mut state);
+        }
+        assert_eq!(d.user_value(&KeyPath::parse("bar.enabled")).cloned(), Some(Value::Boolean(false)));
+    }
+
+    /// The summaries on the tiles and the line below the quick choice mark what the file does not
+    /// set (grey italics); a jump to an option of a widget selects that widget.
+    #[test]
+    fn summaries_mark_unset_parts() {
+        use crate::ui::test_support::{frame, shapes};
+        let summary = |text: &str, wanted: &str| -> (bool, String) {
+            let mut d = doc(text);
+            let mut state = UiState::default();
+            let live = Live::default();
+            let c = egui::Context::default();
+            theme::install(&c);
+            let mut out = None;
+            for _ in 0..3 {
+                out = Some(frame(&c, Vec::new(), |ui| {
+                    let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+                    page(ui, &mut ctx);
+                }));
+            }
+            assert!(!d.is_dirty(), "rendering changes nothing");
+            let shapes = shapes(&out.unwrap());
+            let found = shapes
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Text(t) if t.galley.text().starts_with(wanted) => Some(t.galley.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{wanted} in {text:?}"));
+            (found.job.sections.iter().any(|s| s.format.italics), found.text().to_owned())
+        };
+        let (italic, text) = summary("", "32 px high");
+        assert!(italic, "unset: {text}");
+        let (italic, text) = summary("[bar]\nheight = 40\nreserve_space = false\nhide_on_fullscreen = true\n", "40 px");
+        assert!(!italic, "set: {text}");
+        assert_eq!(text, "40 px high · windows may cover it · hides for fullscreen apps");
+        let (italic, text) = summary("", "Not set in the file");
+        assert!(italic && text.contains("the bar is on") && text.contains("at the top"), "{text}");
+        let (italic, _) = summary("[[bar.overrides]]\nmonitors = [1]\n", "other settings on 1 group");
+        assert!(!italic);
+
+        let mut d = doc("[bar]\nright = [\"disk\"]\n[bar.widgets.disk]\npath = \"D:\\\\\"\n");
+        let mut state = UiState { highlight: Some(KeyPath::parse("bar.widgets.disk.path")), ..widgets_sub() };
+        let texts = render(&mut d, &mut state, &Live::default(), page);
+        assert_eq!(state.bar_widget.as_deref(), Some("disk"));
+        assert!(shows(&texts, "Widget \"disk\""), "{texts:?}");
+        assert!(!d.is_dirty());
     }
 }
