@@ -52,6 +52,7 @@ pub(super) fn install_title_bar(cc: &eframe::CreationContext<'_>) -> Option<crat
 
 /// The parts of the title bar in physical pixels relative to the client area (egui's points
 /// times the scale of the monitor the window is on).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn title_bar_layout(rects: &TitleBarRects, pixels_per_point: f32) -> crate::platform::titlebar::Layout {
     use crate::platform::titlebar::{Layout, PxRect};
     #[allow(clippy::cast_possible_truncation)]
@@ -528,3 +529,181 @@ fn window_button(ui: &mut Ui, button: WindowButton, frame: FrameState) -> egui::
 /// The close button under the pointer and pressed (the colours Windows uses).
 const CLOSE_HOVER: Color32 = Color32::from_rgb(0xc4, 0x2b, 0x1c);
 const CLOSE_PRESSED: Color32 = Color32::from_rgb(0xb2, 0x27, 0x1a);
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use eframe::egui;
+    use tessera_common::autostart::{MemoryRunKey, Target};
+
+    use super::*;
+    use crate::autostart::Autostart;
+    use crate::backend::config::{Layers, schema_json};
+    use crate::document::Document;
+    use crate::platform::titlebar::{Hit, hit_test};
+    use crate::schema::Schema;
+    use crate::storage::{DiskState, Fingerprint};
+    use crate::ui::Startup;
+    use crate::ui::pages::Sub;
+    use crate::ui::test_support as t;
+
+    fn app(ctx: &egui::Context, text: &str) -> App {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        // Never written: nothing is saved, the file name is unique to the test.
+        let path = std::env::temp_dir().join(format!("tessera-settings-chrome-{}-{n}.toml", std::process::id()));
+        let disk = DiskState {
+            path: path.clone(),
+            text: text.to_owned(),
+            bom: false,
+            fingerprint: Fingerprint::of(text.as_bytes()),
+        };
+        let document = Document::open(disk, Arc::new(Schema::new(schema_json())), Arc::new(Layers::builtin_only()));
+        let target = Target {
+            exe: r"C:\Program Files\Tessera\tessera.exe".into(),
+            config: None,
+            default_config: r"C:\Users\me\.config\tessera\tessera.toml".into(),
+        };
+        let autostart = Autostart::new(Box::new(MemoryRunKey::default()), target);
+        let startup = Startup { path, config_arg: None, document, load_error: None, page: None };
+        App::create(ctx, startup, autostart)
+    }
+
+    /// One frame of the title bar and the page row (as `App::update` lays them out); the parts of
+    /// the title bar and the texts drawn.
+    fn chrome(
+        app: &mut App,
+        ctx: &egui::Context,
+        frame: FrameState,
+        events: Vec<egui::Event>,
+    ) -> (TitleBarRects, Vec<String>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+            events,
+            ..egui::RawInput::default()
+        };
+        let mut rects = TitleBarRects::default();
+        let out = ctx.run(input, |c| {
+            theme::follow(c);
+            let bar = egui::Frame::new().fill(theme::palette().bg);
+            rects = egui::TopBottomPanel::top("title-bar")
+                .frame(bar)
+                .exact_height(theme::TITLE_BAR_HEIGHT)
+                .show_separator_line(false)
+                .show(c, |ui| app.title_bar(ui, frame))
+                .inner;
+            egui::TopBottomPanel::top("page-tabs")
+                .frame(bar)
+                .exact_height(theme::TAB_ROW_HEIGHT)
+                .show_separator_line(false)
+                .show(c, |ui| app.tab_row(ui, false));
+            egui::CentralPanel::default().show(c, |_| {});
+        });
+        app.process_actions(ctx);
+        let texts = t::drawn_texts(&out).into_iter().map(|(s, _, _)| s).collect();
+        (rects, texts)
+    }
+
+    const CUSTOM: FrameState = FrameState { custom: true, maximized: false, max_hovered: false, max_pressed: false };
+
+    /// With the custom title bar, the title bar reports its maximize button and its interactive
+    /// parts (five areas, search, status, minimize, close), all inside the bar and none on the
+    /// maximize button; Windows then finds the parts with them.
+    #[test]
+    fn the_title_bar_reports_its_parts() {
+        let ctx = t::themed(egui::Theme::Dark);
+        let mut app = app(&ctx, "");
+        let _ = chrome(&mut app, &ctx, CUSTOM, Vec::new());
+        let (rects, texts) = chrome(&mut app, &ctx, CUSTOM, Vec::new());
+        assert!((rects.height - theme::TITLE_BAR_HEIGHT).abs() < 0.5, "{}", rects.height);
+        let max = rects.max_button.unwrap();
+        assert_eq!(rects.interactive.len(), 9, "{:?}", rects.interactive);
+        for r in &rects.interactive {
+            assert!(r.top() >= 0.0 && r.bottom() <= rects.height + 0.5, "{r:?} inside the bar");
+            assert!(!r.intersects(max.shrink(0.5)), "{r:?} is not on the maximize button {max:?}");
+        }
+        for area in Area::ALL {
+            assert!(texts.iter().any(|t| t == area.title()), "{} in {texts:?}", area.title());
+        }
+        // What Windows asks the subclass: physical pixels at 150 %.
+        let scale = 1.5;
+        let layout = title_bar_layout(&rects, scale);
+        let px = |p: egui::Pos2| ((p.x * scale).round() as i32, (p.y * scale).round() as i32);
+        let width = (1400.0 * scale) as i32;
+        let border = 8;
+        let hit = |p: egui::Pos2| {
+            let (x, y) = px(p);
+            hit_test(x, y, width, border, false, &layout)
+        };
+        assert_eq!(hit(max.center()), Hit::MaxButton);
+        let first_area = rects.interactive[0];
+        assert_eq!(hit(first_area.center()), Hit::Client, "the area tabs are egui's");
+        // Between the last area tab and the search field: the window moves.
+        let last_area = rects.interactive[4];
+        let gap = egui::pos2(last_area.right() + 120.0, rects.height / 2.0);
+        assert_eq!(hit(gap), Hit::Caption);
+        assert_eq!(hit(egui::pos2(700.0, rects.height + 20.0)), Hit::Client, "below the title bar");
+        assert_eq!(hit(egui::pos2(700.0, 1.0)), Hit::Top, "the top edge resizes");
+    }
+
+    /// Without the custom title bar (other systems, or subclassing failed) there are no window
+    /// buttons: Windows draws its own title bar.
+    #[test]
+    fn without_the_custom_title_bar_there_are_no_window_buttons() {
+        let ctx = t::themed(egui::Theme::Dark);
+        let mut app = app(&ctx, "");
+        let frame = FrameState::default();
+        let _ = chrome(&mut app, &ctx, frame, Vec::new());
+        let (rects, _) = chrome(&mut app, &ctx, frame, Vec::new());
+        assert!(rects.max_button.is_none());
+        assert_eq!(rects.interactive.len(), 7, "areas, search and status: {:?}", rects.interactive);
+    }
+
+    /// An area's tab opens the page of it shown last (its first page the first time); the tab of
+    /// the open page goes back from a subpage.
+    #[test]
+    fn tabs_open_areas_and_pages() {
+        let ctx = t::themed(egui::Theme::Dark);
+        let mut app = app(&ctx, "");
+        let _ = chrome(&mut app, &ctx, CUSTOM, Vec::new());
+        let (rects, _) = chrome(&mut app, &ctx, CUSTOM, Vec::new());
+        assert_eq!(app.page, Page::General);
+        let look = rects.interactive[1];
+        let [press, release] = t::click(look.center());
+        let _ = chrome(&mut app, &ctx, CUSTOM, press);
+        let _ = chrome(&mut app, &ctx, CUSTOM, release);
+        assert_eq!(app.page, Page::Appearance, "the first page of Look");
+        app.jump(Page::Bar, None);
+        app.jump(Page::Layout, None);
+        let (rects, _) = chrome(&mut app, &ctx, CUSTOM, Vec::new());
+        let [press, release] = t::click(rects.interactive[1].center());
+        let _ = chrome(&mut app, &ctx, CUSTOM, press);
+        let _ = chrome(&mut app, &ctx, CUSTOM, release);
+        assert_eq!(app.page, Page::Bar, "the page of Look shown last");
+        // A jump to a setting opens its subpage; the open page's tab goes back from it.
+        app.jump(Page::General, Some(crate::keypath::KeyPath::parse("general.resize_delta")));
+        assert_eq!(app.state.sub, Some(Sub::of("moving")));
+        let (_, texts) = chrome(&mut app, &ctx, CUSTOM, Vec::new());
+        assert!(texts.iter().any(|t| t == Page::General.tab()), "{texts:?}");
+    }
+
+    /// The parts are converted to physical pixels with the scale of the monitor.
+    #[test]
+    fn the_layout_is_in_physical_pixels() {
+        let rects = TitleBarRects {
+            height: 40.0,
+            max_button: Some(egui::Rect::from_min_max(egui::pos2(100.0, 0.0), egui::pos2(146.0, 40.0))),
+            interactive: vec![egui::Rect::from_min_max(egui::pos2(10.5, 6.0), egui::pos2(60.0, 34.0))],
+        };
+        let layout = title_bar_layout(&rects, 2.0);
+        assert_eq!(layout.height, 80);
+        assert_eq!((layout.max_button.left, layout.max_button.right, layout.max_button.bottom), (200, 292, 80));
+        assert_eq!((layout.interactive[0].left, layout.interactive[0].top), (21, 12));
+        let none = title_bar_layout(&TitleBarRects::default(), 1.25);
+        assert_eq!(none.max_button, crate::platform::titlebar::PxRect::default());
+    }
+}
