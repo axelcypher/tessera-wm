@@ -390,7 +390,9 @@ fn quick_choice_with<T: PartialEq + Clone>(
 fn choice_size<T>(ui: &Ui, choices: &[Choice<'_, T>]) -> Vec2 {
     let n = choices.len().max(1) as f32;
     let shared = (ui.available_width() - theme::TILE_GAP * (n - 1.0)) / n;
-    let width = shared.clamp(theme::CHOICE_WIDTH, theme::CHOICE_MAX_WIDTH);
+    // Whole points with a little room: egui rounds the tiles to the pixel grid, and tiles that
+    // fill the row exactly would push the last one onto a row of its own (P6v17-M1).
+    let width = (shared - 0.5).floor().clamp(theme::CHOICE_WIDTH, theme::CHOICE_MAX_WIDTH);
     let inner = width - 2.0 * theme::TILE_PADDING.x;
     let text = choices
         .iter()

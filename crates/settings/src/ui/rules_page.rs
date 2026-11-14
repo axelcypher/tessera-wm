@@ -120,7 +120,6 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     // page is not inside the scroll area of the other pages, see [`scrolls_itself`]). Every app
     // keeps its own place, a newly chosen one starts at the top.
     let height = ui.available_height().max(SPLIT_MIN_HEIGHT);
-    let shown_app = ctx.state.rule_app.clone();
     let split = ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(LIST_WIDTH);
@@ -149,6 +148,9 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         let x = ui.cursor().left();
         ui.add_space(theme::GAP_L);
         ui.vertical(|ui| {
+            // The app chosen in this frame's list (a click there changes it): read after the
+            // list, so that it is never drawn in the scroll area of the app before (P6v17-N1).
+            let shown_app = ctx.state.rule_app.clone();
             egui::ScrollArea::vertical()
                 .id_salt(("rules-app-detail", shown_app))
                 .max_height(height)
