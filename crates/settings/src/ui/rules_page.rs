@@ -1,11 +1,12 @@
 //! App rules: the user's rules as a list of apps (left) and the selected app (right): what
-//! happens with its windows, where they go, more options and its window variants, each with a
-//! live check against the open windows. Separate rules of one app can be combined into one. App
-//! groups (one rule for several apps) are listed above the apps; their page edits their apps and
-//! then the same settings. The community rules follow in a collapsible section.
+//! happens with its windows (quick-choice tiles), where they go, more options and its window
+//! variants, each with a live check against the open windows. Separate rules of one app can be
+//! combined into one. App groups (one rule for several apps) are listed above the apps; their
+//! detail edits their apps and then the same settings. The community rules are a subpage, opened
+//! by the tile below the list.
 
 use eframe::egui::{self, RichText, Ui};
-use tessera_config::community::{CommunityStatus, format_time, relative_time};
+use tessera_config::community::{CommunityStatus, DEFAULT_URL, format_time, relative_time};
 use toml::{Table, Value};
 
 use crate::app_rules::{self, App, AppKey, Applies, Behaviour, BehaviourState};
@@ -19,29 +20,66 @@ use crate::value;
 use crate::worker::Job;
 
 use super::generic;
+use super::kit;
+use super::pages::{Page, Sub, SubDef};
 use super::theme;
 use super::widgets::{self, Action, Ctx, MenuItem, NoticeKind};
 
-/// The subpages of the App rules page of which there is only one, with the settings they show (see
-/// [`super::pages::SubDef`]).
-pub(crate) const SUBPAGES: &[super::pages::SubDef] = &[];
+/// The id of the subpage of the community rules.
+const COMMUNITY: &str = "community";
+/// Its title (the tile, the breadcrumb, the search).
+const COMMUNITY_TITLE: &str = "Community rules";
 
-/// The subpage of the App rules page that shows `path`, for subpages of list elements (`None`: the static
-/// subpages decide, see [`super::pages::Page::locate`]).
-pub(crate) fn locate(path: &KeyPath, doc: &crate::document::Document) -> Option<super::pages::Sub> {
+/// The subpages of the App rules page of which there is only one: the community rules. The rules
+/// themselves stay on the page (a jump to one selects its app in the list).
+pub(crate) const SUBPAGES: &[SubDef] = &[SubDef { id: COMMUNITY, title: COMMUNITY_TITLE, keys: &["community_rules"] }];
+
+/// The subpage of the App rules page that shows `path`, for subpages of list elements: there are
+/// none (`None`: the static subpages decide, see [`super::pages::Page::locate`]).
+pub(crate) fn locate(path: &KeyPath, doc: &crate::document::Document) -> Option<Sub> {
     let _ = (path, doc);
     None
 }
 
-/// The title of a subpage of the App rules page that shows a list element (`None`: the title of its
-/// [`super::pages::SubDef`]).
-pub(crate) fn sub_title(sub: &super::pages::Sub, doc: &crate::document::Document) -> Option<String> {
+/// The title of a subpage of the App rules page that shows a list element: there are none
+/// (`None`: the title of its [`SubDef`]).
+pub(crate) fn sub_title(sub: &Sub, doc: &crate::document::Document) -> Option<String> {
     let _ = (sub, doc);
     None
 }
 
+/// The description of the page (its header).
+const DESCRIPTION: &str = "Give applications a fixed place, or change how Tessera manages their windows.";
+/// The description of the community rules (their subpage).
+const COMMUNITY_DESCRIPTION: &str = "Community-maintained rules for applications with unusual windows. Tessera \
+     downloads them regularly and applies them below your rules: your rules always win.";
+/// How the built-in download address of the community rules is shown (the address itself names
+/// the program the list comes from).
+const COMMUNITY_LIST: &str = "the community list";
+/// The switch of the community rules (their own label and help, without the schema's wording).
+const COMMUNITY_ENABLED: (&str, &str) =
+    ("Use the community rules", "Download them regularly and apply them below your own rules.");
+
+/// The titles of the blocks of an app's detail.
+const WHICH_WINDOWS: &str = "Which windows";
+const WHAT_HAPPENS: &str = "What happens with its windows";
+const WHAT_HAPPENS_VARIANT: &str = "What happens with these windows";
+const WHERE_THEY_GO: &str = "Where they go";
+const SIZE_AND_POSITION: &str = "Size and position";
+
+/// The descriptions of the quick-choice tiles of the behaviour.
+const fn behaviour_description(b: Behaviour) -> &'static str {
+    match b {
+        Behaviour::Auto => "Normal windows tile; dialogs and fixed-size windows float.",
+        Behaviour::Tile => "The windows take their place in the layout.",
+        Behaviour::Float => "The windows float, optionally at a fixed place and size.",
+        Behaviour::Scratchpad => "Hidden until toggle-scratchpad shows them.",
+        Behaviour::Ignore => "Tessera does not manage these windows at all.",
+    }
+}
+
 /// Width of the app list.
-const LIST_WIDTH: f32 = 236.0;
+const LIST_WIDTH: f32 = 260.0;
 /// Height of an entry of the app list.
 const ROW_HEIGHT: f32 = 38.0;
 /// Size of an app's icon.
@@ -52,14 +90,14 @@ fn rules_path() -> KeyPath {
 }
 
 pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::page_title(
-        ui,
-        s::PAGE_RULES,
-        Some(
-            "Rules give applications a fixed place (monitor, workspace, position) or change how Tessera manages \
-             their windows. Window variants make some windows of an app behave differently.",
-        ),
-    );
+    if let Some(sub) = ctx.state.sub.clone() {
+        if sub.id == COMMUNITY {
+            community_page(ui, ctx, &sub);
+            return;
+        }
+        ctx.state.sub = None;
+    }
+    kit::page_header(ui, ctx, Page::Rules, DESCRIPTION);
     let own = ctx.doc.own_items(&rules_path());
     let apps = app_rules::apps(&own);
     follow_highlight(ctx, &apps);
@@ -73,6 +111,9 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         ui.vertical(|ui| {
             ui.set_width(LIST_WIDTH);
             app_list(ui, ctx, &own, &apps);
+            ui.add_space(theme::GROUP_GAP);
+            let summary = community_summary(ctx);
+            kit::open_tile(ui, ctx, Page::Rules, Sub::of(COMMUNITY), kit::Icon::Rules, COMMUNITY_TITLE, &summary);
         });
         // A line between the list and the app, as high as the taller of both (a separator would
         // take the whole height of the page).
@@ -84,8 +125,24 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     });
     let border = theme::of(theme::theme_of(ui.visuals())).border;
     ui.painter().vline(split.inner, split.response.rect.y_range(), egui::Stroke::new(1.0_f32, border));
-    ui.add_space(theme::GROUP_GAP);
-    community_section(ui, ctx);
+}
+
+/// A block of the editor of an app: a strong section title (a jump to `at` scrolls to it) and
+/// the rows below it, on a card of their own; `nested` (inside a card already: a window variant,
+/// one of several rules of an app) without the card.
+fn block<R>(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    nested: bool,
+    at: Option<&KeyPath>,
+    title: &str,
+    body: impl FnOnce(&mut Ui, &mut Ctx<'_>) -> R,
+) -> R {
+    match at {
+        Some(p) => kit::section_title(ui, Some((&mut *ctx, p)), title, None),
+        None => kit::section_title(ui, None, title, None),
+    }
+    if nested { body(ui, ctx) } else { kit::card(ui, |ui| body(ui, ctx)) }
 }
 
 /// A jump to a rule (search, problems list) selects the app that contains it.
@@ -116,12 +173,9 @@ fn set_table(ctx: &mut Ctx<'_>, p: &KeyPath, t: Table) {
 fn app_list(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], apps: &[App]) {
     let path = rules_path();
     let locked = ctx.locked(&path);
-    ui.horizontal(|ui| {
-        let count = apps.iter().filter(|a| !a.other && !a.is_group()).count();
-        let resp = ui.label(RichText::new(format!("Apps ({count})")).strong().size(widgets::SECTION_SIZE));
-        ctx.take_highlight(&path, &resp);
-        widgets::status_icons(ui, ctx, &path);
-    });
+    let count = apps.iter().filter(|a| !a.other && !a.is_group()).count();
+    kit::section_title(ui, Some((&mut *ctx, &path)), &format!("Apps ({count})"), None);
+    widgets::status_icons(ui, ctx, &path);
     ui.add(widgets::field(&mut ctx.state.rule_filter).hint_text("Search apps…").desired_width(f32::INFINITY));
     ui.add_enabled_ui(!locked, |ui| {
         ui.horizontal(|ui| {
@@ -330,14 +384,8 @@ fn add_app(ctx: &mut Ctx<'_>, apps: &[App], t: Table) {
     ctx.act(Action::Notice(NoticeKind::Success, format!("{what} added: choose what happens with its windows.")));
 }
 
-/// The colour of the letter tile of an app without an icon.
-fn tile_color(name: &str, p: &theme::Palette) -> egui::Color32 {
-    let colors = [p.accent, p.info, p.ok, p.warning];
-    let h = name.bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(usize::from(b)));
-    colors[h % colors.len()]
-}
-
-/// The icon of an app in `rect`: the executable's icon, else a letter tile.
+/// The icon of an app in `rect`: the executable's icon, else a letter tile (monochrome: the
+/// strong line colour with the letter in the text colour; an "other window rule" fainter).
 fn paint_icon(ui: &Ui, rect: egui::Rect, icon: Option<egui::TextureId>, name: &str, other: bool) {
     let p = theme::of(theme::theme_of(ui.visuals()));
     let painter = ui.painter();
@@ -346,10 +394,9 @@ fn paint_icon(ui: &Ui, rect: egui::Rect, icon: Option<egui::TextureId>, name: &s
         painter.image(id, rect, uv, egui::Color32::WHITE);
         return;
     }
-    let fill = if other { p.border } else { tile_color(name, p) };
+    let (fill, fg) = if other { (p.border, p.weak) } else { (p.border_strong, p.text) };
     painter.rect_filled(rect, egui::CornerRadius::same(5), fill);
     let letter = name.chars().find(|c| c.is_alphanumeric()).and_then(|c| c.to_uppercase().next()).unwrap_or('?');
-    let fg = if other { p.text } else { theme::text_on(fill) };
     painter.text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(13.0), fg);
 }
 
@@ -391,7 +438,8 @@ fn stacked_icon(ui: &mut Ui, icons: &[(Option<egui::TextureId>, String)]) {
 }
 
 /// An entry of the app list: icon (stacked icons for a group), name, summary line and the sign of
-/// its worst problem; the selected one on the accent background (like the navigation).
+/// its worst problem; the selected one on the selected fill with a light outline (like a chosen
+/// tile).
 fn app_row(
     ui: &mut Ui,
     selected: bool,
@@ -407,8 +455,11 @@ fn app_row(
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, enabled, selected, name));
     if ui.is_rect_visible(rect) {
         let p = theme::of(theme::theme_of(ui.visuals()));
-        if selected || resp.hovered() {
-            ui.painter().rect_filled(rect, theme::RADIUS, if selected { p.selected } else { p.surface_hover });
+        if selected {
+            let edge = egui::Stroke::new(theme::SELECTED_WIDTH, p.accent_fg);
+            ui.painter().rect(rect, theme::RADIUS, p.selected, edge, egui::StrokeKind::Inside);
+        } else if resp.hovered() && enabled {
+            ui.painter().rect_filled(rect, theme::RADIUS, p.surface_hover);
         }
         let center = egui::pos2(rect.left() + theme::NAV_PADDING + ICON / 2.0, rect.center().y);
         let icon_rect = egui::Rect::from_center_size(center, egui::vec2(ICON, ICON));
@@ -473,6 +524,9 @@ fn single_detail(
         let placeholder = app.exe.as_deref().map_or("Name", app_rules::exe_stem);
         let resp = name_field(ui, ctx, &p, &t, placeholder);
         ctx.take_highlight(&p, &resp);
+        if let Some(exe) = &app.exe {
+            ui.label(RichText::new(exe).color(theme::palette().weak));
+        }
         widgets::problem_icon(ui, ctx, &p);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             action = app_menu(ui, &rule_items(i, own.len(), "Remove app"), &group_choices(own, apps, app));
@@ -642,15 +696,20 @@ fn remove_from_group(ctx: &mut Ctx<'_>, own: &[Value], apps: &[App], app: &App, 
 
 /// "Also in group Chat — its own rule wins", with a button that selects the group.
 fn membership_lines(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], apps: &[App], app: &App) {
-    for g in app_rules::groups_of(own, app) {
-        ui.horizontal(|ui| {
-            let text = format!("Also in group {} — its own rule wins", group_name(apps, g));
-            ui.label(RichText::new(text).size(theme::SMALL_SIZE).weak());
-            if ui.small_button(s::SHOW_GROUP).on_hover_text("Select the group").clicked() {
-                ctx.state.rule_app = Some(AppKey::Group(g));
-            }
-        });
+    let groups = app_rules::groups_of(own, app);
+    if groups.is_empty() {
+        return;
     }
+    block(ui, ctx, false, None, s::GROUPS, |ui, ctx| {
+        for g in groups {
+            ui.horizontal(|ui| {
+                ui.label(format!("Also in group {} — its own rule wins", group_name(apps, g)));
+                if ui.small_button(s::SHOW_GROUP).on_hover_text("Select the group").clicked() {
+                    ctx.state.rule_app = Some(AppKey::Group(g));
+                }
+            });
+        }
+    });
 }
 
 /// "Apps with the same settings: X, Y — Make a group" for the entry `i` (or why it cannot).
@@ -666,7 +725,7 @@ fn make_group_offer(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], apps: &[App],
     let mut chosen = vec![i];
     chosen.extend(&peers);
     let result = app_rules::make_group(own, &chosen);
-    widgets::card(ui, |ui| {
+    block(ui, ctx, false, None, s::MAKE_GROUP, |ui, ctx| {
         ui.label(format!("Apps with the same settings: {}", names.join(", ")));
         widgets::help_line(ui, "As a group they share one rule: one place to change what happens with their windows.");
         let button = ui.add_enabled(result.is_ok(), egui::Button::new(s::MAKE_GROUP));
@@ -711,6 +770,9 @@ fn group_entry_detail(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], app: &App, 
         stacked_icon(ui, &icons);
         let resp = name_field(ui, ctx, &p, &t, &app.name);
         ctx.take_highlight(&p, &resp);
+        let n = app_rules::members(&t).len();
+        let count = if n == 1 { "1 app".to_owned() } else { format!("{n} apps") };
+        ui.label(RichText::new(count).color(theme::palette().weak));
         widgets::problem_icon(ui, ctx, &p);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             action = widgets::menu(ui, &rule_items(i, own.len(), "Remove group"));
@@ -726,9 +788,13 @@ fn group_entry_detail(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], app: &App, 
         ui,
         "The settings below apply to the windows of every app of the group. An app's own rule wins over its group.",
     );
-    members_section(ui, ctx, &p, &t, own);
-    live_line(ui, ctx, rules::matching_windows(&t, &ctx.live.windows));
-    settings_editor(ui, ctx, &p, &t, None, &[]);
+    let ap = p.key(app_rules::APPS);
+    let title = format!("Apps ({})", app_rules::members(&t).len());
+    block(ui, ctx, false, Some(&ap), &title, |ui, ctx| {
+        members_section(ui, ctx, &p, &t, own);
+        live_line(ui, ctx, rules::matching_windows(&t, &ctx.live.windows));
+    });
+    settings_editor(ui, ctx, &p, &t, None, &[], false);
     variants_section(ui, ctx, &p, &t);
 }
 
@@ -737,12 +803,7 @@ fn group_entry_detail(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], app: &App, 
 fn members_section(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, own: &[Value]) {
     let ap = p.key(app_rules::APPS);
     let list = app_rules::members(t).to_vec();
-    ui.add_space(theme::GAP_S);
-    ui.horizontal(|ui| {
-        let resp = ui.label(RichText::new(format!("Apps ({})", list.len())).strong());
-        ctx.take_highlight(&ap, &resp);
-        widgets::problem_icon(ui, ctx, &ap);
-    });
+    widgets::problem_icon(ui, ctx, &ap);
     if list.is_empty() {
         ui.label(RichText::new("A group needs at least one app: add one below.").color(widgets::error()));
     }
@@ -960,7 +1021,7 @@ fn combine_cached(own: &[Value], members: &[usize]) -> Result<app_rules::Combine
 /// "N separate rules" with the button that combines them (or why it cannot).
 fn combine_banner(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], app: &App) {
     let result = combine_cached(own, &app.rules);
-    widgets::card(ui, |ui| {
+    block(ui, ctx, false, None, "Separate rules", |ui, ctx| {
         ui.label(format!("{} has {} separate rules.", app.name, app.rules.len()));
         widgets::help_line(
             ui,
@@ -1001,7 +1062,8 @@ fn combine_now(ctx: &mut Ctx<'_>, own: &[Value], app: &App, combined: app_rules:
     ));
 }
 
-/// The editor of one entry: its conditions, the live check, its settings and its variants.
+/// The editor of one entry: its conditions, the live check, its settings and its variants
+/// (`in_group`: one of several entries of an app, on a card of its own already).
 fn entry_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, in_group: bool) {
     let other = !t.contains_key("exe") && !t.contains_key("path");
     let header: &[&str] = match (other, t.contains_key("exe")) {
@@ -1014,17 +1076,19 @@ fn entry_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, in_group
     } else {
         ["class", "title", "path", "exe"].into_iter().filter(|k| !header.contains(k)).collect()
     };
-    if in_group {
-        generic::fields(ui, ctx, p, &["name"]);
-    }
-    let need = if header.len() > 1 { s::REQUIRED_ONE_OF_HINT } else { s::REQUIRED_HINT };
-    conditions_grid(ui, ctx, p, header, Some(need));
-    live_line(ui, ctx, rules::matching_windows(t, &ctx.live.windows));
-    let uncovered = ctx.live.community.as_ref().map(|s| s.uncovered.as_slice()).unwrap_or_default();
-    for u in rules::uncovered_for(t, uncovered) {
-        ui.label(RichText::new(uncovered_text(u)).color(widgets::warning()));
-    }
-    settings_editor(ui, ctx, p, t, None, &more);
+    block(ui, ctx, in_group, None, WHICH_WINDOWS, |ui, ctx| {
+        if in_group {
+            generic::fields(ui, ctx, p, &["name"]);
+        }
+        let need = if header.len() > 1 { s::REQUIRED_ONE_OF_HINT } else { s::REQUIRED_HINT };
+        conditions_grid(ui, ctx, p, header, Some(need));
+        live_line(ui, ctx, rules::matching_windows(t, &ctx.live.windows));
+        let uncovered = ctx.live.community.as_ref().map(|s| s.uncovered.as_slice()).unwrap_or_default();
+        for u in rules::uncovered_for(t, uncovered) {
+            ui.label(RichText::new(uncovered_text(u)).color(widgets::warning()));
+        }
+    });
+    settings_editor(ui, ctx, p, t, None, &more, in_group);
     variants_section(ui, ctx, p, t);
 }
 
@@ -1134,24 +1198,37 @@ fn live_line(ui: &mut Ui, ctx: &mut Ctx<'_>, result: Result<Vec<usize>, String>)
 
 /// The settings of an entry (`app`: `None`) or of a window variant of the entry `app`: the
 /// behaviour, then only what applies to it, the keys that are set without effect, and "More
-/// options" (`conditions`: the entry's own extra conditions shown there).
-fn settings_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, app: Option<&Table>, conditions: &[&str]) {
+/// options" (`conditions`: the entry's own extra conditions shown there). The blocks are cards
+/// below strong titles; `nested` (on a card already) without cards of their own.
+fn settings_editor(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    p: &KeyPath,
+    t: &Table,
+    app: Option<&Table>,
+    conditions: &[&str],
+    nested: bool,
+) {
     behaviour_choice(ui, ctx, p, t, app);
     let a = app.map_or_else(|| Applies::of_app(t), |app| Applies::of_variant(app, t));
     match a.behaviour {
         Behaviour::Ignore => widgets::hint(ui, "Tessera leaves these windows alone."),
         b => {
             if b != Behaviour::Scratchpad {
-                placement(ui, ctx, p, t, app, a);
+                block(ui, ctx, nested, None, WHERE_THEY_GO, |ui, ctx| {
+                    placement(ui, ctx, p, t, app, a);
+                    if !matches!(b, Behaviour::Float) {
+                        generic::fields(ui, ctx, p, &["slot", "stack"]);
+                    }
+                });
             }
-            match b {
-                Behaviour::Float | Behaviour::Scratchpad => size_and_position(ui, ctx, p, t, app, b),
-                _ => generic::fields(ui, ctx, p, &["slot", "stack"]),
+            if matches!(b, Behaviour::Float | Behaviour::Scratchpad) {
+                block(ui, ctx, nested, None, SIZE_AND_POSITION, |ui, ctx| size_and_position(ui, ctx, p, t, app, b));
             }
         }
     }
     no_effect_box(ui, ctx, p, t, a);
-    more_options(ui, ctx, p, t, app, a, conditions);
+    more_options(ui, ctx, p, t, app, a, conditions, nested);
 }
 
 /// Writes the behaviour `choice` (`None`: "Same as app") into the entry or variant `t` at `p`
@@ -1162,19 +1239,31 @@ fn choose_behaviour(ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, choice: Option<Be
     set_table(ctx, p, new);
 }
 
-/// "What happens with its windows": one segmented choice.
+/// "What happens with its windows": the quick-choice tiles of an app or group (Tessera decides,
+/// i.e. no behaviour set, Tile, Float, Scratchpad, Ignore); a window variant (`app`: its app) has
+/// the same choice as a compact segmented row that starts with "Same as app".
 fn behaviour_choice(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, app: Option<&Table>) {
-    let current: Option<BehaviourState> =
-        if app.is_some() { app_rules::variant_behaviour(t) } else { Some(app_rules::read_behaviour(t)) };
-    let mut options: Vec<(Option<Behaviour>, String, String)> = Vec::new();
-    if let Some(app) = app {
-        let inherited = app_rules::read_behaviour(app).behaviour;
-        options.push((None, "Same as app".into(), format!("Behave like the app ({}).", inherited.label())));
-    }
+    let Some(app) = app else {
+        kit::section_title(ui, None, WHAT_HAPPENS, None);
+        let current = app_rules::read_behaviour(t);
+        let choices: Vec<kit::Choice<'_, Behaviour>> = Behaviour::ALL
+            .iter()
+            .map(|b| kit::Choice { value: *b, title: b.label(), description: behaviour_description(*b) })
+            .collect();
+        let picked = ui.scope(|ui| kit::quick_choice(ui, &choices, Some(&current.behaviour)));
+        ctx.take_highlight(&p.key("action"), &picked.response);
+        ctx.take_highlight(&p.key("scratchpad"), &picked.response);
+        if let Some(choice) = picked.inner {
+            choose_behaviour(ctx, p, t, Some(choice), current.take_skipped);
+        }
+        return;
+    };
+    let current: Option<BehaviourState> = app_rules::variant_behaviour(t);
+    let inherited = app_rules::read_behaviour(app).behaviour;
+    let mut options: Vec<(Option<Behaviour>, String, String)> =
+        vec![(None, "Same as app".into(), format!("Behave like the app ({}).", inherited.label()))];
     options.extend(Behaviour::ALL.iter().map(|b| (Some(*b), b.label().to_owned(), b.hint().to_owned())));
-    let heading = if app.is_some() { "What happens with these windows" } else { "What happens with its windows" };
-    ui.add_space(theme::GAP_S);
-    ui.label(RichText::new(heading).strong());
+    kit::section_title(ui, None, WHAT_HAPPENS_VARIANT, None);
     let (chosen, resp) = widgets::segmented(ui, &current.map(|c| c.behaviour), &options);
     ctx.take_highlight(&p.key("action"), &resp);
     ctx.take_highlight(&p.key("scratchpad"), &resp);
@@ -1183,10 +1272,8 @@ fn behaviour_choice(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, app:
     }
 }
 
-/// "Where they go": monitor, workspace, keep there, follow.
+/// "Where they go": monitor, workspace, keep there, follow (the rows of its block).
 fn placement(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, app: Option<&Table>, a: Applies) {
-    ui.add_space(theme::GAP_S);
-    ui.label(RichText::new("Where they go").strong());
     let mut keys = vec!["monitor"];
     if app_rules::no_effect("workspace", a).is_none() {
         keys.push("workspace");
@@ -1251,8 +1338,6 @@ fn bool_switch(
 
 /// "Size and position" of floating and scratchpad windows (and "On every workspace" for floating).
 fn size_and_position(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, app: Option<&Table>, b: Behaviour) {
-    ui.add_space(theme::GAP_S);
-    ui.label(RichText::new("Size and position").strong());
     let mut fixed = t.contains_key("geometry");
     let resp = widgets::checkbox(ui, &mut fixed, "Fixed position and size")
         .on_hover_text("geometry: the size and position of the window (not set: its own)");
@@ -1317,7 +1402,8 @@ fn no_effect_box(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, a: Appl
 
 /// "More options" (collapsed; its title says how many are set): title bar, focus border,
 /// transparency, taking skipped windows, compatibility options, the entry's own conditions and
-/// which variants apply.
+/// which variants apply. Its rows are on a card (`nested`: on the card it is on already).
+#[allow(clippy::too_many_arguments)]
 fn more_options(
     ui: &mut Ui,
     ctx: &mut Ctx<'_>,
@@ -1326,6 +1412,7 @@ fn more_options(
     app: Option<&Table>,
     a: Applies,
     conditions: &[&str],
+    nested: bool,
 ) {
     let styled = a.behaviour != Behaviour::Ignore;
     let has_variants = t.get(app_rules::VARIANTS).and_then(Value::as_array).is_some_and(|v| !v.is_empty());
@@ -1351,30 +1438,47 @@ fn more_options(
         .count();
     let title = if set == 0 { s::MORE_OPTIONS.to_owned() } else { format!("{} ({set} set)", s::MORE_OPTIONS) };
     let open = keys.iter().filter(|k| **k != "action").any(|k| ctx.highlight_inside(&p.key(*k))).then_some(true);
+    ui.add_space(theme::GROUP_GAP);
     widgets::more_options(ui, (p, "more"), &title, open, |ui| {
-        if styled {
-            generic::fields(ui, ctx, p, &["titlebar", "border", "transparency"]);
-            take_switch(ui, ctx, p, t, app);
-            generic::fields(ui, ctx, p, &["options"]);
-        }
-        if !conditions.is_empty() {
-            ui.label(RichText::new("The app's own extra conditions").strong());
-            let any = t.get("match").and_then(Value::as_str) == Some("any");
-            widgets::help_line(
-                ui,
-                if any {
-                    "One of them must match, in addition to the executable."
-                } else {
-                    "All of them must match, in addition to the executable."
-                },
-            );
-            conditions_grid(ui, ctx, p, conditions, None);
-            conditions_match_choice(ui, ctx, p, t, "of the app");
-        }
-        if windows_match {
-            windows_match_choice(ui, ctx, p, t);
+        if nested {
+            more_options_rows(ui, ctx, p, t, app, conditions, styled, windows_match);
+        } else {
+            kit::card(ui, |ui| more_options_rows(ui, ctx, p, t, app, conditions, styled, windows_match));
         }
     });
+}
+
+/// The rows of [`more_options`].
+#[allow(clippy::too_many_arguments)]
+fn more_options_rows(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    p: &KeyPath,
+    t: &Table,
+    app: Option<&Table>,
+    conditions: &[&str],
+    styled: bool,
+    windows_match: bool,
+) {
+    if styled {
+        generic::fields(ui, ctx, p, &["titlebar", "border", "transparency"]);
+        take_switch(ui, ctx, p, t, app);
+        generic::fields(ui, ctx, p, &["options"]);
+    }
+    if !conditions.is_empty() {
+        let any = t.get("match").and_then(Value::as_str) == Some("any");
+        let intro = if any {
+            "One of them must match, in addition to the executable."
+        } else {
+            "All of them must match, in addition to the executable."
+        };
+        kit::section_title(ui, None, "The app's own extra conditions", Some(intro));
+        conditions_grid(ui, ctx, p, conditions, None);
+        conditions_match_choice(ui, ctx, p, t, "of the app");
+    }
+    if windows_match {
+        windows_match_choice(ui, ctx, p, t);
+    }
 }
 
 /// "Also take windows Tessera normally skips" (`action = "manage"`).
@@ -1454,12 +1558,9 @@ fn variant_title(v: &Table) -> String {
 fn variants_section(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table) {
     let vp = p.key(app_rules::VARIANTS);
     let variants: Vec<Value> = t.get(app_rules::VARIANTS).and_then(Value::as_array).cloned().unwrap_or_default();
-    ui.add_space(theme::GROUP_GAP);
-    ui.horizontal(|ui| {
-        let resp = ui.label(RichText::new(format!("Window variants ({})", variants.len())).strong());
-        ctx.take_highlight(&vp, &resp);
-        widgets::problem_icon(ui, ctx, &vp);
-    });
+    let title = format!("Window variants ({})", variants.len());
+    kit::section_title(ui, Some((&mut *ctx, &vp)), &title, None);
+    widgets::problem_icon(ui, ctx, &vp);
     if variants.is_empty() {
         widgets::help_line(
             ui,
@@ -1507,7 +1608,7 @@ fn variant_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, app: &Table, j
     for u in rules::uncovered_for_variant(app, j, uncovered) {
         ui.label(RichText::new(uncovered_text(u)).color(widgets::warning()));
     }
-    settings_editor(ui, ctx, path, v, Some(app), &[]);
+    settings_editor(ui, ctx, path, v, Some(app), &[], true);
 }
 
 /// "+ Add variant": from an open window of the app (its title or class), or empty.
@@ -1580,44 +1681,78 @@ pub(crate) fn rule_items(index: usize, len: usize, remove: &str) -> Vec<MenuItem
 // Community rules
 // ---------------------------------------------------------------------------------------------
 
-/// The community rules in a collapsible section below the apps.
-fn community_section(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    let path = community_path();
-    let count = match (&ctx.live.community, &ctx.live.community_list) {
-        (Some(s), _) if s.enabled => Some(s.rules),
-        (_, Some(l)) => Some(l.rule_count()),
-        _ => None,
-    };
-    let title = count.map_or_else(|| "Community rules".to_owned(), |n| format!("Community rules ({n})"));
-    let open = ctx.highlight_inside(&path).then_some(true);
-    let resp = widgets::accordion(ui, title, "community-rules")
-        .default_open(false)
-        .open(open)
-        .show(ui, |ui| community(ui, ctx));
-    ctx.take_highlight(&path, &resp.header_response);
+/// The summary on the tile of the community rules: on or off, how many rules, when they were
+/// downloaded.
+fn community_summary(ctx: &Ctx<'_>) -> Vec<kit::Part> {
+    let enabled = community_path().key("enabled");
+    let mut parts = vec![kit::Part::of(ctx, &enabled, super::pages::short, "on")];
+    if ctx.doc.effective_value(&enabled).and_then(Value::as_bool) == Some(false) {
+        return parts;
+    }
+    let status = ctx.live.community.as_ref().filter(|s| s.enabled);
+    let list = ctx.live.community_list.as_ref();
+    let count = status.map(|s| s.rules).or_else(|| list.map(crate::community::CommunityList::rule_count));
+    parts.push(match count {
+        Some(1) => kit::Part::set("1 rule"),
+        Some(n) => kit::Part::set(format!("{n} rules")),
+        None => kit::Part::unset("not downloaded yet"),
+    });
+    if let Some(t) = status.and_then(|s| s.downloaded_at).or_else(|| list.map(|l| l.fetched_at)) {
+        parts.push(kit::Part::set(format!("updated {}", relative_time(t, unix_now()))));
+    }
+    parts
 }
 
 fn community_path() -> KeyPath {
     KeyPath::parse("community_rules")
 }
 
-/// The community rules: switch, status with "Update now", download settings and the searchable,
-/// read-only list whose entries can be excluded.
-fn community(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+/// How a download address of the community rules is shown: the built-in one as "the community
+/// list" (it names the program the list comes from), any other as it is.
+fn address_text(url: &str) -> &str {
+    if url.trim() == DEFAULT_URL { COMMUNITY_LIST } else { url }
+}
+
+/// The subpage of the community rules: the switch with the status and "Update now", the download
+/// settings, the exclusions and the searchable, read-only list whose entries can be excluded.
+fn community_page(ui: &mut Ui, ctx: &mut Ctx<'_>, sub: &Sub) {
     let path = community_path();
-    ui.label(
-        RichText::new(
-            "komorebi's community-maintained rules for applications with unusual windows. Tessera downloads them \
-             regularly and applies them below your rules: your rules always win.",
-        )
-        .weak(),
-    );
-    generic::fields(ui, ctx, &path, &["enabled"]);
-    community_status(ui, ctx);
-    widgets::accordion(ui, "Download settings and exclusions", "community-settings").show(ui, |ui| {
-        generic::fields(ui, ctx, &path, &["interval_hours", "url", "exclude"]);
+    kit::sub_header(ui, ctx, Page::Rules, sub, Some(COMMUNITY_DESCRIPTION));
+    kit::section_at(ui, ctx, &path, "Status", None, |ui, ctx| {
+        enabled_row(ui, ctx);
+        community_status(ui, ctx);
     });
+    kit::section(ui, "Download", None, |ui| {
+        generic::fields(ui, ctx, &path, &["interval_hours"]);
+        url_row(ui, ctx);
+    });
+    kit::section(ui, "Exclusions", None, |ui| generic::fields(ui, ctx, &path, &["exclude"]));
     community_list(ui, ctx);
+}
+
+/// The switch of the community rules (`community_rules.enabled`).
+fn enabled_row(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    let kp = community_path().key("enabled");
+    let on = ctx.doc.effective_value(&kp).and_then(Value::as_bool).unwrap_or(true);
+    let (label, help) = COMMUNITY_ENABLED;
+    widgets::grid(ui, (&kp, "row"), |ui| {
+        widgets::row_with_help(ui, ctx, &kp, label, Some(help), None, |ui, ctx| widgets::edit_bool(ui, ctx, &kp, on));
+    });
+}
+
+/// The download address (`community_rules.url`): the built-in one is not shown (it names the
+/// program the list comes from): the empty field says "the community list" instead.
+fn url_row(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    let kp = community_path().key("url");
+    let current = ctx.doc.effective_value(&kp).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let shown = if current.trim() == DEFAULT_URL { String::new() } else { current };
+    let help = s::setting_for(&kp).map(|(_, help)| help);
+    let label = generic::label_of(&kp);
+    widgets::grid(ui, (&kp, "row"), |ui| {
+        widgets::row_with_help(ui, ctx, &kp, &label, help, None, |ui, ctx| {
+            widgets::edit_string(ui, ctx, &kp, &shown, COMMUNITY_LIST);
+        });
+    });
 }
 
 fn community_status(ui: &mut Ui, ctx: &mut Ctx<'_>) {
@@ -1737,7 +1872,17 @@ enum ExcludeOp {
     Include,
 }
 
+/// The community entries in a section of their own (its title counts them).
 fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    let title = ctx.live.community_list.as_ref().map_or_else(
+        || "Community entries".to_owned(),
+        |l| format!("Community entries ({} applications, {} rules)", l.entries.len(), l.rule_count()),
+    );
+    kit::section(ui, &title, None, |ui| community_entries(ui, ctx));
+}
+
+/// The searchable, read-only list of the community entries, each with a menu that excludes it.
+fn community_entries(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let Some(list) = &ctx.live.community_list else {
         let text =
             ctx.live.community_list_error.as_deref().unwrap_or(
@@ -1747,18 +1892,14 @@ fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         return;
     };
     // A cache of another address is not in use (the daemon downloads the configured one).
-    let url = ctx
-        .doc
-        .effective_value(&community_path().key("url"))
-        .and_then(Value::as_str)
-        .unwrap_or(tessera_config::community::DEFAULT_URL);
+    let url = ctx.doc.effective_value(&community_path().key("url")).and_then(Value::as_str).unwrap_or(DEFAULT_URL);
     if list.source != url {
         widgets::hint(
             ui,
             &format!(
                 "The cached community rules come from {}, not from the configured address; they are not in use. \
                  Tessera downloads the configured file shortly after you save.",
-                list.source
+                address_text(&list.source)
             ),
         );
         return;
@@ -1771,12 +1912,7 @@ fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let exclude = strings(effective);
     let own = strings(ctx.doc.own_items(&exclude_path));
     let locked = ctx.locked(&exclude_path);
-    ui.add_space(theme::GAP_M);
-    ui.horizontal(|ui| {
-        let title = format!("Community entries ({} applications, {} rules)", list.entries.len(), list.rule_count());
-        ui.label(RichText::new(title).strong());
-        ui.add(widgets::field(&mut ctx.state.community_filter).hint_text("search").desired_width(180.0));
-    });
+    ui.add(widgets::field(&mut ctx.state.community_filter).hint_text("search").desired_width(180.0));
     widgets::hint(
         ui,
         "Read-only. An entry's menu button excludes it (community_rules.exclude) or includes it again; save to apply.",
@@ -2125,16 +2261,147 @@ mod tests {
             (Some(DaemonStatus::Running { version: "1".into() }), Some(status), Some(other)),
         ];
         for (daemon, community, list) in states {
-            let mut d = doc("[community_rules]\nexclude = [\"Steam\"]\n[[rules]]\nexe = \"steam.exe\"\n");
-            let mut state = UiState { community_filter: "s".into(), ..UiState::default() };
-            let live = Live { status: daemon, community, community_list: list, ..Live::default() };
-            let texts = ts::render(&mut d, &mut state, &live, |ui, ctx| {
-                page(ui, ctx);
-                // The section is collapsed at first: its content as well.
-                super::community(ui, ctx);
+            for text in [
+                "[community_rules]\nexclude = [\"Steam\"]\n[[rules]]\nexe = \"steam.exe\"\n",
+                "[community_rules]\nurl = \"https://mirror.example/apps.json\"\n",
+            ] {
+                let live = Live {
+                    status: daemon.clone(),
+                    community: community.clone(),
+                    community_list: list.clone(),
+                    ..Live::default()
+                };
+                // The page with the tile, then the subpage.
+                for sub in [None, Some(Sub::of(COMMUNITY))] {
+                    let mut d = doc(text);
+                    let mut state = UiState { community_filter: "s".into(), sub: sub.clone(), ..UiState::default() };
+                    let texts = ts::render(&mut d, &mut state, &live, page);
+                    assert!(ts::shows(&texts, COMMUNITY_TITLE), "{texts:?}");
+                    assert_eq!(state.sub, sub, "the subpage stays open");
+                    assert!(!d.is_dirty(), "rendering changes nothing");
+                    assert!(!names_a_program(&texts), "{texts:?}");
+                    assert!(!ts::shows_part(&texts, DEFAULT_URL), "the built-in address is not shown: {texts:?}");
+                    if sub.is_some() {
+                        assert!(ts::shows(&texts, COMMUNITY_DESCRIPTION), "{texts:?}");
+                        assert!(ts::shows(&texts, "Status") && ts::shows(&texts, "Download"), "{texts:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether one of `texts` names another program (they must not appear in the window).
+    fn names_a_program(texts: &[String]) -> bool {
+        texts.iter().map(|t| t.to_lowercase()).any(|t| ["komorebi", "yasb", "whkd"].iter().any(|n| t.contains(n)))
+    }
+
+    /// The community rules are the subpage `community` (everything of `[community_rules]`); the
+    /// rules themselves stay on the page.
+    #[test]
+    fn locate_opens_the_community_subpage() {
+        let d = doc(OBSIDIAN);
+        let at = |p: &str| Page::Rules.locate(&KeyPath::parse(p), &d);
+        for p in ["community_rules", "community_rules.url", "community_rules.exclude[0]", "community_rules.enabled"] {
+            assert_eq!(at(p), Some(Sub::of(COMMUNITY)), "{p}");
+        }
+        for p in ["rules", "rules[0].exe", "rules[0].windows[1].class", "rules[1].apps[0]"] {
+            assert_eq!(at(p), None, "{p}");
+        }
+        assert_eq!(Page::Rules.sub_title(&Sub::of(COMMUNITY), &d), COMMUNITY_TITLE);
+    }
+
+    /// The summary on the community tile: on (not set: grey), the number of rules (unknown: not
+    /// downloaded yet, grey) and the time of the download; off alone when switched off.
+    #[test]
+    fn the_community_summary_marks_unset_parts() {
+        let mut d = doc("");
+        let mut state = UiState::default();
+        let live = Live::default();
+        let ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        assert_eq!(community_summary(&ctx), [kit::Part::unset("on"), kit::Part::unset("not downloaded yet")]);
+        let live = Live { community_list: Some(list()), ..Live::default() };
+        let ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        let parts = community_summary(&ctx);
+        assert_eq!(parts[..2], [kit::Part::unset("on"), kit::Part::set("2 rules")]);
+        assert!(parts[2].text.starts_with("updated ") && !parts[2].unset, "{parts:?}");
+        let mut d = doc("[community_rules]\nenabled = false\n");
+        let ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        assert_eq!(community_summary(&ctx), [kit::Part::set("off")]);
+        assert_eq!(address_text(DEFAULT_URL), COMMUNITY_LIST);
+        assert_eq!(address_text("https://x"), "https://x");
+    }
+
+    /// Draws the page in `egui_ctx` with `events` (a large screen, so that the detail is visible).
+    fn page_frame(
+        egui_ctx: &egui::Context,
+        d: &mut Document,
+        state: &mut UiState,
+        live: &Live,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 2000.0))),
+            events,
+            ..egui::RawInput::default()
+        };
+        egui_ctx.run(input, |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                let mut ctx = Ctx { doc: &mut *d, state: &mut *state, live };
+                page(ui, &mut ctx);
             });
-            assert!(ts::shows_part(&texts, "Community rules"), "{texts:?}");
-            assert!(!d.is_dirty(), "rendering changes nothing");
+        })
+    }
+
+    /// The quick-choice tiles of an app write its behaviour: Float sets `action = "float"`,
+    /// "Tessera decides" removes it again (not set), Scratchpad sets `scratchpad = true`.
+    #[test]
+    fn the_quick_choice_writes_the_action() {
+        let mut d = doc("[[rules]]\nexe = \"a.exe\"\naction = \"tile\"\n");
+        let mut state = UiState::default();
+        let live = Live::default();
+        let egui_ctx = ts::themed(egui::Theme::Dark);
+        let p = KeyPath::parse("rules[0]");
+        let click = |d: &mut Document, state: &mut UiState, title: &str| {
+            let out = page_frame(&egui_ctx, d, state, &live, Vec::new());
+            // The tile in the detail (right of the list, whose summary may say the same).
+            let at = ts::drawn_texts(&out)
+                .into_iter()
+                .filter(|(t, _, _)| t == title)
+                .max_by(|a, b| a.2.left().total_cmp(&b.2.left()))
+                .map(|(_, _, r)| r.center())
+                .unwrap_or_else(|| panic!("{title} not drawn"));
+            for events in ts::click(at) {
+                let _ = page_frame(&egui_ctx, d, state, &live, events);
+            }
+        };
+        let _ = page_frame(&egui_ctx, &mut d, &mut state, &live, Vec::new());
+        click(&mut d, &mut state, "Float");
+        assert_eq!(d.user_value(&p.key("action")), Some(&Value::String("float".into())));
+        click(&mut d, &mut state, Behaviour::Auto.label());
+        assert_eq!(d.user_value(&p.key("action")), None, "not set");
+        click(&mut d, &mut state, "Scratchpad");
+        assert_eq!(d.user_value(&p.key("scratchpad")), Some(&Value::Boolean(true)));
+        assert!(d.undo());
+        assert_eq!(d.user_value(&p.key("scratchpad")), None, "one undo step");
+    }
+
+    /// No text the page draws names another program: the page with apps, groups and variants in
+    /// every behaviour, and the community subpage.
+    #[test]
+    fn no_text_names_another_program() {
+        let texts = [OBSIDIAN, GROUP, "", "[[rules]]\nexe = \"a.exe\"\naction = \"ignore\"\nworkspace = \"2\"\n"];
+        let live = Live { community_list: Some(list()), ..Live::default() };
+        for text in texts {
+            for sub in [None, Some(Sub::of(COMMUNITY))] {
+                let mut d = doc(text);
+                let mut state = UiState { sub, ..UiState::default() };
+                let drawn = ts::render(&mut d, &mut state, &live, page);
+                assert!(!names_a_program(&drawn), "{text}: {drawn:?}");
+                assert!(!d.is_dirty());
+            }
+        }
+        for want in [DESCRIPTION, COMMUNITY_DESCRIPTION, COMMUNITY_LIST, COMMUNITY_ENABLED.0, COMMUNITY_ENABLED.1] {
+            assert!(!names_a_program(&[want.to_owned()]), "{want}");
         }
     }
 
