@@ -1382,7 +1382,7 @@ that do not apply to a widget's type are ignored.
 | `corner_radius` | number |  | Corner radius of the widget's background, border and highlight (0–100; default: `bar.widget_corner_radius`). |
 | `critical` | number |  | Critical threshold in percent for `cpu`, `memory`, `disk`, `gpu` (at or above) and `battery` (at or below). |
 | `empty_format` | string |  | `workspaces`: format of empty workspaces (default: `format`). |
-| `fallback` | `"hide"` \| `"title"` |  | `lyrics`: what it shows while a track has no synchronized lyrics: nothing (the default) or artist and title, muted. |
+| `fallback` | `"title"` \| `"hide"` |  | `lyrics`: what it shows while a track has no synchronized lyrics, while they are looked up and when they cannot be fetched: artist and title, muted (the default), or nothing. |
 | `font_family` | string |  | Text font of this widget (default: `bar.font_family`; icons keep `icon_font_family`). |
 | `font_size` | number |  | Text and icon size of this widget in logical pixels (4–72; default: `bar.font_size`). |
 | `font_weight` | 1–1000 or a name |  | `400` normal, `700` bold, or `"thin"`, `"extra-light"`, `"light"`, `"normal"`, `"medium"`, `"semi-bold"`, `"bold"`, `"extra-bold"`, `"black"` (default: normal). |

@@ -1199,7 +1199,7 @@ pub fn keep_tail(s: &str, max: usize) -> String {
 /// The placeholders of a lyrics widget: `{line}` (what is shown: the words sung so far, the
 /// whole line with `reveal = "line"`, `♪` in a music break), `{full_line}`, `{next}`, `{title}`,
 /// `{artist}`, `{album}`, `{status}` and `{source}`. `None` hides the widget (no lyrics and
-/// `fallback = "hide"`).
+/// `fallback = "hide"`, or no artist and title to fall back to).
 fn lyrics_content<'a>(info: &LyricsInfo, cfg: &WidgetConfig) -> Option<Content<'a>> {
     use tessera_config::bar::{LyricsFallback, LyricsReveal};
     let clean = |s: &str| text::sanitize_line(s, MAX_EXTERNAL_TEXT);
@@ -1215,7 +1215,7 @@ fn lyrics_content<'a>(info: &LyricsInfo, cfg: &WidgetConfig) -> Option<Content<'
         }
         LyricsStatus::Instrumental => (lyrics::MUSIC.to_owned(), "instrumental"),
         LyricsStatus::Searching | LyricsStatus::Missing | LyricsStatus::Unavailable => {
-            if cfg.fallback != Some(LyricsFallback::Title) || song.is_empty() {
+            if cfg.fallback == Some(LyricsFallback::Hide) || song.is_empty() {
                 return None;
             }
             fallback = true;
@@ -2099,7 +2099,7 @@ mod tests {
             // A folder whose query has no lyrics in the values, so that the fallback shows.
             (&["fallback"], |c, on| {
                 c.lyrics_dir = Some("missing".into());
-                c.fallback = on.then_some(tessera_config::bar::LyricsFallback::Title);
+                c.fallback = on.then_some(tessera_config::bar::LyricsFallback::Hide);
             }),
             (&["week_start", "week_numbers"], |_, _| {}),
         ];
@@ -2164,18 +2164,26 @@ mod tests {
         let paused = LyricsInfo { playing: false, ..lyrics_info(ready(false)) };
         let (_, icon, tone, _) = shown(&paused, &cfg).unwrap();
         assert_eq!((icon.as_str(), tone), (icons::PAUSE, Tone::Muted));
-        // Without lyrics: hidden, or artist and title with `fallback = "title"`.
+        // Without lyrics: artist and title, muted (the default `fallback = "title"`), or hidden
+        // with `fallback = "hide"`.
+        assert_eq!(LyricsFallback::default(), LyricsFallback::Title);
         let title = WidgetConfig { fallback: Some(LyricsFallback::Title), ..WidgetConfig::default() };
+        let hide = WidgetConfig { fallback: Some(LyricsFallback::Hide), ..WidgetConfig::default() };
         for (status, about) in [
             (LyricsStatus::Missing, "no synchronized lyrics"),
             (LyricsStatus::Searching, "looking up lyrics"),
             (LyricsStatus::Unavailable, "lyrics cannot be fetched right now"),
         ] {
-            assert!(shown(&lyrics_info(status), &cfg).is_none(), "{status:?} hides by default");
-            let (line, _, tone, tooltip) = shown(&lyrics_info(status), &title).unwrap();
-            assert!(line.contains("Band \u{2013} Song") && tone == Tone::Muted, "{line}");
-            assert!(tooltip.ends_with(about), "{tooltip}");
+            assert!(shown(&lyrics_info(status), &hide).is_none(), "{status:?} hides with fallback = hide");
+            for with in [&cfg, &title] {
+                let (line, _, tone, tooltip) = shown(&lyrics_info(status), with).unwrap();
+                assert!(line.contains("Band \u{2013} Song") && tone == Tone::Muted, "{line}");
+                assert!(tooltip.ends_with(about), "{tooltip}");
+            }
         }
+        // Without artist and title there is nothing to fall back to.
+        let unknown = LyricsInfo { title: String::new(), artist: String::new(), ..lyrics_info(LyricsStatus::Missing) };
+        assert!(shown(&unknown, &cfg).is_none());
         // Long lines keep their end.
         assert_eq!(keep_tail("one two three four", 9), "\u{2026}ree four");
         assert_eq!(keep_tail("short", 9), "short");

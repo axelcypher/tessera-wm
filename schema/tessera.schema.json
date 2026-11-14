@@ -1890,14 +1890,14 @@
       "description": "What the lyrics widget shows while a track has no synchronized lyrics.",
       "oneOf": [
         {
-          "description": "Nothing (the widget disappears).",
-          "type": "string",
-          "const": "hide"
-        },
-        {
           "description": "Artist and title, muted.",
           "type": "string",
           "const": "title"
+        },
+        {
+          "description": "Nothing (the widget disappears).",
+          "type": "string",
+          "const": "hide"
         }
       ]
     },
@@ -3996,7 +3996,7 @@
           ]
         },
         "fallback": {
-          "description": "Lyrics widget: what it shows while a track has no synchronized lyrics: `hide` (nothing,\ndefault) or `title` (artist and title, muted).",
+          "description": "Lyrics widget: what it shows while a track has no synchronized lyrics, while they are\nlooked up and when they cannot be fetched: `title` (artist and title, muted; default) or\n`hide` (nothing).",
           "anyOf": [
             {
               "$ref": "#/$defs/LyricsFallback"

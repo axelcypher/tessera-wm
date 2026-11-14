@@ -1169,8 +1169,9 @@ pub struct WidgetConfig {
     /// shows each line whole from its start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reveal: Option<LyricsReveal>,
-    /// Lyrics widget: what it shows while a track has no synchronized lyrics: `hide` (nothing,
-    /// default) or `title` (artist and title, muted).
+    /// Lyrics widget: what it shows while a track has no synchronized lyrics, while they are
+    /// looked up and when they cannot be fetched: `title` (artist and title, muted; default) or
+    /// `hide` (nothing).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback: Option<LyricsFallback>,
 }
@@ -1190,11 +1191,11 @@ pub enum LyricsReveal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum LyricsFallback {
-    /// Nothing (the widget disappears).
-    #[default]
-    Hide,
     /// Artist and title, muted.
+    #[default]
     Title,
+    /// Nothing (the widget disappears).
+    Hide,
 }
 
 /// Range of `offset_ms` of the lyrics widget.

@@ -22,6 +22,11 @@ such as `-rc.1`.
   stands. Going back to 0.3.0 with a group in the user file: 0.3.0 does not know `apps` and runs
   without the user file.
 
+* Bar, `lyrics` widget: the default of `fallback` is now `"title"`: while a song has no
+  synchronized lyrics, while they are looked up and when they cannot be fetched, the widget
+  shows artist and title (muted) instead of disappearing. `fallback = "hide"` keeps the old
+  behaviour.
+
 ### Changed
 
 * Settings, *App rules*: app groups: a *Groups* section above the apps (with the icons of their
