@@ -448,13 +448,13 @@ fn handshake(
     }
     let mut link =
         bus.open(device).map_err(|e| Failure::new(crate::worker::usb_problem(&e), format!("cannot open it: {e}")))?;
-    send_report(link.as_mut(), &hello()).map_err(|e| format!("cannot send to it: {e}"))?;
+    send_report(link.as_mut(), &hello()).map_err(send_failed)?;
     if let Some(hello) = request(link.as_mut(), parse_hello)? {
-        return Ok(tessera_keyboard(link, device, hello)?);
+        return tessera_keyboard(link, device, hello);
     }
-    send_report(link.as_mut(), &srgb_command(SRGB_PROTOCOL_VERSION)).map_err(|e| format!("cannot send to it: {e}"))?;
+    send_report(link.as_mut(), &srgb_command(SRGB_PROTOCOL_VERSION)).map_err(send_failed)?;
     if request(link.as_mut(), parse_srgb_version)?.is_some() {
-        send_report(link.as_mut(), &srgb_command(SRGB_TOTAL_LEDS)).map_err(|e| format!("cannot send to it: {e}"))?;
+        send_report(link.as_mut(), &srgb_command(SRGB_TOTAL_LEDS)).map_err(send_failed)?;
         let count = request(link.as_mut(), parse_srgb_total)?
             .ok_or_else(|| "its SignalRGB module did not report its LED count".to_owned())?;
         if count == 0 {
@@ -481,29 +481,36 @@ fn handshake(
     Err(String::from("no answer – neither Tessera's nor SignalRGB's RGB module is in its firmware").into())
 }
 
+/// A report that cannot be written during the handshake: the keyboard went away, another
+/// program holds it, or it does not take the report.
+fn send_failed(e: io::Error) -> Failure {
+    Failure::new(crate::worker::usb_problem(&e), format!("cannot send to it: {e}"))
+}
+
 /// Completes the handshake with Tessera's module: checks the version and reads the positions.
 fn tessera_keyboard(
     mut link: Box<dyn HidLink>,
     device: &HidDevice,
     hello: Hello,
-) -> Result<(Box<dyn HidLink>, Keyboard), String> {
+) -> Result<(Box<dyn HidLink>, Keyboard), Failure> {
     if hello.version != PROTOCOL_VERSION {
         return Err(format!(
             "its firmware module speaks protocol {} (this Tessera speaks {PROTOCOL_VERSION}): update the module",
             hello.version
-        ));
+        )
+        .into());
     }
     if hello.led_count == 0 || hello.led_count > MAX_LEDS {
-        return Err(format!("it reports {} LEDs", hello.led_count));
+        return Err(format!("it reports {} LEDs", hello.led_count).into());
     }
     let mut points = Vec::with_capacity(usize::from(hello.led_count));
     while points.len() < usize::from(hello.led_count) {
         let start = u16::try_from(points.len()).map_err(|_| "too many LEDs".to_owned())?;
-        send_report(link.as_mut(), &led_info(start)).map_err(|e| format!("cannot send to it: {e}"))?;
+        send_report(link.as_mut(), &led_info(start)).map_err(send_failed)?;
         let batch = request(link.as_mut(), |r| parse_led_info(r, start))?
             .ok_or_else(|| "it did not report its LED positions".to_owned())?;
         if batch.is_empty() {
-            return Err(format!("it reports no position for LED {start}"));
+            return Err(format!("it reports no position for LED {start}").into());
         }
         points.extend(batch.iter().map(|p| [f32::from(p.x), f32::from(p.y)]));
     }

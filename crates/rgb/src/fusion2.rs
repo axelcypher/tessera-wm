@@ -974,10 +974,11 @@ impl Session {
 }
 
 /// Sends the info request and reads the reply.
-fn read_info(link: &mut dyn HidLink) -> Result<Info, String> {
+fn read_info(link: &mut dyn HidLink) -> Result<Info, Failure> {
     let mut problem = String::from("no reply");
     for _ in 0..ATTEMPTS {
-        link.set_feature(&info_request()).map_err(|e| format!("cannot talk to it: {e}"))?;
+        link.set_feature(&info_request())
+            .map_err(|e| Failure::new(crate::worker::usb_problem(&e), format!("cannot talk to it: {e}")))?;
         match link.get_feature(REPORT_ID) {
             Ok(reply) => match Info::parse(&reply) {
                 Some(info) => return Ok(info),
@@ -991,7 +992,8 @@ fn read_info(link: &mut dyn HidLink) -> Result<Info, String> {
     }
     Err(format!(
         "{problem} to the info request (is RGB Fusion, Gigabyte Control Center, OpenRGB or SignalRGB using it?)"
-    ))
+    )
+    .into())
 }
 
 /// Opens `device` and reads what the controller tells; nothing is written but the requests.

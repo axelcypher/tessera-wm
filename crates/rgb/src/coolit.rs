@@ -393,7 +393,7 @@ pub(crate) fn handshake(bus: &dyn HidBus, device: &HidDevice, saved: &mut Saved)
     let link =
         bus.open(device).map_err(|e| Failure::new(crate::worker::usb_problem(&e), format!("cannot open it: {e}")))?;
     let mut channel = Channel::new(link);
-    let talk = |e: io::Error| format!("cannot talk to it: {e}");
+    let talk = |e: io::Error| Failure::new(crate::worker::usb_problem(&e), format!("cannot talk to it: {e}"));
     let mut device_id = None;
     for _ in 0..ATTEMPTS {
         if let Some(r) = channel.read(READ_BYTE, REG_DEVICE_ID, &[]).map_err(talk)? {

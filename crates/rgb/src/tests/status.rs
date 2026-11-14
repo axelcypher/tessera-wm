@@ -396,3 +396,106 @@ fn frames_do_not_bump_the_status_generation() {
     assert_eq!(m.status_generation(), before);
     assert!(status(&m, "Strip").activity.last_frame.is_some_and(|t| now_ms().saturating_sub(t) < 2000));
 }
+
+/// A bus with one device (USB backends): `open_error` fails the open with that Win32 error,
+/// otherwise every report written fails with `write_error`.
+struct Troubled {
+    device: crate::HidDevice,
+    open_error: Option<i32>,
+    write_error: i32,
+}
+
+struct FailingLink(i32);
+
+impl crate::hid::HidLink for FailingLink {
+    fn write(&mut self, _data: &[u8]) -> std::io::Result<()> {
+        Err(std::io::Error::from_raw_os_error(self.0))
+    }
+    fn read(&mut self, _timeout: Duration) -> std::io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    fn set_feature(&mut self, _data: &[u8]) -> std::io::Result<()> {
+        Err(std::io::Error::from_raw_os_error(self.0))
+    }
+}
+
+impl crate::hid::HidBus for Troubled {
+    fn devices(&self, filter: &crate::hid::HidFilter) -> std::io::Result<Vec<crate::HidDevice>> {
+        Ok([self.device.clone()].into_iter().filter(|d| filter.accepts(d)).collect())
+    }
+    fn open(&self, _device: &crate::HidDevice) -> std::io::Result<Box<dyn crate::hid::HidLink>> {
+        match self.open_error {
+            Some(code) => Err(std::io::Error::from_raw_os_error(code)),
+            None => Ok(Box::new(FailingLink(self.write_error))),
+        }
+    }
+}
+
+fn troubled(backend: &str, device: crate::HidDevice, open_error: Option<i32>, write_error: i32) -> DeviceManager {
+    let cfg = config(json!({
+        "enabled": true, "fps": 60, "openrgb": { "enabled": false },
+        "devices": [{ "name": "Device", "backend": backend, "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0 }]
+    }));
+    let mut timing = fast_timing();
+    timing.hid_bus = crate::hid::BusHandle(Arc::new(Troubled { device, open_error, write_error }));
+    DeviceManager::with_timing(&cfg, timing)
+}
+
+fn cooler() -> crate::HidDevice {
+    crate::HidDevice {
+        vid: 0x1B1C,
+        pid: 0x0C17,
+        usage_page: 0xFF00,
+        usage: 0x01,
+        product: "H115i Platinum".into(),
+        input_len: 65,
+        output_len: 65,
+        path: "hid#vid_1b1c&pid_0c17".into(),
+        ..crate::HidDevice::default()
+    }
+}
+
+fn keyboard() -> crate::HidDevice {
+    crate::HidDevice {
+        path: "hid#qmk".into(),
+        vid: 0x320F,
+        pid: 0x505A,
+        usage_page: 0xFF60,
+        usage: 0x61,
+        interface: Some(1),
+        product: "GMMK".into(),
+        input_len: 33,
+        output_len: 33,
+        ..crate::HidDevice::default()
+    }
+}
+
+fn problem_of(m: &DeviceManager) -> Problem {
+    wait_for("a problem", T, || status(m, "Device").problem)
+}
+
+/// P5v12-N5 (and the review tests of attempt 13): a USB device that another program holds is
+/// "in use", one unplugged while it is opened "not found", whatever the backend.
+#[test]
+fn usb_devices_that_cannot_be_opened_name_the_reason() {
+    use crate::worker::found_but_failed;
+    assert_eq!(found_but_failed(&[]), Problem::NoReply);
+    assert_eq!(found_but_failed(&[Problem::NoReply, Problem::InUse]), Problem::InUse);
+    assert_eq!(found_but_failed(&[Problem::InUse, Problem::Config]), Problem::Config);
+    assert_eq!(found_but_failed(&[Problem::NotFound, Problem::NotFound]), Problem::NotFound);
+    assert_eq!(found_but_failed(&[Problem::NotFound, Problem::NoReply]), Problem::NoReply);
+    // ERROR_SHARING_VIOLATION (32), as when iCUE holds the cooler.
+    assert_eq!(problem_of(&troubled("corsair-hydro", cooler(), Some(32), 0)), Problem::InUse);
+    // ERROR_DEVICE_NOT_CONNECTED (1167).
+    assert_eq!(problem_of(&troubled("corsair-hydro", cooler(), Some(1167), 0)), Problem::NotFound);
+    // ERROR_ACCESS_DENIED (5).
+    assert_eq!(problem_of(&troubled("qmk", keyboard(), Some(5), 0)), Problem::InUse);
+}
+
+/// P5v13-N1: a keyboard that goes away while its handshake writes is "not found", not "not
+/// responding".
+#[test]
+fn a_write_error_in_the_handshake_keeps_its_kind() {
+    assert_eq!(problem_of(&troubled("qmk", keyboard(), None, 1167)), Problem::NotFound);
+    assert_eq!(problem_of(&troubled("qmk", keyboard(), None, 32)), Problem::InUse);
+}
