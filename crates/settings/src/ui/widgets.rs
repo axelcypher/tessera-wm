@@ -718,19 +718,6 @@ pub(crate) fn page_title(ui: &mut Ui, title: &str, intro: Option<&str>) {
     ui.add_space(theme::GAP_S);
 }
 
-/// [`section_title`] of the section that edits `path`: a jump to `path` (search) scrolls to it.
-pub(crate) fn section_title_at(ui: &mut Ui, at: Option<(&mut Ctx<'_>, &KeyPath)>, title: &str, intro: Option<&str>) {
-    ui.add_space(theme::GROUP_GAP);
-    let resp = ui.label(RichText::new(title).strong().size(SECTION_SIZE).family(theme::title_family(ui)));
-    if let Some((ctx, path)) = at {
-        ctx.take_highlight(path, &resp);
-    }
-    if let Some(t) = intro {
-        ui.label(RichText::new(t).weak());
-    }
-    ui.add_space(theme::GAP_XS);
-}
-
 /// Text size of section titles (between the body text and the page title).
 pub(crate) const SECTION_SIZE: f32 = theme::SECTION_SIZE;
 

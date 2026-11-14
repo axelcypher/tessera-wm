@@ -1203,7 +1203,6 @@ mod tests {
     #[test]
     fn required_keys_of_the_fx_pages_are_marked() {
         let mut d = doc("[[wallpaper.monitors]]\nmonitor = 0\nwallpaper = \"aurora\"\n");
-        let mut state = UiState::default();
         let texts = render(&mut d, &mut wallpaper_sub("wallpaper"), &Live::default(), wallpaper);
         assert!(shows(&texts, "Monitor") && shows(&texts, crate::strings::REQUIRED_MARK), "{texts:?}");
         assert!(!d.is_dirty());
