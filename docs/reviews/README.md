@@ -78,6 +78,7 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung (Nachtrag: appweites Design – nicht gesetzt, Pflichtfelder, Mehr-Optionen, Akkordeons, Zeilenhöhen) | 12 | 8.7 | **bestanden** | [phase-6-attempt-12.md](phase-6-attempt-12.md) |
 | 6 – Einstellungsanwendung (Nachprüfung: P6v12-M1, P6v12-N1 bis N3) | 13 | 8.9 | **bestanden** | [phase-6-attempt-13.md](phase-6-attempt-13.md) |
 | 6 – Einstellungsanwendung (Nachtrag, kurz: Lyrics-Widget auffindbar, Audio-Trace nach Modus gruppiert, Ausgabegerät) | 14 | 8.7 | **bestanden** | [phase-6-attempt-14.md](phase-6-attempt-14.md) |
+| 6 – Einstellungsanwendung (Nachtrag: Neugestaltung – monochrom, Kacheln und Unterseiten, eigene Titelleiste, neutraler Import) | 15 | 8.7 | **bestanden** | [phase-6-attempt-15.md](phase-6-attempt-15.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
@@ -139,11 +140,24 @@ abgelegt und begründet die vergebene Note.
   im Handshake verloren ihre Art) danach behoben, nicht nachgeprüft. Die Review-Tests beider
   Versuche sind in `tests/status.rs`, `tests/qmk.rs` und `tests/roccat.rs` übernommen. Live-Test
   am WLED „Regal“ (schwaches WLAN) und an den USB-Geräten steht aus.
+- **Phase 6, Nachtrag Neugestaltung der Einstellungen (Versuch 15, Branch `settings-redesign`,
+  `98685b4`):** Monochromes Theme, Bereiche und Seiten als Tabs, Kacheln mit Unterseiten, eigene
+  Titelleiste (Subclass mit `HTMAXBUTTON` für die Snap-Layouts) und neutraler Import mit 8.7
+  bestanden. Offen: P6v15-M1 (Mittel: `Page::locate` leitet `layout.default` auf die meist leere
+  Unterseite „More options“, mit falschem Chip und Problem-Marker dort), P6v15-N1 (Schnellwahl
+  von Bar/Wallpaper nimmt die Sprung-Markierung nicht auf), N2 (Updates-Schnellwahl sind zwei
+  Undo-Schritte), N3 (Maximieren-Knopf per Tastatur wirkungslos), N4 (Doku-Satz „The client
+  chose …“, doppelte Schlüssellisten). Die Review-Tests (`review-tests/phase-6-attempt-15.rs`,
+  darunter ein Test, der für jeden Suchtreffer und jeden Schlüssel prüft, dass er dort steht, wo
+  `locate` hinzeigt) sind in die Suite zu übernehmen. Das Verhalten der Titelleiste am echten
+  Bildschirm (Ziehen, Einrasten, Snap-Flyout, Windows 10, Monitore mit anderer Skalierung) prüft
+  der Auftraggeber.
 - **Phase 6, Nachtrag Lyrics-Widget und Audio-Trace in den Einstellungen (Versuch 14):** Auf die
   Rückmeldung zu 0.3.0 („Lyrics-Widget nicht zu sehen, beim Heartbeat nur Beat/Lautstärke“) mit
   8.7 bestanden. P6v14-N1 (Mittel: Namensvorschlag übersah platzierte eingebaute Widgets), N2
-  (Hinzufügen war zwei Undo-Schritte) und N3 (doppelter `choice`-Helfer) danach behoben, nicht
-  nachgeprüft; die Review-Tests sind in die Tests von `ui/bar.rs` übernommen.
+  (Hinzufügen war zwei Undo-Schritte) und N3 (doppelter `choice`-Helfer) behoben; in Versuch 15
+  nachgeprüft (die Behebungen haben den Umbau von `ui/bar.rs` überstanden, die Regressionstests
+  sind grün).
 - **Phase 4, Nachtrag Widget `lyrics` (Versuch 9):** Mit 8.8 bestanden. P4v9-N1 bis N6 (alle
   niedrig: winzige Wiedergaberaten, absurde LRC-Zeitstempel, spät gemeldete Titellänge, Abfragen
   im Pausenzustand, fehlende Tests für Anzeige und Validierung, Doku-Kleinigkeiten und Tooltip bei
