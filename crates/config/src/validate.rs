@@ -218,6 +218,9 @@ fn rules(c: &mut Checker, cfg: &Config) {
     // Compile every rule and every window variant on its own so that all broken rules are
     // reported, not just the first.
     for (i, rule) in cfg.rules.iter().enumerate() {
+        if !rule.apps.is_empty() && app_group(c, i, rule) {
+            continue;
+        }
         let mut broken: BTreeSet<String> = BTreeSet::new();
         for (w, v) in rule.windows.iter().enumerate() {
             if v.class.is_none() && v.title.is_none() && v.path.is_none() {
@@ -260,6 +263,7 @@ fn rules(c: &mut Checker, cfg: &Config) {
         // `match = "any"` needs two conditions to choose from (the rule's exe always counts).
         let count = |conditions: [bool; 3]| conditions.iter().filter(|c| **c).count();
         if rule.conditions == ConditionsMatch::Any
+            && rule.apps.is_empty()
             && count([rule.class.is_some(), rule.title.is_some(), rule.path.is_some()]) < 2
         {
             c.warn(
@@ -340,6 +344,44 @@ fn rules(c: &mut Checker, cfg: &Config) {
             });
         }
     }
+}
+
+/// The checks of an app group (`apps`) that compiling the flat rules does not make: conditions of
+/// its own besides `apps`, an app without a condition, `match` without effect. Returns `true` if
+/// the group is broken (its flat rules are then not checked).
+fn app_group(c: &mut Checker, i: usize, rule: &Rule) -> bool {
+    let mut broken = false;
+    for (key, set) in [
+        ("exe", rule.exe.is_some()),
+        ("class", rule.class.is_some()),
+        ("title", rule.title.is_some()),
+        ("path", rule.path.is_some()),
+    ] {
+        if set {
+            c.error(
+                format!("rules[{i}].{key}"),
+                "an app group has `apps` instead of exe, class, title and path: put the condition into each app",
+            );
+            broken = true;
+        }
+    }
+    if rule.conditions == ConditionsMatch::Any {
+        c.warn(format!("rules[{i}].match"), "an app group has no conditions of its own; `match` has no effect here");
+    }
+    for (k, app) in rule.apps.iter().enumerate() {
+        let a = app.conditions();
+        let set = [a.class.is_some(), a.title.is_some(), a.path.is_some()].iter().filter(|s| **s).count();
+        if a.exe.is_none() && set == 0 {
+            c.error(format!("rules[{i}].apps[{k}]"), "the app has no condition (set exe, class, title or path)");
+            broken = true;
+        } else if a.conditions == ConditionsMatch::Any && set < 2 {
+            c.warn(
+                format!("rules[{i}].apps[{k}].match"),
+                "\"any\" combines the app's class, title and path conditions; with fewer than two it has no effect",
+            );
+        }
+    }
+    broken
 }
 
 /// The keys a window variant sets (its conditions and name aside).
@@ -1772,6 +1814,24 @@ workspace = 0"
             "[[rules]]\nexe = \"a.exe\"\naction = \"ignore\"\n[[rules.windows]]\nclass = \"X\"\nscratchpad = false\nstack = \"s\"\n",
         );
         assert!(w.len() == 1 && w[0].contains("rules[0].windows[0].stack"), "{w:?}");
+    }
+
+    /// App groups: conditions of their own besides `apps`, an app without a condition, `match`
+    /// without effect; a valid group is checked like a rule (its workspace, its variants).
+    #[test]
+    fn app_groups_are_checked() {
+        let e = errors("[[rules]]\nexe = \"x.exe\"\napps = [\"a.exe\", {}]\n");
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].contains("rules[0].exe") && e[1].contains("rules[0].apps[1]"), "{e:?}");
+        let w = warnings(
+            "[[rules]]\napps = [\"a.exe\", { exe = \"b.exe\", match = \"any\", class = \"C\" }]\nmatch = \"any\"\n\
+             workspace = \"nowhere\"\n[[rules.windows]]\ntitle = \"x\"\nslot = 1\nscratchpad = true\n",
+        );
+        assert_eq!(w.len(), 4, "{w:?}");
+        assert!(w[0].contains("rules[0].match") && w[1].contains("rules[0].apps[1].match"), "{w:?}");
+        assert!(w.iter().any(|m| m.contains("rules[0].workspace")), "{w:?}");
+        assert!(w.iter().any(|m| m.contains("rules[0].windows[0].slot")), "{w:?}");
+        assert!(errors("[[rules]]\napps = [\"a.exe\", { class = \"Popup\" }]\naction = \"float\"\n").is_empty());
     }
 
     /// Alternatives: a broken alternative is reported once for its rule or variant, too many

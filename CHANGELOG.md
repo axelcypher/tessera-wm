@@ -14,6 +14,14 @@ such as `-rc.1`.
 
 ## [Unreleased]
 
+### Configuration
+
+* `[[rules]]`: new key `apps` for app groups: one rule for several applications that should
+  behave the same (`apps = ["Discord.exe", { exe = "slack.exe", class = "…" }]`); its settings and
+  window variants apply to all of them. An application's own rule wins over its group wherever it
+  stands. Going back to 0.3.0 with a group in the user file: 0.3.0 does not know `apps` and runs
+  without the user file.
+
 ## [0.3.0] — 2026-11-12
 
 ### Configuration

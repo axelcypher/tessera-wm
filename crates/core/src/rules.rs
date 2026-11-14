@@ -368,6 +368,58 @@ pub struct Rule {
     /// every other key comes from the rule.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<WindowVariant>,
+    /// An app group: the apps the rule is for, each with conditions of its own (instead of the
+    /// rule's `exe`, `class`, `title` and `path`). The rule's keys and variants apply to all of
+    /// them; an app's own rule wins over its group wherever it stands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<AppMatch>,
+}
+
+/// One app of an app group (`apps`): an executable name (`"Discord.exe"`, equal to it,
+/// case-insensitive) or a table of conditions like those of a rule.
+// A handful of groups, each read once from the configuration: the size of a variant does not
+// matter, and an unboxed table keeps the type easy to build and match.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum AppMatch {
+    /// The executable file name.
+    Exe(String),
+    /// Conditions on the window, as in a rule.
+    Conditions(AppConditions),
+}
+
+/// The conditions of one app of an app group.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AppConditions {
+    /// Condition on the executable file name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe: Option<Matcher>,
+    /// Condition on the window class name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<Matcher>,
+    /// Condition on the window title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<Matcher>,
+    /// Condition on the full executable path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Matcher>,
+    /// How the app's `class`, `title` and `path` conditions combine (its `exe` must match in any
+    /// case).
+    #[serde(rename = "match", default, skip_serializing_if = "is_default")]
+    pub conditions: ConditionsMatch,
+}
+
+impl AppMatch {
+    /// The app's conditions as a table of conditions.
+    #[must_use]
+    pub fn conditions(&self) -> AppConditions {
+        match self {
+            Self::Exe(e) => AppConditions { exe: Some(Matcher::Equals(e.clone())), ..AppConditions::default() },
+            Self::Conditions(c) => c.clone(),
+        }
+    }
 }
 
 /// Which window variants of a rule apply to a window that several of them match.
@@ -615,12 +667,27 @@ impl Rule {
     /// # Errors
     /// The rule expands to more than [`MAX_ALTERNATIVES`] flat rules.
     pub fn expand(&self) -> Result<Vec<FlatRule>, TooManyAlternatives> {
-        let fields = [self.exe.as_ref(), self.class.as_ref(), self.title.as_ref(), self.path.as_ref()];
-        let own = combine(fields, [false, true, true, true], self.conditions).ok_or(TooManyAlternatives)?;
+        let own = if self.apps.is_empty() {
+            let fields = [self.exe.as_ref(), self.class.as_ref(), self.title.as_ref(), self.path.as_ref()];
+            combine(fields, [false, true, true, true], self.conditions).ok_or(TooManyAlternatives)?
+        } else {
+            // An app group: every app is an alternative of its own (with its own conditions).
+            let mut own = Vec::new();
+            for app in &self.apps {
+                let c = app.conditions();
+                let fields = [c.exe.as_ref(), c.class.as_ref(), c.title.as_ref(), c.path.as_ref()];
+                own.extend(combine(fields, [false, true, true, true], c.conditions).ok_or(TooManyAlternatives)?);
+                if own.len() > MAX_ALTERNATIVES {
+                    return Err(TooManyAlternatives);
+                }
+            }
+            own
+        };
         let base = Self {
             windows: Vec::new(),
             windows_match: WindowsMatch::default(),
             conditions: ConditionsMatch::default(),
+            apps: Vec::new(),
             ..self.clone()
         };
         let mut out: Vec<FlatRule> = own
@@ -681,6 +748,7 @@ impl Rule {
             windows_match: WindowsMatch::default(),
             conditions: ConditionsMatch::default(),
             windows: Vec::new(),
+            apps: Vec::new(),
         }
     }
 
@@ -817,6 +885,24 @@ pub enum RuleError {
         index: usize,
         /// Rule name formatted as ` (name)`, or empty if the rule has no name.
         name: String,
+    },
+    /// An app group (`apps`) also has conditions of its own.
+    #[error("rule {index}{name}: an app group has `apps` instead of exe, class, title and path; remove those")]
+    GroupWithConditions {
+        /// Index of the rule in the configuration.
+        index: usize,
+        /// Rule name formatted as ` (name)`, or empty if the rule has no name.
+        name: String,
+    },
+    /// An app of an app group has no condition.
+    #[error("rule {index}{name}: apps[{app}] has no condition (set exe, class, title or path)")]
+    EmptyApp {
+        /// Index of the rule in the configuration.
+        index: usize,
+        /// Rule name formatted as ` (name)`, or empty if the rule has no name.
+        name: String,
+        /// Index of the app in `apps`.
+        app: usize,
     },
     /// A window variant does not set a condition of its own.
     #[error("rule {index}{name}: the window variant has no condition (set class, title or path)")]
@@ -1140,6 +1226,9 @@ struct CompiledRule {
     origin: RuleOrigin,
     /// A window variant of a rule with `windows_match = "first"`.
     first_only: bool,
+    /// A flat rule of an app group (`apps`): an action of a later single-app rule replaces its
+    /// action, and group rules are evaluated before the single-app rules of their layer.
+    group: bool,
 }
 
 impl CompiledRule {
@@ -1403,8 +1492,15 @@ fn compile_rule(
         memory: patterns.map(CompiledPattern::regex_memory).sum(),
     };
     let origin = RuleOrigin { rule: index, window: None };
-    let compiled =
-        CompiledRule { conditions, rule: rule.clone(), looks_at, narrows: narrowed, origin, first_only: false };
+    let compiled = CompiledRule {
+        conditions,
+        rule: rule.clone(),
+        looks_at,
+        narrows: narrowed,
+        origin,
+        first_only: false,
+        group: false,
+    };
     Ok((compiled, cost, title))
 }
 
@@ -1432,26 +1528,41 @@ impl RuleLayer {
     /// Compiles configured rules (the limits of the configuration: 1 MiB per regular expression).
     pub fn compile(rules: &[Rule]) -> Result<Self, RuleError> {
         let mut layer = Self::default();
-        for rule in rules {
-            layer.push(rule)?;
+        // App groups first: an app's own rule wins over its group wherever the two stand, as a
+        // later rule wins over an earlier one. Errors and origins keep the configured index.
+        for (index, rule) in rules.iter().enumerate().filter(|(_, r)| !r.apps.is_empty()) {
+            layer.push_with(rule, index, None)?;
+        }
+        for (index, rule) in rules.iter().enumerate().filter(|(_, r)| r.apps.is_empty()) {
+            layer.push_with(rule, index, None)?;
         }
         Ok(layer)
     }
 
     /// Compiles one more configured rule and appends it.
     pub fn push(&mut self, rule: &Rule) -> Result<(), RuleError> {
-        self.push_with(rule, None)
+        self.push_with(rule, self.entries, None)
     }
 
     /// Compiles one more rule of an untrusted source within `budget` and appends it. A rule that
     /// exceeds a limit of its own is an error with `layer: false` (the caller can skip it); an
     /// error with `layer: true` means the layer is full.
     pub fn push_within(&mut self, rule: &Rule, budget: &Budget) -> Result<(), RuleError> {
-        self.push_with(rule, Some(budget))
+        self.push_with(rule, self.entries, Some(budget))
     }
 
-    fn push_with(&mut self, rule: &Rule, budget: Option<&Budget>) -> Result<(), RuleError> {
-        let index = self.entries;
+    /// Compiles the rule `index` of its layer and appends it.
+    fn push_with(&mut self, rule: &Rule, index: usize, budget: Option<&Budget>) -> Result<(), RuleError> {
+        let group = !rule.apps.is_empty();
+        if group && (rule.exe.is_some() || rule.class.is_some() || rule.title.is_some() || rule.path.is_some()) {
+            return Err(RuleError::GroupWithConditions { index, name: rule_label(rule) });
+        }
+        if let Some(app) = rule.apps.iter().position(|a| {
+            let c = a.conditions();
+            c.exe.is_none() && c.class.is_none() && c.title.is_none() && c.path.is_none()
+        }) {
+            return Err(RuleError::EmptyApp { index, name: rule_label(rule), app });
+        }
         // The rule and its window variants are compiled first and appended together: a rule of
         // an untrusted source that is skipped leaves nothing behind.
         let mut members = Vec::with_capacity(1 + rule.windows.len());
@@ -1470,6 +1581,7 @@ impl RuleLayer {
             let (mut compiled, c, t) = compile_rule(flat, index, name, budget)?;
             compiled.origin.window = window;
             compiled.first_only = window.is_some() && first_only;
+            compiled.group = group;
             cost.conditions += c.conditions;
             cost.regexes += c.regexes;
             cost.memory += c.memory;
@@ -1877,15 +1989,21 @@ impl RuleSet {
     /// The matched rules (indices as in [`RuleOutcome::matched`]) whose action applies, with
     /// their action (`float` for a `geometry`, `sticky` or `scratchpad`): every one that sets an
     /// action, except one that a later matched member of the same rule overrides (a window
-    /// variant replaces the action of its rule and of the variants before it).
+    /// variant replaces the action of its rule and of the variants before it) and, for a rule of
+    /// an app group, one that a later single-app rule overrides (an app's own rule wins over its
+    /// group).
     fn applied_actions<'a>(&'a self, matched: &'a [usize]) -> impl Iterator<Item = (usize, RuleAction)> + 'a {
         let base_len = self.base.len();
         matched.iter().enumerate().filter_map(move |(k, &i)| {
             let r = self.compiled(i)?;
             let action = r.rule.effective_action()?;
+            // A later member of the same rule (a window variant), or for a rule of an app group a
+            // later single-app rule, that sets an action replaces this one's, also an `ignore`.
             let overridden = matched[k + 1..].iter().any(|&j| {
                 (j < base_len) == (i < base_len)
-                    && self.compiled(j).is_some_and(|o| o.same_rule(r) && o.rule.effective_action().is_some())
+                    && self.compiled(j).is_some_and(|o| {
+                        (o.same_rule(r) || (r.group && !o.group)) && o.rule.effective_action().is_some()
+                    })
             });
             (!overridden).then_some((i, action))
         })

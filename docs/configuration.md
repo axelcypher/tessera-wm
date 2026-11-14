@@ -691,6 +691,7 @@ shown next.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `action` | `"ignore"` \| `"manage"` \| `"tile"` \| `"float"` |  | How a matching window is managed. |
+| `apps` | list of executables or condition tables |  | An app group: the applications the rule is for, instead of its own conditions; an application's own rule wins over its group. See [App groups](#app-groups). |
 | `border` | bool |  | Draw focus borders for this window. |
 | `class` | matcher |  | Condition on the window class name. |
 | `enforce` | `"initial"` \| `"always"` |  | When the placement (`workspace`/`monitor`) is applied. |
@@ -768,6 +769,44 @@ workspace = "Chrome"
 Several separate rules for one application keep working. The *App rules* page of the settings
 shows them as one application and offers to combine them into one rule with variants where the
 result behaves the same.
+
+### App groups
+
+Several applications that should behave the same share one rule: `apps` lists them instead of
+the rule's own `exe`, `class`, `title` and `path`. Each element is one application — a plain
+string is its executable (equal, case-insensitive), a table has the conditions of a rule (`exe`,
+`class`, `title`, `path`, `match`, `{ any = [...] }`). Every other key of the rule, its window
+variants included, applies to all of them.
+
+```toml
+[[rules]]
+name = "Chat"
+apps = ["Discord.exe", "Telegram.exe", { exe = "slack.exe", class = "Chrome_WidgetWin_1" }]
+action = "tile"
+workspace = "Comms"
+stack = "chat"
+
+  [[rules.windows]]           # the call windows of every chat application
+  title = { contains = "Call" }
+  action = "float"
+
+[[rules]]
+exe = "Telegram.exe"          # Telegram's own rule wins over the group
+workspace = "Main"
+```
+
+* **An application's own rule wins over its group**, wherever the two stand in the file: the
+  rules of app groups apply before all other rules, so every key the own rule sets replaces the
+  group's. That includes the action: the group's `ignore` gives way to the application's own
+  `tile`, and its own `ignore` wins over the group's action (also over `manage`).
+* An application in several groups: the groups apply in their order (a later group wins key by
+  key), and an `ignore` of one group wins over the others, as between rules.
+* A rule has either `apps` or conditions of its own; `tesserac check` reports a rule with both,
+  an application without a condition and `match` on the group itself (it has no effect there).
+  Every application counts towards the limit of 64 alternatives per rule.
+* The *App rules* page lists the groups above the applications. It creates groups, adds and
+  removes applications, and offers to turn the rules of applications with the same settings into
+  one group where the result behaves the same.
 
 ### Conditions (matchers)
 

@@ -405,6 +405,74 @@
       },
       "additionalProperties": false
     },
+    "AppConditions": {
+      "description": "The conditions of one app of an app group.",
+      "type": "object",
+      "properties": {
+        "class": {
+          "description": "Condition on the window class name.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Matcher"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "exe": {
+          "description": "Condition on the executable file name.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Matcher"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "match": {
+          "description": "How the app's `class`, `title` and `path` conditions combine (its `exe` must match in any\ncase).",
+          "$ref": "#/$defs/ConditionsMatch"
+        },
+        "path": {
+          "description": "Condition on the full executable path.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Matcher"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "description": "Condition on the window title.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Matcher"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "AppMatch": {
+      "description": "One app of an app group (`apps`): an executable name (`\"Discord.exe\"`, equal to it,\ncase-insensitive) or a table of conditions like those of a rule.",
+      "anyOf": [
+        {
+          "description": "The executable file name.",
+          "type": "string"
+        },
+        {
+          "description": "Conditions on the window, as in a rule.",
+          "$ref": "#/$defs/AppConditions"
+        }
+      ]
+    },
     "Backdrop": {
       "description": "Material behind the bar's (translucent) background.",
       "oneOf": [
@@ -2740,6 +2808,13 @@
               "type": "null"
             }
           ]
+        },
+        "apps": {
+          "description": "An app group: the apps the rule is for, each with conditions of its own (instead of the\nrule's `exe`, `class`, `title` and `path`). The rule's keys and variants apply to all of\nthem; an app's own rule wins over its group wherever it stands.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AppMatch"
+          }
         },
         "border": {
           "description": "Draw focus borders for this window.",

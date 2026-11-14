@@ -163,7 +163,10 @@ border = false
     assert_eq!((all.workspace, all.border, all.matched), (Some(WorkspaceRef::Name("B".into())), false, vec![0, 1, 2]));
     let first = RuleSet::compile(&parse_rules(&text("first"))).unwrap();
     let o = first.evaluate(&w);
-    assert_eq!((o.action, o.workspace, o.border), (Some(RuleAction::Float), Some(WorkspaceRef::Name("A".into())), true));
+    assert_eq!(
+        (o.action, o.workspace, o.border),
+        (Some(RuleAction::Float), Some(WorkspaceRef::Name("A".into())), true)
+    );
     assert_eq!(o.matched, vec![0, 1]);
     // The second variant still applies where the first does not match.
     let o = first.evaluate(&win("app.exe", "C", "Advanced"));
@@ -216,7 +219,8 @@ fn variant_errors_name_the_rule_and_the_variant() {
     .unwrap_err();
     assert!(e.to_string().starts_with("rule 0, windows[1]: invalid title regex"), "{e}");
     // A variant cannot name another application.
-    let bad = toml::from_str::<toml::Table>("[[rules]]\nexe = \"a.exe\"\n[[rules.windows]]\nexe = \"b.exe\"\n").unwrap();
+    let bad =
+        toml::from_str::<toml::Table>("[[rules]]\nexe = \"a.exe\"\n[[rules.windows]]\nexe = \"b.exe\"\n").unwrap();
     assert!(bad["rules"].clone().try_into::<Vec<Rule>>().is_err());
 }
 
@@ -287,7 +291,11 @@ fn any_of_a_condition_matches_each_alternative() {
     assert_eq!(rs.evaluate(&win("a.exe", "C", "A 3")).action, None);
     // Written back as it was read.
     let rules = parse_rules("[[rules]]\nexe = \"a.exe\"\ntitle = { any = [\"x\", { contains = \"y\" }] }\n");
-    assert!(toml::to_string(&rules[0]).unwrap().contains("[title]\nany = ["), "{}", toml::to_string(&rules[0]).unwrap());
+    assert!(
+        toml::to_string(&rules[0]).unwrap().contains("[title]\nany = ["),
+        "{}",
+        toml::to_string(&rules[0]).unwrap()
+    );
 }
 
 #[test]
@@ -345,13 +353,102 @@ fn too_many_alternatives_are_an_error() {
     // 8 × 8 = 64 flat rules of the rule are accepted (with the rule itself: not more).
     let ok = format!("[[rules]]\nexe = \"a.exe\"\ntitle = [{{ any = [{}] }}, {{ any = [{}] }}]\n", any(8), any(8));
     assert_eq!(RuleSet::compile(&parse_rules(&ok)).unwrap().len(), 64);
-    let too_many = format!("[[rules]]\nexe = \"a.exe\"\ntitle = [{{ any = [{}] }}, {{ any = [{}] }}]\n", any(9), any(8));
+    let too_many =
+        format!("[[rules]]\nexe = \"a.exe\"\ntitle = [{{ any = [{}] }}, {{ any = [{}] }}]\n", any(9), any(8));
     let e = RuleSet::compile(&parse_rules(&too_many)).unwrap_err();
     assert!(matches!(e, RuleError::TooManyAlternatives { index: 0, .. }), "{e:?}");
     // A pathological nesting is refused early, without building the combinations.
-    let deep = format!("[[rules]]\nexe = \"a.exe\"\ntitle = [{}]\n", vec![format!("{{ any = [{}] }}", any(10)); 12].join(", "));
+    let deep = format!(
+        "[[rules]]\nexe = \"a.exe\"\ntitle = [{}]\n",
+        vec![format!("{{ any = [{}] }}", any(10)); 12].join(", ")
+    );
     assert!(matches!(RuleSet::compile(&parse_rules(&deep)), Err(RuleError::TooManyAlternatives { .. })));
     // An empty `any` is an empty list.
     let e = RuleSet::compile(&parse_rules("[[rules]]\nexe = \"a.exe\"\ntitle = { any = [] }\n")).unwrap_err();
     assert!(matches!(e, RuleError::EmptyList { .. }), "{e:?}");
+}
+
+// App groups (`apps = [...]`).
+
+const CHAT: &str = r#"
+[[rules]]
+name = "Chat"
+apps = ["Discord.exe", { exe = "slack.exe", class = "Chrome_WidgetWin_1" }]
+action = "tile"
+workspace = "Comms"
+stack = "chat"
+
+[[rules.windows]]
+title = { contains = "Call" }
+action = "float"
+"#;
+
+#[test]
+fn a_group_shares_its_settings_and_variants_with_its_apps() {
+    let rs = RuleSet::compile(&parse_rules(CHAT)).unwrap();
+    assert_eq!(rs.len(), 4, "two apps, each with the variant");
+    let discord = rs.evaluate(&win("Discord.exe", "Chrome_WidgetWin_1", "Discord"));
+    assert_eq!((discord.action, discord.stack.as_deref()), (Some(RuleAction::Tile), Some("chat")));
+    assert_eq!(discord.workspace, Some(WorkspaceRef::Name("Comms".into())));
+    let call = rs.evaluate(&win("slack.exe", "Chrome_WidgetWin_1", "Call with Pat"));
+    assert_eq!(call.action, Some(RuleAction::Float));
+    // Slack only with its class (the member's own condition).
+    assert!(rs.evaluate(&win("slack.exe", "Other", "Slack")).matched.is_empty());
+    assert!(rs.evaluate(&win("Telegram.exe", "x", "Telegram")).matched.is_empty());
+    assert_eq!(rs.origin(0), Some((false, RuleOrigin { rule: 0, window: None })));
+    // Written back as it was read.
+    let rules = parse_rules(CHAT);
+    let back = toml::to_string(&rules[0]).unwrap();
+    assert!(back.contains("apps = [\"Discord.exe\", { exe = \"slack.exe\""), "{back}");
+}
+
+#[test]
+fn an_apps_own_rule_wins_over_its_group_wherever_it_stands() {
+    let group = "[[rules]]\napps = [\"Discord.exe\", \"Telegram.exe\"]\naction = \"ignore\"\nworkspace = \"Comms\"\nborder = false\n";
+    let own = "[[rules]]\nexe = \"Discord.exe\"\naction = \"tile\"\nworkspace = \"Main\"\n";
+    for text in [format!("{group}{own}"), format!("{own}{group}")] {
+        let rs = RuleSet::compile(&parse_rules(&text)).unwrap();
+        let d = rs.evaluate(&win("Discord.exe", "C", "Discord"));
+        assert_eq!(d.action, Some(RuleAction::Tile), "the group's ignore gives way: {text}");
+        assert_eq!(d.workspace, Some(WorkspaceRef::Name("Main".into())), "{text}");
+        assert!(!d.border, "keys the own rule does not set come from the group: {text}");
+        assert_eq!(rs.evaluate(&win("Telegram.exe", "C", "T")).action, Some(RuleAction::Ignore));
+        // The origins keep the configured positions.
+        let paths: Vec<String> = d.matched.iter().filter_map(|&i| rs.origin(i)).map(|(_, o)| o.path("rules")).collect();
+        assert_eq!(paths.len(), 2, "{paths:?}");
+    }
+    // The app's own ignore wins over the group's action; a group's manage gives way as well.
+    let rs = RuleSet::compile(&parse_rules(
+        "[[rules]]\nexe = \"Discord.exe\"\naction = \"ignore\"\n[[rules]]\napps = [\"Discord.exe\"]\naction = \"manage\"\n",
+    ))
+    .unwrap();
+    let d = rs.evaluate(&win("Discord.exe", "C", "Discord"));
+    assert_eq!((d.action, d.forced), (Some(RuleAction::Ignore), false));
+    // Groups among themselves: file order, and `ignore` wins between them as between rules.
+    let rs = RuleSet::compile(&parse_rules(
+        "[[rules]]\napps = [\"a.exe\"]\nworkspace = \"One\"\n[[rules]]\napps = [\"a.exe\"]\nworkspace = \"Two\"\n",
+    ))
+    .unwrap();
+    assert_eq!(rs.evaluate(&win("a.exe", "C", "A")).workspace, Some(WorkspaceRef::Name("Two".into())));
+}
+
+#[test]
+fn group_errors_name_the_rule_and_the_app() {
+    let e =
+        RuleSet::compile(&parse_rules("[[rules]]\nname = \"G\"\nexe = \"x.exe\"\napps = [\"a.exe\"]\n")).unwrap_err();
+    assert!(matches!(e, RuleError::GroupWithConditions { index: 0, .. }), "{e:?}");
+    let e =
+        RuleSet::compile(&parse_rules("[[rules]]\nexe = \"y.exe\"\n[[rules]]\napps = [\"a.exe\", {}]\n")).unwrap_err();
+    assert_eq!(e.to_string(), "rule 1: apps[1] has no condition (set exe, class, title or path)");
+    // A group's apps count towards the limit of alternatives.
+    let many: Vec<String> = (0..65).map(|i| format!("\"a{i}.exe\"")).collect();
+    let e = RuleSet::compile(&parse_rules(&format!("[[rules]]\napps = [{}]\n", many.join(", ")))).unwrap_err();
+    assert!(matches!(e, RuleError::TooManyAlternatives { .. }), "{e:?}");
+    // An app with alternatives of its own.
+    let rs = RuleSet::compile(&parse_rules(
+        "[[rules]]\napps = [{ exe = \"a.exe\", match = \"any\", class = \"X\", title = \"Y\" }]\naction = \"float\"\n",
+    ))
+    .unwrap();
+    assert_eq!(rs.evaluate(&win("a.exe", "Q", "Y")).action, Some(RuleAction::Float));
+    assert_eq!(rs.evaluate(&win("a.exe", "Q", "Z")).action, None);
 }
