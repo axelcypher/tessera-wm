@@ -718,12 +718,6 @@ pub(crate) fn page_title(ui: &mut Ui, title: &str, intro: Option<&str>) {
     ui.add_space(theme::GAP_S);
 }
 
-/// The title of a section of a page with an optional explanation. Every section of every page
-/// starts like this (the same space above, the same size).
-pub(crate) fn section_title(ui: &mut Ui, title: &str, intro: Option<&str>) {
-    section_title_at(ui, None, title, intro);
-}
-
 /// [`section_title`] of the section that edits `path`: a jump to `path` (search) scrolls to it.
 pub(crate) fn section_title_at(ui: &mut Ui, at: Option<(&mut Ctx<'_>, &KeyPath)>, title: &str, intro: Option<&str>) {
     ui.add_space(theme::GROUP_GAP);
