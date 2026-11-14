@@ -124,7 +124,7 @@ weight by name) and the values Tessera knows:
 | `workspace` of a rule | The workspaces of the configuration and of the running Tessera |
 | `stack` of a rule | The stack groups the rules use |
 | The widgets of the bar's sections | The built-in widgets and those of `[bar.widgets]` |
-| Font families of the bar, its widgets and the stackbar | Fonts that come with Windows (any installed font can be typed) |
+| Font families of the bar, its widgets, the stackbar and a lyrics widget on the wallpaper | Fonts that come with Windows (any installed font can be typed) |
 | `community_rules.exclude` | The entries of the downloaded community rules |
 | `match` of an OpenRGB device | The controllers the FX service added by itself |
 | `match` of a USB RGB device (QMK, Roccat, Corsair Hydro, HyperX, Gigabyte Fusion 2) | The devices of its backend recognised on this PC, as `vid:pid` with the model, e.g. `1b1c:0c17 (Corsair Hydro H115i Platinum)` (the same list as `tesserac fx usb-devices`; it is read again whenever the Devices page is opened. Listing sends no report and nothing reaches the lights, but it asks every HID device for its manufacturer and product name (its USB string descriptors), which wakes a device that sleeps). *Not set* uses the first suitable device |
@@ -327,14 +327,20 @@ kept) and the wallpaper service shows the result a moment later.
 ### Widgets
 
 The **Widgets** subpage of the Wallpaper page edits `[[wallpaper.widgets]]`: widgets drawn over the
-wallpaper on chosen monitors, for now the audio trace that jumps with the music like a heart
-monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monitor)).
+wallpaper on chosen monitors. There are two kinds: the **audio trace** that jumps with the music
+like a heart monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monitor))
+and **lyrics**, the current line of the playing song built up word by word as it is sung (like
+the bar's [lyrics widget](bar.md#lyrics-05-s); hidden while nothing plays or the song is paused).
+The description of the subpage names both.
 
 * **List**: one line per widget (its name, or kind and number, and its monitors). Click a line to
   edit the widget below; its **⋯** menu duplicates it, moves it up or down or removes it.
 * **New widget** row: choose the kind and the monitor (or all monitors), then **Add widget**.
-  The widget starts with the default settings and is selected.
-* **Preview**: a stand-in monitor (the size of the first monitor the widget is on, or 1920×1080)
+  The list of kinds shows below each kind, in grey, what it shows (also its tooltip), and the
+  line below the row repeats it for the chosen kind. The widget starts with just its `kind` (and
+  the monitor) and is selected; everything else, position and colour included, uses the
+  defaults of its kind.
+* **Preview** of an audio trace: a stand-in monitor (the size of the first monitor the widget is on, or 1920×1080)
   with the widget, driven by a made-up beat: 9 seconds of music at 112 beats per minute, then 9
   seconds of silence, so the line goes flat, stops after the timeout and runs out. It runs the
   same simulation as the wallpaper service and shows the phase (drawing, silent, stopped, idle).
@@ -342,11 +348,22 @@ monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monit
   the monitor's DPI scale like in the renderer (100 % without a running window manager) and
   shrink with the preview. Click or drag in it to place the dot. It animates while it is
   visible and the window has the focus.
+* **Preview** of a lyrics widget: the same stand-in monitor with a made-up line, fully sung, at
+  the widget's position (a small ring marks it) in its alignment, colour and opacity, about its
+  font size (grown with the DPI scale and shrunk with the preview like the trace, in the font of
+  the settings app), wrapped at its max width onto two lines and drawn smaller when it does not
+  fit, with the shadow when it is on. Click or drag in it to place the text. It does not
+  animate.
 * **Warnings** above the preview: wallpapers are off (`[wallpaper] enabled = false`), or audio
-  capture is off (`[wallpaper] audio = false`, the audio trace never draws a line).
-* **Settings** with sliders and short explanations: name, show, monitors (the list of monitors
-  described under [The window](#the-window); the connected monitors come from the window manager,
-  or else the FX service), dot position, direction
+  capture is off (`[wallpaper] audio = false`, the audio trace never draws a line; only for an
+  audio trace).
+* **Settings** of every kind in the group *Widget*, which names the kind and what it shows:
+  name, show and monitors (the list of monitors described under [The window](#the-window); the
+  connected monitors come from the window manager, or else the FX service). Below it only the
+  groups of the widget's kind; a key of the other kind that is set anyway stays in the file and
+  the problems list names it.
+* **Settings of an audio trace** with sliders and short explanations, in the groups *Line* and
+  *Music*: dot position, direction
   (left, right, up, down or an angle), speed, height, colour, thickness, glow, dot size,
   opacity. The *Music* group starts with what it reacts to (beat or loudness) and, right below,
   what it listens to (the whole spectrum, bass, mids or treble), then the sliders of that mode:
@@ -360,6 +377,16 @@ monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monit
   monitor of the **New widget** row lists the connected monitors only. The explanation of
   **Reacts to** suggests the
   loudness for music whose pulses do not match the beat (trap, trance with an off-beat bass).
+* **Settings of a lyrics widget** in two groups. *Text*: the position (x and y like the dot of a
+  trace; unset they show the default, the lower centre), the alignment (the lines start at the
+  position, are centred on it or end there), the font (a text field with *Segoe UI* in grey
+  while it is empty and ▾ with the fonts that come with Windows; any installed font can be
+  typed), the size (8–160 px at 100 % scaling), the colour (unset: white, in grey), the max width
+  (0.1–1.0 of the monitor width; a longer line wraps onto a second line, then gets smaller), the
+  shadow and the opacity. *Lyrics*: the same rows as the bar's lyrics widget: the offset (a
+  slider from −10000 to 10000 ms), **Look up online (LRCLIB)** (with the note that title, artist,
+  album and length go to lrclib.net), the lyrics folder, how a line appears (word by word or
+  whole) and what it shows without lyrics (artist and title, muted, or nothing).
 
 ### Desktop icons
 

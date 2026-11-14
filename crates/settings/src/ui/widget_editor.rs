@@ -1,18 +1,25 @@
 //! The widgets tab of the wallpaper page (`[[wallpaper.widgets]]`): the list of widgets with
-//! their "⋯" menus, the "New widget" row and the editor of the selected widget with a live
-//! preview. The preview runs the same simulation as the renderer (`tessera_config::trace`),
-//! driven by a made-up beat ([`tessera_config::trace::simulated_input`]).
+//! their "⋯" menus, the "New widget" row and the editor of the selected widget with a preview
+//! and the settings of its kind. The preview of an audio trace runs the same simulation as the
+//! renderer (`tessera_config::trace`), driven by a made-up beat
+//! ([`tessera_config::trace::simulated_input`]); that of a lyrics widget is a still made-up line
+//! in the widget's font size, colour, alignment and width.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui::{self, Align2, Color32, FontId, Mesh, Pos2, RichText, Sense, Shape, Stroke, Ui, Vec2};
+use eframe::egui::text::{LayoutJob, TextFormat};
+use eframe::egui::{
+    self, Align, Align2, Color32, FontId, Galley, Mesh, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2,
+};
 use serde::de::DeserializeOwned;
 use tessera_config::bar::BarMonitor;
 use tessera_config::trace::{Trace, TraceSettings, TraceState, glow_radius, simulated_input};
 use tessera_config::widget::{
-    AMPLITUDE_RANGE, DOT_SIZE_RANGE, DotAfterSilence, MAX_WIDGETS, POSITION_RANGE, SILENCE_TIMEOUT_RANGE, SPEED_RANGE,
-    THICKNESS_RANGE, TraceDirection, TraceMode, WallpaperWidget, WidgetKind,
+    AMPLITUDE_RANGE, DEFAULT_LYRICS_FONT, DOT_SIZE_RANGE, DotAfterSilence, FONT_SIZE_RANGE, MAX_WIDGETS,
+    MAX_WIDTH_RANGE, POSITION_RANGE, SILENCE_TIMEOUT_RANGE, SPEED_RANGE, THICKNESS_RANGE, TextAlign, TraceDirection,
+    TraceMode, WallpaperWidget, WidgetKind,
 };
 use tessera_core::snapshot::MonitorSnapshot;
 use toml::{Table, Value};
@@ -123,6 +130,14 @@ const fn kind_label(kind: WidgetKind) -> &'static str {
     }
 }
 
+/// What a widget of the kind shows, in a few words (the "New widget" row and the editor).
+const fn kind_summary(kind: WidgetKind) -> &'static str {
+    match kind {
+        WidgetKind::AudioTrace => "a dot that draws a line with the music, like a heart monitor",
+        WidgetKind::Lyrics => "the sung line of the playing song, word by word as it is sung",
+    }
+}
+
 /// The monitors as a short text, as every monitor list shows it ([`monitor_list::summary`]):
 /// "all monitors", "monitor 1", "monitor 0, the primary monitor".
 fn monitors_text(monitors: &[BarMonitor]) -> String {
@@ -172,6 +187,13 @@ const UNIT: (f32, f32) = (0.0, 1.0);
 const BAND_CHOICES: &[(&str, &str)] =
     &[("all", "the whole spectrum"), ("bass", "the bass"), ("mid", "the mids"), ("treble", "the treble")];
 
+/// The choices of `align`: value and label.
+const ALIGN_CHOICES: &[(&str, &str)] =
+    &[("left", "left: the lines start there"), ("center", "centred on it"), ("right", "right: the lines end there")];
+
+/// A made-up line of a song, for the preview of a lyrics widget.
+const SAMPLE_LINE: &str = "Paint the evening silver while the city hums along";
+
 /// The size of a monitor in pixels and its DPI scale (1.0 = 96 DPI, clamped like the renderer
 /// does): the monitor `index`, else the first one reported, else 1920×1080 at 100 %.
 fn monitor_geometry(monitors: &[MonitorSnapshot], index: Option<usize>) -> ([f32; 2], f32) {
@@ -208,7 +230,8 @@ fn widget_menu(ui: &mut Ui, index: usize, len: usize) -> Option<WidgetOp> {
 /// The description of the subpage "Widgets" of the Wallpaper page.
 pub(crate) const DESCRIPTION: &str = "Widgets are drawn over the wallpaper on the monitors you choose. The audio \
      trace is a dot that draws a line with the music, like a heart monitor: it jumps with the beat, goes flat in \
-     silence and stops after a few seconds.";
+     silence and stops after a few seconds. Lyrics show the current line of the playing song, built up word by word \
+     as it is sung, and hide while nothing plays.";
 
 /// The widget editor (the subpage "Widgets" of the Wallpaper page).
 pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
@@ -304,7 +327,13 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor) {
             _ => None,
         }),
     );
-    preview(ui, ctx, editor, index, &widget, &path, monitor);
+    match widget.kind {
+        WidgetKind::AudioTrace => trace_preview(ui, ctx, editor, index, &widget, &path, monitor),
+        WidgetKind::Lyrics => {
+            editor.preview = None;
+            lyrics_preview(ui, ctx, &widget, &path, monitor);
+        }
+    }
     ui.add_enabled_ui(!ctx.locked(&path), |ui| settings(ui, ctx, &path, &widget));
 }
 
@@ -321,11 +350,17 @@ fn new_widget_row(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor, lis
     widgets::card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label("New widget:");
-            widgets::combo("new-widget-kind").selected_text(kind_label(editor.new_kind)).show_ui(ui, |ui| {
-                for kind in WidgetKind::ALL {
-                    ui.selectable_value(&mut editor.new_kind, kind, kind_label(kind));
-                }
-            });
+            // Each kind with what it shows: a weak line below it and as its tooltip.
+            widgets::combo("new-widget-kind").selected_text(kind_label(editor.new_kind)).width(220.0).show_ui(
+                ui,
+                |ui| {
+                    for kind in WidgetKind::ALL {
+                        ui.selectable_value(&mut editor.new_kind, kind, kind_label(kind))
+                            .on_hover_text(kind_summary(kind));
+                        ui.label(RichText::new(kind_summary(kind)).small().weak());
+                    }
+                },
+            );
             ui.label("on");
             let shown = match editor.new_monitor {
                 None => "all monitors".to_owned(),
@@ -354,12 +389,12 @@ fn new_widget_row(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor, lis
             };
             add = button.clicked();
         });
-        ui.add(
-            egui::Label::new(
-                RichText::new("Choose what to show and where, then Add widget. Its settings appear below.").weak(),
-            )
-            .truncate(),
+        let line = format!(
+            "{}: {}. Choose where, then Add widget; its settings appear below.",
+            kind_label(editor.new_kind),
+            kind_summary(editor.new_kind)
         );
+        ui.add(egui::Label::new(RichText::new(line).weak()).truncate());
     });
     if add {
         ctx.insert(list, len, new_widget_table(editor.new_kind, editor.new_monitor));
@@ -386,17 +421,10 @@ pub(crate) fn polylines(segments: &[[f32; 4]]) -> Vec<Vec<[f32; 2]>> {
     lines
 }
 
-/// The live preview: a stand-in monitor with the widget, driven by a made-up beat. A click or a
-/// drag on it moves the dot.
-fn preview(
-    ui: &mut Ui,
-    ctx: &mut Ctx<'_>,
-    editor: &mut WidgetEditor,
-    index: usize,
-    widget: &WallpaperWidget,
-    path: &KeyPath,
-    (monitor, dpi_scale): ([f32; 2], f32),
-) {
+/// The stand-in monitor of a preview: its rectangle (as wide as there is room, at most
+/// [`PREVIEW_WIDTH`], in the monitor's aspect ratio) with a dark gradient, the response to clicks
+/// and drags on it and a painter clipped to it.
+fn preview_canvas(ui: &mut Ui, monitor: [f32; 2]) -> (Rect, egui::Response, Painter) {
     let width = ui.available_width().clamp(160.0, PREVIEW_WIDTH);
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(width, width * monitor[1] / monitor[0]), Sense::click_and_drag());
@@ -411,7 +439,47 @@ fn preview(
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
     painter.add(Shape::mesh(mesh));
+    (rect, response, painter)
+}
 
+/// A line of explanation in a corner of a preview (`align`: the top or bottom left corner).
+fn preview_caption(painter: &Painter, rect: Rect, align: Align2, text: &str, alpha: u8) {
+    let pos = if align == Align2::LEFT_TOP {
+        rect.left_top() + Vec2::new(8.0, 6.0)
+    } else {
+        rect.left_bottom() + Vec2::new(8.0, -6.0)
+    };
+    painter.text(pos, align, text, FontId::proportional(12.0), Color32::from_white_alpha(alpha));
+}
+
+/// A click or a drag on the preview sets `position` of the widget at `path` (unless it is
+/// locked); a drag is one undo step.
+fn place_on_click(ctx: &mut Ctx<'_>, path: &KeyPath, response: &egui::Response, rect: Rect) {
+    if !ctx.locked(&path.key("position"))
+        && (response.clicked() || response.dragged())
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let x = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+        let y = ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+        ctx.set(&path.key("position"), Value::Array(vec![rounded(x, 3), rounded(y, 3)]));
+    }
+    if response.drag_stopped() {
+        ctx.doc.end_edit();
+    }
+}
+
+/// The live preview of an audio trace: a stand-in monitor with the widget, driven by a made-up
+/// beat. A click or a drag on it moves the dot.
+fn trace_preview(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    editor: &mut WidgetEditor,
+    index: usize,
+    widget: &WallpaperWidget,
+    path: &KeyPath,
+    (monitor, dpi_scale): ([f32; 2], f32),
+) {
+    let (rect, response, painter) = preview_canvas(ui, monitor);
     let settings = TraceSettings::from_widget(widget);
     let preview = match editor.preview.take() {
         Some(p) if p.index == index => p,
@@ -470,44 +538,111 @@ fn preview(
         TraceState::Stopped => "stopped: the rest runs out",
         TraceState::Idle => "idle: nothing to draw",
     };
-    painter.text(
-        rect.left_top() + Vec2::new(8.0, 6.0),
-        Align2::LEFT_TOP,
-        text,
-        FontId::proportional(12.0),
-        Color32::from_white_alpha(200),
-    );
-    painter.text(
-        rect.left_bottom() + Vec2::new(8.0, -6.0),
+    preview_caption(&painter, rect, Align2::LEFT_TOP, text, 200);
+    preview_caption(
+        &painter,
+        rect,
         Align2::LEFT_BOTTOM,
         "Preview with a made-up beat: 9 s of music, then 9 s of silence. Click to place the dot.",
-        FontId::proportional(12.0),
-        Color32::from_white_alpha(170),
+        170,
     );
-    // Placing the dot.
-    if !ctx.locked(&path.key("position"))
-        && (response.clicked() || response.dragged())
-        && let Some(pos) = response.interact_pointer_pos()
-    {
-        let x = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-        let y = ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
-        ctx.set(&path.key("position"), Value::Array(vec![rounded(x, 3), rounded(y, 3)]));
-    }
-    if response.drag_stopped() {
-        ctx.doc.end_edit();
-    }
+    place_on_click(ctx, path, &response, rect);
     editor.preview = Some(preview);
     if running {
         ui.ctx().request_repaint_after(PREVIEW_FRAME);
     }
 }
 
-/// The settings of a widget.
-#[allow(clippy::too_many_lines)]
+/// The text of a lyrics widget laid out like on the wallpaper: lines at most `max_width` wide,
+/// aligned per `align` around the galley's origin; a text that does not fit on two lines is laid
+/// out smaller (down to half the size).
+fn lyrics_galley(
+    painter: &Painter,
+    text: &str,
+    size: f32,
+    max_width: f32,
+    align: TextAlign,
+    color: Color32,
+) -> Arc<Galley> {
+    let layout = |size: f32| {
+        let mut job = LayoutJob::single_section(
+            text.to_owned(),
+            TextFormat { font_id: FontId::proportional(size), color, ..TextFormat::default() },
+        );
+        job.wrap.max_width = max_width;
+        job.halign = match align {
+            TextAlign::Left => Align::LEFT,
+            TextAlign::Center => Align::Center,
+            TextAlign::Right => Align::RIGHT,
+        };
+        painter.layout_job(job)
+    };
+    let mut size = size.max(1.0);
+    let floor = size / 2.0;
+    let mut galley = layout(size);
+    while galley.rows.len() > 2 && size > floor {
+        size = (size * 0.9).max(floor);
+        galley = layout(size);
+    }
+    galley
+}
+
+/// The still preview of a lyrics widget: a stand-in monitor with a made-up line in the widget's
+/// size (grown with the monitor's DPI scale and shrunk with the preview, like a trace), colour,
+/// opacity, alignment, width and shadow, anchored at its position (a small ring marks it). A
+/// click or a drag on it moves the text. It does not animate.
+fn lyrics_preview(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    widget: &WallpaperWidget,
+    path: &KeyPath,
+    (monitor, dpi_scale): ([f32; 2], f32),
+) {
+    let (rect, response, painter) = preview_canvas(ui, monitor);
+    let scale = rect.width() / monitor[0] * dpi_scale;
+    let opacity = widget.opacity.clamp(0.0, 1.0);
+    let [x, y] = widget.position();
+    let anchor = Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
+    if widget.enabled && opacity > 0.0 {
+        let size = widget.font_size.clamp(FONT_SIZE_RANGE.0, FONT_SIZE_RANGE.1) * scale;
+        let max_width = widget.max_width.clamp(MAX_WIDTH_RANGE.0, MAX_WIDTH_RANGE.1) * rect.width();
+        let color = color32(widget.color().to_f32(), opacity);
+        let galley = lyrics_galley(&painter, SAMPLE_LINE, size, max_width, widget.align, color);
+        // The anchor is the vertical centre of the lines.
+        let pos = anchor - Vec2::new(0.0, galley.size().y / 2.0);
+        if widget.shadow {
+            // A soft dark shadow: two offset copies, the outer one fainter.
+            let step = (1.5 * scale).max(1.0);
+            for (offset, alpha) in [(2.0 * step, 0.25), (step, 0.45)] {
+                let shade = Color32::from_black_alpha((alpha * opacity * 255.0).round() as u8);
+                painter.galley_with_override_text_color(pos + Vec2::splat(offset), galley.clone(), shade);
+            }
+        }
+        painter.galley(pos, galley, color);
+    }
+    painter.circle_stroke(anchor, 3.0, Stroke::new(1.0_f32, Color32::from_white_alpha(120)));
+    preview_caption(&painter, rect, Align2::LEFT_TOP, "while a song plays", 200);
+    preview_caption(
+        &painter,
+        rect,
+        Align2::LEFT_BOTTOM,
+        "Preview with a made-up line, fully sung. Click to place the text (the ring marks its position).",
+        170,
+    );
+    place_on_click(ctx, path, &response, rect);
+}
+
+/// The settings of a widget: those every kind shares, then those of its kind (the keys of the
+/// other kind are not shown; the problems list names those that are set).
 fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget) {
-    super::kit::section(ui, "Widget", None, |ui| {
+    let intro = format!("{}: {}.", kind_label(w.kind), kind_summary(w.kind));
+    super::kit::section(ui, "Widget", Some(&intro), |ui| {
         widgets::grid(ui, (path, "widget"), |ui| {
             let p = path.key("name");
+            let example = match w.kind {
+                WidgetKind::AudioTrace => "e.g. Pulse",
+                WidgetKind::Lyrics => "e.g. Sing-along",
+            };
             widgets::row(
                 ui,
                 ctx,
@@ -515,7 +650,7 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
                 "Name",
                 Some("Shown in the list and in `tesserac fx status` (optional)."),
                 |ui, ctx| {
-                    widgets::edit_string(ui, ctx, &p, &w.name, "e.g. Pulse");
+                    widgets::edit_string(ui, ctx, &p, &w.name, example);
                 },
             );
             let p = path.key("enabled");
@@ -532,7 +667,132 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             );
         });
     });
+    match w.kind {
+        WidgetKind::AudioTrace => trace_settings(ui, ctx, path, w),
+        WidgetKind::Lyrics => lyrics_settings(ui, ctx, path, w),
+    }
+}
 
+/// The x and y of `position` (at `p`) as two drag values; unset, they show the kind's default
+/// in the weak colour.
+fn position_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, w: &WallpaperWidget) {
+    let mut pos = w.position();
+    let mut changed = false;
+    let mut stopped = false;
+    let unset = widgets::is_unset(ctx, p);
+    ui.horizontal(|ui| {
+        for (v, axis) in pos.iter_mut().zip(["x", "y"]) {
+            let before = *v;
+            // Outside 0–1 is off the monitor; a value outside the range stays until edited.
+            let resp = widgets::add_value(
+                ui,
+                unset,
+                egui::DragValue::new(v)
+                    .range(POSITION_RANGE.0..=POSITION_RANGE.1)
+                    .clamp_existing_to_range(false)
+                    .speed(0.005)
+                    .max_decimals(3)
+                    .prefix(format!("{axis} ")),
+            );
+            changed |= resp.changed() && v.to_bits() != before.to_bits();
+            stopped |= resp.drag_stopped() || resp.lost_focus();
+        }
+    });
+    if changed {
+        ctx.set(p, Value::Array(pos.iter().map(|v| rounded(*v, 3)).collect()));
+    }
+    if stopped {
+        ctx.doc.end_edit();
+    }
+}
+
+/// The row of the shared `color`: unset, it shows the kind's default.
+fn color_row(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget) {
+    let p = path.key("color");
+    let current = ctx.value(&p).or_else(|| Some(Value::String(w.color().to_hex())));
+    widgets::row(ui, ctx, &p, "Colour", None, |ui, ctx| widgets::edit_color(ui, ctx, &p, current.as_ref()));
+}
+
+/// The settings of a lyrics widget: the look of the text and where the lyrics come from.
+fn lyrics_settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget) {
+    super::kit::section(ui, "Text", None, |ui| {
+        widgets::grid(ui, (path, "text"), |ui| {
+            let p = path.key("position");
+            widgets::row_with_help(
+                ui,
+                ctx,
+                &p,
+                "Position",
+                Some("Where the text sits; click the preview to place it."),
+                Some(
+                    "Fractions of the monitor: x from the left, y from the top. The lines are centred on y; x is \
+                     where they start, their centre or where they end (see Alignment).",
+                ),
+                |ui, ctx| position_editor(ui, ctx, &p, w),
+            );
+            let p = path.key("align");
+            widgets::row(ui, ctx, &p, "Alignment", Some("How the lines sit at the position."), |ui, ctx| {
+                widgets::edit_choice(ui, ctx, &p, w.align.as_str(), ALIGN_CHOICES);
+            });
+            let p = path.key("font_family");
+            widgets::row_with_help(
+                ui,
+                ctx,
+                &p,
+                "Font",
+                Some("A font family installed on this PC; empty: Segoe UI."),
+                None,
+                |ui, ctx| {
+                    widgets::edit_string(ui, ctx, &p, &w.font_family, DEFAULT_LYRICS_FONT);
+                    let fonts = crate::choices::choices(Source::Fonts, &p, &ctx.known());
+                    if let Some(Value::String(font)) = widgets::suggestions(ui, (&p, "fonts"), &fonts) {
+                        ctx.set(&p, Value::String(font));
+                    }
+                },
+            );
+            let p = path.key("font_size");
+            widgets::row(ui, ctx, &p, "Size", Some("Pixels at 100 % scaling."), |ui, ctx| {
+                slider(ui, ctx, &p, w.font_size, FONT_SIZE_RANGE, " px");
+            });
+            color_row(ui, ctx, path, w);
+            let p = path.key("max_width");
+            widgets::row_with_help(
+                ui,
+                ctx,
+                &p,
+                "Max width",
+                Some("Of the monitor width; a longer line wraps onto a second line, then gets smaller."),
+                None,
+                |ui, ctx| slider(ui, ctx, &p, w.max_width, MAX_WIDTH_RANGE, ""),
+            );
+            let p = path.key("shadow");
+            widgets::row_with_help(
+                ui,
+                ctx,
+                &p,
+                "Shadow",
+                Some("A soft dark shadow keeps the text readable on bright wallpapers."),
+                None,
+                |ui, ctx| widgets::edit_bool(ui, ctx, &p, w.shadow),
+            );
+            let p = path.key("opacity");
+            widgets::row(ui, ctx, &p, "Opacity", None, |ui, ctx| slider(ui, ctx, &p, w.opacity, UNIT, ""));
+        });
+    });
+    super::kit::section(
+        ui,
+        "Lyrics",
+        Some(
+            "Shows the current line while a song with synchronized lyrics plays, word by word as it is sung; for \
+             other songs artist and title (see Without lyrics). Hidden while nothing plays or the song is paused.",
+        ),
+        |ui| super::bar::lyrics_rows(ui, ctx, path),
+    );
+}
+
+/// The settings of an audio trace: the look of the line and how it follows the music.
+#[allow(clippy::too_many_lines)]
+fn trace_settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget) {
     super::kit::section(ui, "Line", None, |ui| {
         widgets::grid(ui, (path, "line"), |ui| {
             let p = path.key("position");
@@ -543,36 +803,7 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
                 "Dot position",
                 Some("Where the dot sits; click the preview to place it."),
                 Some("Fractions of the monitor: x from the left, y from the top."),
-                |ui, ctx| {
-                    let mut pos = w.position();
-                    let mut changed = false;
-                    let mut stopped = false;
-                    let unset = widgets::is_unset(ctx, &p);
-                    ui.horizontal(|ui| {
-                        for (v, axis) in pos.iter_mut().zip(["x", "y"]) {
-                            let before = *v;
-                            // Outside 0–1 is off the monitor; a value outside the range stays until edited.
-                            let resp = widgets::add_value(
-                                ui,
-                                unset,
-                                egui::DragValue::new(v)
-                                    .range(POSITION_RANGE.0..=POSITION_RANGE.1)
-                                    .clamp_existing_to_range(false)
-                                    .speed(0.005)
-                                    .max_decimals(3)
-                                    .prefix(format!("{axis} ")),
-                            );
-                            changed |= resp.changed() && v.to_bits() != before.to_bits();
-                            stopped |= resp.drag_stopped() || resp.lost_focus();
-                        }
-                    });
-                    if changed {
-                        ctx.set(&p, Value::Array(pos.iter().map(|v| rounded(*v, 3)).collect()));
-                    }
-                    if stopped {
-                        ctx.doc.end_edit();
-                    }
-                },
+                |ui, ctx| position_editor(ui, ctx, &p, w),
             );
             let p = path.key("direction");
             widgets::row_with_help(
@@ -640,9 +871,7 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
                 None,
                 |ui, ctx| slider(ui, ctx, &p, w.amplitude, AMPLITUDE_RANGE, ""),
             );
-            let p = path.key("color");
-            let current = ctx.value(&p).or_else(|| Some(Value::String(w.color().to_hex())));
-            widgets::row(ui, ctx, &p, "Colour", None, |ui, ctx| widgets::edit_color(ui, ctx, &p, current.as_ref()));
+            color_row(ui, ctx, path, w);
             let p = path.key("thickness");
             widgets::row(ui, ctx, &p, "Thickness", Some("Pixels at 100 % scaling."), |ui, ctx| {
                 slider(ui, ctx, &p, w.thickness, THICKNESS_RANGE, " px");
@@ -846,7 +1075,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use crate::ui::test_support::{doc, render, shows, snapshot};
+    use crate::ui::test_support::{doc, render, shows, shows_part, snapshot};
     use crate::ui::widgets::{Live, UiState};
     use tessera_config::widget::TraceBand;
 
@@ -1103,5 +1332,155 @@ mod tests {
             let highest = (540.0 - top) / (0.12 * 1080.0);
             assert!(highest > 0.5, "{band:?}: the line jumps ({highest})");
         }
+    }
+
+    /// The options of a lyrics widget: a text section and the lyrics section of the bar's lyrics
+    /// widget; none of the trace's (nor its audio warning). Showing them changes nothing.
+    #[test]
+    fn lyrics_widgets_show_their_own_settings() {
+        let mut d = doc(
+            "[wallpaper]\nenabled = true\naudio = false\n[[wallpaper.widgets]]\nkind = \"lyrics\"\noffset_ms = 250\n",
+        );
+        let texts = render(&mut d, &mut UiState::default(), &Live::default(), editor);
+        for shown in [
+            "Text",
+            "Position",
+            "Alignment",
+            "centred on it",
+            "Font",
+            "Segoe UI",
+            "Size",
+            "Colour",
+            "Max width",
+            "Shadow",
+            "Opacity",
+            "Lyrics",
+            "Offset",
+            "Look up online (LRCLIB)",
+            "Sends the title, artist, album and length of the playing track to lrclib.net.",
+            "Lyrics folder",
+            "Reveal",
+            "word by word as it is sung",
+            "Without lyrics",
+            "artist and title, muted",
+            SAMPLE_LINE,
+        ] {
+            assert!(shows(&texts, shown), "{shown}: {texts:?}");
+        }
+        assert!(shows_part(&texts, "Lyrics: the sung line of the playing song"), "the kind: {texts:?}");
+        for hidden in ["Line", "Music", "Dot position", "Speed", "Glow", "Reacts to", "Output device"] {
+            assert!(!shows(&texts, hidden), "{hidden}: {texts:?}");
+        }
+        assert!(!shows_part(&texts, "Audio capture is off"), "{texts:?}");
+        assert!(!d.is_dirty(), "rendering changes nothing");
+        // Every alignment has a label.
+        assert!(TextAlign::ALL.iter().all(|a| ALIGN_CHOICES.iter().any(|(v, _)| *v == a.as_str())));
+    }
+
+    /// A trace shows none of the lyrics options and keeps its audio warning.
+    #[test]
+    fn traces_do_not_show_the_lyrics_settings() {
+        let mut d = doc("[wallpaper]\naudio = false\n[[wallpaper.widgets]]\nkind = \"audio-trace\"\n");
+        let texts = render(&mut d, &mut UiState::default(), &Live::default(), editor);
+        assert!(shows(&texts, "Dot position") && shows(&texts, "Music"), "{texts:?}");
+        assert!(shows_part(&texts, "Audio capture is off"), "{texts:?}");
+        for hidden in ["Text", "Alignment", "Max width", "Shadow", "Look up online (LRCLIB)", "Reveal", SAMPLE_LINE] {
+            assert!(!shows(&texts, hidden), "{hidden}: {texts:?}");
+        }
+        assert!(!d.is_dirty());
+    }
+
+    #[test]
+    fn lyrics_tables_are_read() {
+        let table: Value = toml::from_str::<Table>(
+            "kind = \"lyrics\"\nfont_family = \"Bahnschrift\"\nfont_size = 48\nalign = \"left\"\nmax_width = 0.4\n\
+             shadow = false\noffset_ms = -250\nonline = false\nlyrics_dir = 'D:\\Lyrics'\nreveal = \"line\"\n\
+             fallback = \"hide\"\n",
+        )
+        .map(Value::Table)
+        .unwrap();
+        let w = widget_of(&table);
+        assert_eq!(
+            (w.kind, w.font(), w.font_size, w.align),
+            (WidgetKind::Lyrics, "Bahnschrift", 48.0, TextAlign::Left)
+        );
+        assert_eq!((w.max_width, w.shadow, w.offset_ms, w.online), (0.4, false, -250, false));
+        assert_eq!(w.lyrics_dir, "D:\\Lyrics");
+        assert_eq!(
+            (w.reveal, w.fallback),
+            (tessera_config::bar::LyricsReveal::Line, tessera_config::bar::LyricsFallback::Hide)
+        );
+        // Unset position and colour are the kind's defaults.
+        assert_eq!(
+            (w.position(), w.color()),
+            (WidgetKind::Lyrics.default_position(), WidgetKind::Lyrics.default_color())
+        );
+        let t = new_widget_table(WidgetKind::Lyrics, None);
+        assert_eq!(toml::to_string(&t).unwrap(), "kind = \"lyrics\"\n");
+        assert!(widget_of(&t).unused_keys().is_empty());
+    }
+
+    /// The text of a lyrics widget wraps at its width onto at most two lines; longer text is
+    /// laid out smaller.
+    #[test]
+    fn lyrics_wrap_then_shrink() {
+        let c = egui::Context::default();
+        let mut rows = (0, 0);
+        let _ = c.run(egui::RawInput::default(), |c| {
+            let painter = c.layer_painter(egui::LayerId::background());
+            let one = lyrics_galley(&painter, SAMPLE_LINE, 14.0, 2000.0, TextAlign::Center, Color32::WHITE);
+            let narrow = lyrics_galley(&painter, SAMPLE_LINE, 14.0, 120.0, TextAlign::Center, Color32::WHITE);
+            rows = (one.rows.len(), narrow.rows.len());
+        });
+        assert_eq!(rows.0, 1);
+        assert!(rows.1 <= 2, "{rows:?}");
+    }
+
+    /// The "New widget" row offers both kinds with what they show; adding a lyrics widget writes
+    /// only its kind, and a click on its preview places it.
+    #[test]
+    fn a_lyrics_widget_is_added_and_placed() {
+        let mut d = doc("[wallpaper]\nenabled = true\n");
+        let mut state = UiState::default();
+        let c = egui::Context::default();
+        crate::ui::theme::install(&c);
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = tab_frame(&c, Vec::new(), &mut d, &mut state);
+        }
+        let at = |texts: &[(String, egui::Rect)], text: &str| {
+            texts
+                .iter()
+                .find(|(t, _)| t == text)
+                .map(|(_, r)| r.center())
+                .unwrap_or_else(|| panic!("{text}: {texts:?}"))
+        };
+        let mut click = |texts: &[(String, egui::Rect)], text: &str, d: &mut crate::document::Document| {
+            for events in crate::ui::test_support::click(at(texts, text)) {
+                tab_frame(&c, events, d, &mut state);
+            }
+            let mut texts = Vec::new();
+            for _ in 0..2 {
+                texts = tab_frame(&c, Vec::new(), d, &mut state);
+            }
+            texts
+        };
+        let open = click(&texts, kind_label(WidgetKind::AudioTrace), &mut d);
+        for kind in WidgetKind::ALL {
+            assert!(open.iter().any(|(t, _)| t == kind_label(kind)), "{kind:?}: {open:?}");
+            assert!(open.iter().any(|(t, _)| t == kind_summary(kind)), "{kind:?}: {open:?}");
+        }
+        let chosen = click(&open, kind_label(WidgetKind::Lyrics), &mut d);
+        let added = click(&chosen, "Add widget", &mut d);
+        let widget = d.user_value(&KeyPath::parse("wallpaper.widgets[0]")).cloned();
+        assert_eq!(widget.map(|w| toml::to_string(&w).unwrap()).as_deref(), Some("kind = \"lyrics\"\n"));
+        assert!(added.iter().any(|(t, _)| t == SAMPLE_LINE), "{added:?}");
+
+        click(&added, SAMPLE_LINE, &mut d);
+        let position = d.user_value(&KeyPath::parse("wallpaper.widgets[0].position")).cloned();
+        let position = position.and_then(|p| p.as_array().cloned()).unwrap();
+        assert_eq!(position.len(), 2);
+        let y = position[1].as_float().unwrap();
+        assert!((y - 0.82).abs() < 0.05, "clicked on the text at its default height: {y}");
     }
 }

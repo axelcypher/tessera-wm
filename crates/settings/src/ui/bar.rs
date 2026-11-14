@@ -702,12 +702,14 @@ fn lyrics_options(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath) {
              for other songs artist and title (see Without lyrics). Hidden while nothing plays.",
         ),
     );
-    let text = |ctx: &Ctx<'_>, key: &str| ctx.value(&wp.key(key)).and_then(|v| v.as_str().map(str::to_owned));
-    kit::card(ui, |ui| lyrics_rows(ui, ctx, wp, text));
+    kit::card(ui, |ui| lyrics_rows(ui, ctx, wp));
 }
 
-/// The rows of [`lyrics_options`].
-fn lyrics_rows(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, text: impl Fn(&Ctx<'_>, &str) -> Option<String>) {
+/// The rows of the lyrics options (`offset_ms`, `online`, `lyrics_dir`, `reveal`, `fallback`) of
+/// the widget table at `wp`: of a bar widget ([`lyrics_options`]) and of a lyrics widget on the
+/// wallpaper (the same keys with the same defaults).
+pub(crate) fn lyrics_rows(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath) {
+    let text = |ctx: &Ctx<'_>, key: &str| ctx.value(&wp.key(key)).and_then(|v| v.as_str().map(str::to_owned));
     widgets::grid(ui, (wp, "lyrics"), |ui| {
         let p = wp.key("offset_ms");
         let (lo, hi) = tessera_config::bar::LYRICS_OFFSET_RANGE;

@@ -303,6 +303,7 @@ pub const SOURCES: &[(&str, Source)] = &[
     ("bar.icon_font_family", Source::Fonts),
     ("bar.widgets.*.font_family", Source::Fonts),
     ("stackbar.font_family", Source::Fonts),
+    ("wallpaper.widgets[].font_family", Source::Fonts),
     ("bar.widgets.*.path", Source::Drives),
 ];
 
