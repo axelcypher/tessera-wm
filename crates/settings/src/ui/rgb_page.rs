@@ -584,7 +584,11 @@ mod tests {
             error: problem.map(|_| "no cooler found".to_owned()),
             controller: None,
             problem,
-            activity: tessera_rgb::Activity::default(),
+            // A device with a connection has the time of its state (only those can be retried).
+            activity: tessera_rgb::Activity {
+                since: (state != "disabled").then_some(1),
+                ..tessera_rgb::Activity::default()
+            },
         }
     }
 
