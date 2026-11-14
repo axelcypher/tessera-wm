@@ -177,11 +177,31 @@ impl Part {
 /// The paths of the values that differ from the saved file and are shown on `page` (and, with
 /// `sub`, on that subpage).
 pub(crate) fn changed(ctx: &Ctx<'_>, page: Page, sub: Option<&Sub>) -> Vec<KeyPath> {
-    ctx.doc
-        .changes()
+    let mut paths = Vec::new();
+    for p in ctx.doc.changes() {
+        // A table that is new in the file is one change of the document, but its settings may be
+        // on different subpages.
+        match ctx.doc.user_value(&p) {
+            Some(v @ Value::Table(_)) => leaves(v, &p, &mut paths),
+            _ => paths.push(p),
+        }
+    }
+    paths
         .into_iter()
         .filter(|p| Page::for_path(p) == page && (sub.is_none() || page.locate(p, ctx.doc).as_ref() == sub))
         .collect()
+}
+
+/// The settings inside `value` (at `at`): the values that are not tables, and empty tables.
+fn leaves(value: &Value, at: &KeyPath, out: &mut Vec<KeyPath>) {
+    match value {
+        Value::Table(t) if !t.is_empty() => {
+            for (k, v) in t {
+                leaves(v, &at.key(k.as_str()), out);
+            }
+        }
+        _ => out.push(at.clone()),
+    }
 }
 
 /// The number of errors and warnings of `page` (with `sub`: of that subpage).

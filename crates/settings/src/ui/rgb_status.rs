@@ -163,16 +163,16 @@ pub(crate) fn tooltip(name: &str, backend: RgbBackend, live: Option<&LiveDevice>
     tip
 }
 
-/// The sign and colour of a status for the one-line summary on a device's tile: a filled dot
-/// in the status colour, a ring while it connects, a dash while it is disabled (both in the
-/// secondary colour).
-pub(crate) fn mark(view: &View) -> (&'static str, Color32) {
-    let sign = match view.level {
-        Some(Level::Pending) => "○",
-        Some(Level::Off) => "–",
-        _ => "●",
+/// The sign and colour of a reported status for the one-line summary on a device's tile: a
+/// filled dot in the status colour, a ring while it connects, a dash while it is disabled (both
+/// in the secondary colour).
+pub(crate) fn mark(level: Level) -> (&'static str, Color32) {
+    let sign = match level {
+        Level::Pending => "○",
+        Level::Off => "–",
+        Level::Ok | Level::Warning | Level::Error => "●",
     };
-    (sign, view.level.and_then(color).unwrap_or_else(|| theme::palette().weak))
+    (sign, color(level).unwrap_or_else(|| theme::palette().weak))
 }
 
 /// The status of a device on its subpage: the dot and the status in words with where the cause
@@ -295,15 +295,17 @@ mod tests {
         let texts = render(&mut d, &mut device("0"), &live, devices);
         assert!(shows(&texts, "Not found") && shows(&texts, "Retry now"), "{texts:?}");
         assert!(shows_part(&texts, "the device or its settings – not Tessera"), "{texts:?}");
-        // The FX service does not report the second one (yet).
+        assert!(shows(&texts, "no Corsair cooler found"), "the error itself: {texts:?}");
+        // The FX service does not report the second one (yet): nothing to retry.
         let texts = render(&mut d, &mut device("1"), &live, devices);
-        assert!(shows(&texts, text::UNKNOWN), "{texts:?}");
+        assert!(shows(&texts, text::UNKNOWN) && !shows(&texts, text::RETRY), "{texts:?}");
         // The tiles: the status in words.
         let texts = render(&mut d, &mut UiState::default(), &live, devices);
         assert!(shows_part(&texts, "Not found"), "{texts:?}");
         let v = view(None, 0);
-        assert_eq!(mark(&v).0, "●");
-        assert_eq!(v.title, text::UNKNOWN);
+        assert_eq!((v.level, v.title, v.can_retry), (None, text::UNKNOWN, false));
+        assert_eq!(mark(Level::Error), ("●", widgets::error()));
+        assert_eq!(mark(Level::Pending).0, "○");
 
         // A click on "Retry now" queues the retry of that device.
         let egui_ctx = egui::Context::default();

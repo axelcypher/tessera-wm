@@ -147,12 +147,12 @@ abgelegt und begründet die vergebene Note.
   bestanden. P6v15-M1 (Sprung auf `layout.default`) und N1 bis N4 behoben und zusammen mit dem
   Merge des RGB-Status von `dev` (`rgb_status::view`, `panel` auf der Unterseite, `mark` auf der
   Kachel) in Versuch 16 (`88bcf8b`) mit 8.9 nachgeprüft. Die Review-Tests aus Versuch 15 laufen
-  als `ui/review_p6a15.rs`. Offen, beide niedrig: P6v16-N1 (eine Tabelle, die neu in die Datei
-  kommt, meldet `changes()` als einen Pfad: Chip „1 changed“ auf „More options“ nach einer
-  Layout-Schnellwahl ohne `[layout]`, auf General/Daemon fehlt dann der Chip der Unterseite),
-  P6v16-N2 (der Merge-Test prüft den Fehlertext und das fehlende „Retry now“ nicht mehr, toter
-  Zweig in `mark`, kein Suite-Test für den Maximieren-Knopf). Die Tests dazu stehen in
-  `review-tests/phase-6-attempt-16.rs`. Das Verhalten der Titelleiste am echten Bildschirm (Ziehen,
+  als `ui/review_p6a15.rs`. Die beiden niedrigen Befunde von Versuch 16 sind direkt behoben:
+  P6v16-N1 (eine Tabelle, die neu in die Datei kommt, zählt jetzt mit ihren einzelnen
+  Einstellungen, jede auf ihrer Unterseite) und P6v16-N2 (der Test der Geräte-Unterseite prüft
+  wieder den Fehlertext und das fehlende „Retry now“, `mark` nimmt nur noch einen gemeldeten
+  Status); die Tests aus `review-tests/phase-6-attempt-16.rs` laufen als `ui/review_p6a16.rs`
+  (auch der Maximieren-Knopf per Klick und Tastatur). Das Verhalten der Titelleiste am echten Bildschirm (Ziehen,
   Einrasten, Snap-Flyout, Maximieren, Windows 10, Monitore mit anderer Skalierung) prüft der
   Auftraggeber.
 - **Phase 6, Nachtrag Lyrics-Widget und Audio-Trace in den Einstellungen (Versuch 14):** Auf die

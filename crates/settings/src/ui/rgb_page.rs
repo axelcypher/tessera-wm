@@ -467,8 +467,13 @@ fn device_summary(ctx: &Ctx<'_>, device: &Value) -> Vec<Part> {
     match canvas::live_device(ctx, device) {
         Some(live) => {
             let view = rgb_status::view(Some(&live), now);
-            let (sign, color) = rgb_status::mark(&view);
-            parts.push(Part::status(sign, color, view.title));
+            match view.level {
+                Some(level) => {
+                    let (sign, color) = rgb_status::mark(level);
+                    parts.push(Part::status(sign, color, view.title));
+                }
+                None => parts.push(Part::unset(view.title)),
+            }
         }
         None => parts.push(Part::unset("no status")),
     }
