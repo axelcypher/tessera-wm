@@ -1528,7 +1528,7 @@ mod tests {
             texts.iter().find(|(t, _, _)| t == text).map(|(_, c, _)| *c).unwrap_or_else(|| panic!("{text}: {texts:?}"))
         };
         let unset = draw("");
-        assert_eq!(color_of(&unset, "Default (top)"), p.weak);
+        assert_eq!(color_of(&unset, "Default (top)"), p.unset);
         assert_eq!(color_of(&draw("[bar]\nposition = \"bottom\"\n"), "bottom"), p.widget_text);
         let title = shapes(&unset).into_iter().find_map(|s| match s {
             egui::Shape::Text(t) if t.galley.text() == "Colors" => Some(t),

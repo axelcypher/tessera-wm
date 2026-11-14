@@ -3336,6 +3336,7 @@ dependencies = [
  "clap",
  "eframe",
  "image",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tessera-build",

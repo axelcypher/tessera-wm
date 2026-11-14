@@ -1,7 +1,7 @@
-//! The search box of the sidebar: finds the pages and the settings of every page by their label,
+//! The search field of the title bar: finds the pages and the settings of every page by their label,
 //! their key in the file and their description, and jumps to them.
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, RichText, Ui, pos2};
 
 use crate::keypath::KeyPath;
 use crate::schema::{Kind, Node, Schema};
@@ -194,52 +194,69 @@ pub(crate) fn find<'a>(index: &'a [Entry], query: &str) -> Vec<&'a Entry> {
     found.into_iter().map(|(_, _, _, e)| e).collect()
 }
 
-/// The search box and, while it has text, the matches instead of the pages. Returns the entry
-/// that was chosen.
-pub(crate) fn sidebar(ui: &mut Ui, state: &mut UiState, index: &[Entry]) -> Option<Entry> {
+/// The search field of the title bar and, while it has text, the matches in a list that drops
+/// down below it. `crumb` says where an entry is ("Windows › Layout & gaps › Gaps"). Returns the
+/// rectangle of the field (part of the interactive title bar) and the entry that was chosen.
+pub(crate) fn title_bar(
+    ui: &mut Ui,
+    state: &mut UiState,
+    index: &[Entry],
+    crumb: impl Fn(&Entry) -> String,
+) -> (egui::Rect, Option<Entry>) {
     let mut chosen = None;
-    ui.horizontal(|ui| {
-        // Room for the margins of the field and the clear button: the sidebar must not grow.
-        let width = ui.available_width() - if state.search.is_empty() { 8.0 } else { 40.0 };
-        let edit = widgets::field(&mut state.search).hint_text(s::SEARCH_HINT).desired_width(width);
-        let resp = ui.add(edit);
-        if std::mem::take(&mut state.focus_search) {
-            resp.request_focus();
-        }
-        let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-        if resp.lost_focus() && enter {
-            chosen = find(index, &state.search).first().map(|e| (*e).clone());
-        }
-        if (resp.has_focus() || resp.lost_focus()) && escape {
-            state.search.clear();
-        }
-        if !state.search.is_empty() && ui.small_button("✖").on_hover_text(s::SEARCH_CLEAR).clicked() {
-            state.search.clear();
-        }
-    });
-    if state.search.trim().is_empty() {
-        return chosen;
+    let edit = widgets::field(&mut state.search)
+        .hint_text(widgets::unset_text(s::SEARCH_HINT))
+        .desired_width(theme::SEARCH_WIDTH);
+    let resp = ui.add(edit);
+    if std::mem::take(&mut state.focus_search) {
+        resp.request_focus();
     }
-    ui.add_space(theme::GAP_S);
-    let found = find(index, &state.search);
-    if found.is_empty() {
-        ui.label(RichText::new(s::SEARCH_NONE).weak());
+    let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+    if resp.lost_focus() && enter {
+        chosen = find(index, &state.search).first().map(|e| (*e).clone());
     }
-    egui::ScrollArea::vertical().id_salt("search-results").show(ui, |ui| {
-        for e in found.iter().take(MAX_SHOWN) {
-            if result(ui, e).clicked() {
-                chosen = Some((*e).clone());
-            }
-        }
-        if found.len() > MAX_SHOWN {
-            ui.label(RichText::new(s::SEARCH_MORE).small().weak());
-        }
-    });
-    chosen
+    if (resp.has_focus() || resp.lost_focus()) && escape {
+        state.search.clear();
+    }
+    let popup_id = resp.id.with("results");
+    let hovered_before = ui.ctx().memory(|m| m.data.get_temp::<bool>(popup_id)).unwrap_or(false);
+    let show = !state.search.trim().is_empty() && (resp.has_focus() || hovered_before) && chosen.is_none();
+    if show {
+        let width = theme::SEARCH_WIDTH + 160.0;
+        let pos = pos2((resp.rect.right() - width).max(4.0), resp.rect.bottom() + theme::GAP_S);
+        let area = egui::Area::new(popup_id).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(width);
+                let found = find(index, &state.search);
+                if found.is_empty() {
+                    ui.label(widgets::unset_text(s::SEARCH_NONE));
+                }
+                egui::ScrollArea::vertical().id_salt("search-results").max_height(420.0).show(ui, |ui| {
+                    for e in found.iter().take(MAX_SHOWN) {
+                        if result(ui, e, &crumb(e)).clicked() {
+                            chosen = Some((*e).clone());
+                        }
+                    }
+                    if found.len() > MAX_SHOWN {
+                        ui.label(RichText::new(s::SEARCH_MORE).small().weak());
+                    }
+                });
+            });
+        });
+        let hovered = area.response.contains_pointer();
+        ui.ctx().memory_mut(|m| m.data.insert_temp(popup_id, hovered));
+    } else {
+        ui.ctx().memory_mut(|m| m.data.insert_temp(popup_id, false));
+    }
+    if chosen.is_some() {
+        state.search.clear();
+        ui.ctx().memory_mut(|m| m.data.insert_temp(popup_id, false));
+    }
+    (resp.rect, chosen)
 }
 
-/// One match: its label, and below it the page and the key (cut to the width of the sidebar).
-fn result(ui: &mut Ui, e: &Entry) -> egui::Response {
+/// One match: its label, and below it where it is and its key.
+fn result(ui: &mut Ui, e: &Entry, crumb: &str) -> egui::Response {
     let background = ui.painter().add(egui::Shape::Noop);
     let resp = ui
         .scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| {
@@ -257,14 +274,13 @@ fn result(ui: &mut Ui, e: &Entry) -> egui::Response {
                 );
             }
             ui.add(egui::Label::new(label).selectable(false).wrap());
-            let key = if e.key.is_empty() { "page" } else { &e.key };
-            let place = RichText::new(format!("{} · {key}", e.page.title())).small().weak();
-            ui.add(egui::Label::new(place).selectable(false).truncate());
+            let place = if e.key.is_empty() { crumb.to_owned() } else { format!("{crumb} · {}", e.key) };
+            ui.add(egui::Label::new(RichText::new(place).small().weak()).selectable(false).truncate());
         })
         .response;
     if resp.hovered() {
-        let fill = ui.visuals().widgets.hovered.weak_bg_fill;
-        ui.painter().set(background, egui::epaint::RectShape::filled(resp.rect.expand(2.0), 3.0, fill));
+        let fill = theme::palette().surface_hover;
+        ui.painter().set(background, egui::epaint::RectShape::filled(resp.rect.expand(2.0), 4.0, fill));
     }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if e.description.trim().is_empty() { resp } else { resp.on_hover_text(e.description.trim()) }

@@ -559,36 +559,12 @@ fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Packa
     }
 }
 
-/// The tabs of the RGB page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum RgbTab {
-    /// On/off, source, effect, the device list.
-    #[default]
-    Lighting,
-    /// The devices on the canvas of the monitors.
-    Layout,
-}
-
 pub(crate) fn rgb(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     widgets::page_title(
         ui,
         s::PAGE_RGB,
         Some("RGB devices (OpenRGB, WLED, QMK, Roccat, Corsair, …), their effect and where they are. See docs/rgb.md."),
     );
-    // A problem picked from the list (or a search hit) opens the tab that lists every key.
-    if ctx.state.highlight.as_ref().is_some_and(|h| h.starts_with(&KeyPath::parse("rgb"))) {
-        ctx.state.rgb_tab = RgbTab::Lighting;
-    }
-    ui.horizontal(|ui| {
-        for (tab, label) in [(RgbTab::Lighting, "Lighting"), (RgbTab::Layout, "Device layout")] {
-            ui.selectable_value(&mut ctx.state.rgb_tab, tab, RichText::new(label).strong());
-        }
-    });
-    ui.separator();
-    if ctx.state.rgb_tab == RgbTab::Layout {
-        super::device_layout::editor(ui, ctx);
-        return;
-    }
     request_packages(ui, ctx);
     let rgb = KeyPath::parse("rgb");
     request_controllers(ctx, &rgb);
@@ -624,7 +600,24 @@ pub(crate) fn rgb(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         );
     }
     generic::section(ui, ctx, &rgb, &["enabled", "source", "effect", "effect_params", "devices"]);
+}
+
+/// RGB › Devices: the devices with their backend, LED layout and placement.
+pub(crate) fn devices(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    widgets::page_title(ui, s::PAGE_DEVICES, Some("The RGB devices Tessera lights, each with its backend."));
+    let rgb = KeyPath::parse("rgb");
+    request_controllers(ctx, &rgb);
     super::device_layout::lighting_devices(ui, ctx);
+}
+
+/// RGB › Device layout: the devices on the canvas of the monitors.
+pub(crate) fn device_layout(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    widgets::page_title(
+        ui,
+        s::PAGE_DEVICE_LAYOUT,
+        Some("Arrange the devices over the monitors, so that the effects match the wallpaper."),
+    );
+    super::device_layout::editor(ui, ctx);
 }
 
 /// Asks the FX service once for the OpenRGB controllers it found (the `match` of OpenRGB
@@ -787,6 +780,7 @@ mod tests {
         let texts = render(&mut d, &mut state, &live, rgb);
         assert!(shows_part(&texts, "Effect parameters (pulse)"), "{texts:?}");
         assert_eq!(state.actions.iter().filter(|a| is_preview(a)).count(), 1, "asked once");
+        let texts = render(&mut d, &mut UiState::default(), &live, devices);
         assert!(shows(&texts, "1: ram (OpenRGB)") && shows(&texts, "New device:"), "{texts:?}");
         // The built-in default of the effect is not "set": nothing is listed as not used.
         // (A jump to `rgb.fps` opens the section on "All settings".)
@@ -876,8 +870,8 @@ mod tests {
                 found
             };
             let unset = colours("");
-            assert!(all(&unset, "0.25").iter().all(|c| *c == p.weak), "{theme:?}: unset parameters");
-            assert!(all(&unset, GLOBAL_SPANS[0].0).iter().all(|c| *c == p.weak), "{theme:?}: unset span");
+            assert!(all(&unset, "0.25").iter().all(|c| *c == p.unset), "{theme:?}: unset parameters");
+            assert!(all(&unset, GLOBAL_SPANS[0].0).iter().all(|c| *c == p.unset), "{theme:?}: unset span");
             let set = colours("[wallpaper]\nspan = false\n[wallpaper.params.aurora]\nspeed = 0.25\nglow = 0.25\n");
             assert!(all(&set, "0.25").iter().all(|c| *c == p.widget_text), "{theme:?}: set parameters");
             assert!(all(&set, GLOBAL_SPANS[0].0).iter().all(|c| *c == p.widget_text), "{theme:?}: set span");

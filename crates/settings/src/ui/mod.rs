@@ -9,6 +9,7 @@
 mod advanced;
 mod app_icons;
 mod bar;
+mod chrome;
 mod custom_layout;
 mod desktop_icons;
 mod device_layout;
@@ -16,6 +17,7 @@ mod fx;
 mod generic;
 mod hotkeys_page;
 mod import;
+mod kit;
 mod monitor_list;
 mod monitors;
 mod pages;
@@ -48,9 +50,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText, Ui};
 
-use crate::backend::config as adapter;
 use crate::backend::ipc::DaemonStatus;
-use crate::document::{Document, Origin};
+use crate::document::Document;
 use crate::raw_text::{self, PendingText, RawText, SavePlan};
 use crate::session_end::SessionEnd;
 use crate::storage::{DiskState, StorageError};
@@ -183,8 +184,16 @@ struct App {
     community_wait: Option<(u64, Instant)>,
     /// When to ask for the status of the desktop icons (while their tab is shown).
     icons_refresh: desktop_icons::StatusRefresh,
-    /// Asks for the status of the updates while the Daemon page is shown.
+    /// Asks for the status of the updates while the Updates page is shown.
     update_refresh: desktop_icons::StatusRefresh,
+    /// The application icon of the title bar (loaded in the first frame).
+    icon_texture: Option<egui::TextureHandle>,
+    /// The pages shown last, newest first (an area's tab opens the page last shown of it).
+    last_pages: Vec<Page>,
+    /// The custom title bar that replaces the caption of the window (`None`: the window keeps
+    /// the Windows title bar).
+    #[cfg(windows)]
+    titlebar: Option<crate::platform::titlebar::TitleBar>,
     /// Requests of installers to close the window ([`crate::session_end`]).
     session_end: Arc<SessionEnd>,
     /// The close requested now comes from an installer (it was told yes with the state of an
@@ -221,7 +230,12 @@ pub(crate) fn status_badge(ui: &mut Ui, live: &Live) {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, startup: Startup) -> Self {
         let autostart = crate::autostart::Autostart::for_file(&startup.path);
-        let app = Self::create(&cc.egui_ctx, startup, autostart);
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut app = Self::create(&cc.egui_ctx, startup, autostart);
+        #[cfg(windows)]
+        {
+            app.titlebar = chrome::install_title_bar(cc);
+        }
         // Segoe UI Variable (or Segoe UI), Segoe UI Semibold and Cascadia Mono from the Windows
         // font folder, read once (after `create`, which sets the built-in fonts); the built-in
         // fonts without them.
@@ -271,6 +285,10 @@ impl App {
             community_wait: None,
             icons_refresh: desktop_icons::StatusRefresh::default(),
             update_refresh: desktop_icons::StatusRefresh::default(),
+            icon_texture: None,
+            last_pages: vec![page],
+            #[cfg(windows)]
+            titlebar: None,
             session_end,
             installer_close: false,
         };
@@ -309,11 +327,15 @@ impl App {
         }
     }
 
-    /// Shows `page`, scrolled to `target` (a setting or a section).
+    /// Shows `page`, scrolled to `target` (a setting or a section): the subpage that shows it is
+    /// opened, or the page itself without a target.
     fn jump(&mut self, page: Page, target: Option<crate::keypath::KeyPath>) {
         self.page = page;
+        self.state.sub = target.as_ref().and_then(|t| page.locate(t, &self.doc));
         self.state.highlight = target;
         self.state.highlight_frames = 0;
+        self.last_pages.retain(|p| *p != page);
+        self.last_pages.insert(0, page);
     }
 
     /// A notice about the outcome of saving; it replaces the previous one.
@@ -551,7 +573,7 @@ impl App {
 
     /// Asks for the status of the updates while the Daemon page is shown.
     fn update_tick(&mut self, ctx: &egui::Context) {
-        let shown = self.page == Page::Daemon && self.live.running();
+        let shown = self.page == Page::Updates && self.live.running();
         match self.update_refresh.poll(shown, Instant::now()) {
             desktop_icons::Refresh::Ask => self.worker.send(Job::UpdateStatus),
             desktop_icons::Refresh::After(wait) => ctx.request_repaint_after(wait),
@@ -743,6 +765,14 @@ impl App {
         if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F))) {
             self.state.focus_search = true;
         }
+        // Back from a subpage to its page: Alt+Left or the back button of the mouse.
+        let back = ctx.input_mut(|i| {
+            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::ALT, Key::ArrowLeft))
+                || i.pointer.button_clicked(egui::PointerButton::Extra1)
+        });
+        if back {
+            self.state.sub = None;
+        }
         let no_focus = ctx.memory(|m| m.focused().is_none());
         if no_focus && self.state.capture.is_none() {
             if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z))) {
@@ -800,100 +830,6 @@ impl App {
         unsaved_input(&self.doc, &self.raw, &self.state)
     }
 
-    fn top_bar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.menu_button(s::MENU_FILE, |ui| {
-                if ui.button(s::OPEN_CONFIG_FOLDER).clicked() {
-                    let dir = self.path.parent().map_or_else(adapter::config_dir, std::path::Path::to_path_buf);
-                    self.state.actions.push(Action::OpenPath(dir));
-                    ui.close();
-                }
-                if ui.button(s::OPEN_LOGS).clicked() {
-                    self.state.actions.push(Action::OpenPath(adapter::log_dir()));
-                    ui.close();
-                }
-                if ui.button(s::IMPORT_KOMOREBI).clicked() {
-                    self.state.actions.push(Action::OpenImport);
-                    ui.close();
-                }
-                if ui.button(s::RELOAD_FROM_DISK).on_hover_text(s::RELOAD_FROM_DISK_HINT).clicked() {
-                    if self.doc.is_dirty() || self.raw.has_unapplied() {
-                        self.dialog = Some(Dialog::ConfirmReload);
-                    } else {
-                        self.reload_from_disk();
-                    }
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button(s::QUIT).clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                    ui.close();
-                }
-            });
-            ui.separator();
-            let typed = self.raw.has_unapplied();
-            let dirty = self.doc.is_dirty();
-            let errors = self.doc.problems().has_errors();
-            let (undo, redo) = self.doc.history();
-            if ui.add_enabled(undo, egui::Button::new(s::UNDO)).on_hover_text(s::UNDO_HINT).clicked() {
-                self.doc.undo();
-            }
-            if ui.add_enabled(redo, egui::Button::new(s::REDO)).on_hover_text(s::REDO_HINT).clicked() {
-                self.doc.redo();
-            }
-            ui.separator();
-            let name = self
-                .path
-                .file_name()
-                .map_or_else(|| self.path.display().to_string(), |n| n.to_string_lossy().into_owned());
-            ui.label(RichText::new(name).weak())
-                .on_hover_text(format!("The edited configuration file:\n{}", self.path.display()));
-            if !self.doc.disk().exists() {
-                ui.label(RichText::new(s::NEW_FILE).italics());
-            } else if typed && !dirty {
-                ui.label(RichText::new(s::UNSAVED).color(widgets::warning())).on_hover_text(s::RAW_UNAPPLIED);
-            } else if dirty {
-                ui.label(RichText::new(s::UNSAVED).color(widgets::warning()))
-                    .on_hover_text(format!("{} changed value(s)", self.doc.changes().len()));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let running = self.live.running();
-                if ui.add_enabled(running, egui::Button::new(s::STOP)).on_hover_text(s::STOP_HINT).clicked() {
-                    self.worker.send(Job::StopDaemon);
-                }
-                if ui.add_enabled(!running, egui::Button::new(s::START)).on_hover_text(s::START_HINT).clicked() {
-                    self.worker.send(Job::StartDaemon { config: self.config_arg.clone() });
-                }
-                status_badge(ui, &self.live);
-                // Save (primary) and Discard (ghost) at the right, only when there is something
-                // to save or discard (Scry); Ctrl+S, Undo and closing behave as before.
-                let pending = typed || dirty || self.doc.origin() != Origin::Disk;
-                if !(pending || self.saving) {
-                    return;
-                }
-                ui.separator();
-                // Typed text of the TOML editor is checked when saving (it may also fix the errors).
-                let can_save = !self.saving && self.load_error.is_none() && (typed || (!errors && pending));
-                let save = widgets::primary_button(ui, can_save, s::SAVE);
-                let save = if errors {
-                    save.on_disabled_hover_text(s::SAVE_BLOCKED)
-                } else {
-                    save.on_hover_text(s::SAVE_HINT)
-                };
-                if save.clicked() {
-                    let ctx = ui.ctx().clone();
-                    self.save(&ctx, PendingText::Include);
-                }
-                if self.saving {
-                    ui.spinner();
-                }
-                if (dirty || typed) && widgets::ghost_button(ui, s::DISCARD).on_hover_text(s::DISCARD_HINT).clicked() {
-                    self.worker.send(Job::Read { path: self.path.clone(), reason: ReadReason::Reload });
-                }
-            });
-        });
-    }
-
     fn page_counts(&self, page: Page) -> (usize, usize) {
         let mut counts = (0, 0);
         for p in self.doc.problems().all() {
@@ -906,46 +842,6 @@ impl App {
             }
         }
         counts
-    }
-
-    /// The search box, and below it the pages in their groups (or, while searching, the matches).
-    fn sidebar(&mut self, ui: &mut Ui, has_other: bool) {
-        ui.add_space(theme::GAP_L);
-        if let Some(found) = search::sidebar(ui, &mut self.state, &self.search_index) {
-            let target = (!found.target.is_root()).then_some(found.target);
-            self.jump(found.page, target);
-        }
-        if !self.state.search.trim().is_empty() {
-            return;
-        }
-        // Navigation entries follow each other closely (Scry: 2 px).
-        ui.spacing_mut().item_spacing.y = theme::NAV_SPACING;
-        for (group, pages) in Page::GROUPS {
-            ui.add_space(theme::NAV_GROUP_GAP);
-            ui.label(RichText::new(group.to_uppercase()).small().weak());
-            ui.add_space(theme::GAP_XS);
-            for &page in pages {
-                if page == Page::Other && !has_other {
-                    continue;
-                }
-                let (errors, warnings) = self.page_counts(page);
-                let raw = page == Page::Advanced && self.raw.has_unapplied();
-                // The number of findings as a pill: red for errors, else amber for warnings.
-                let count = match (errors, warnings) {
-                    (0, 0) => None,
-                    (0, w) => Some((w.to_string(), widgets::warning())),
-                    (e, _) => Some((e.to_string(), widgets::error())),
-                };
-                let pill = count.as_ref().map(|(n, c)| (n.as_str(), *c));
-                let mark = raw.then(|| ("⏺", widgets::warning()));
-                let text_color = (errors > 0).then(widgets::error);
-                let resp = widgets::nav_item(ui, self.page == page, page.title(), text_color, pill, mark);
-                let resp = if raw { resp.on_hover_text(s::RAW_UNAPPLIED) } else { resp };
-                if resp.clicked() {
-                    self.jump(page, None);
-                }
-            }
-        }
     }
 
     fn problems_panel(&mut self, ui: &mut Ui) {
@@ -1104,6 +1000,8 @@ impl App {
             | Page::Bar
             | Page::Wallpaper
             | Page::Rgb
+            | Page::Devices
+            | Page::DeviceLayout
             | Page::All
             | Page::Other
                 if self.live.running() && self.live.snapshot.is_none() =>
@@ -1126,13 +1024,14 @@ impl App {
         }
         // The recognised USB devices for the `match` of USB RGB devices: listed again on every visit
         // of the RGB page (a device may have been plugged in), once for the generic pages.
-        if (self.page == Page::Rgb || (matches!(self.page, Page::All | Page::Other) && self.live.usb_devices.is_none()))
+        if (matches!(self.page, Page::Rgb | Page::Devices)
+            || (matches!(self.page, Page::All | Page::Other) && self.live.usb_devices.is_none()))
             && !self.live.usb_pending
         {
             self.live.usb_pending = true;
             self.worker.send(Job::UsbDevices);
         }
-        if matches!(self.page, Page::Wallpaper | Page::Rgb | Page::All | Page::Other)
+        if matches!(self.page, Page::Wallpaper | Page::Rgb | Page::Devices | Page::All | Page::Other)
             && !self.live.packages_pending
             && !self.live.packages_loaded
         {
@@ -1154,9 +1053,13 @@ impl App {
         }
         let page = self.page;
         let config_arg = self.config_arg.clone();
+        let sub = self.state.sub.clone();
         // The pages stay editable while a save is in flight: `Document::saved` keeps edits made
-        // meanwhile.
-        egui::ScrollArea::vertical().id_salt(page.name()).auto_shrink([false, false]).show(ui, |ui| {
+        // meanwhile. Every subpage starts at the top.
+        egui::ScrollArea::vertical().id_salt((page.name(), sub)).auto_shrink([false, false]).show(ui, |ui| {
+            if !page.wide() {
+                ui.set_max_width(theme::CONTENT_MAX_WIDTH);
+            }
             let mut ctx = Ctx { doc: &mut self.doc, state: &mut self.state, live: &self.live };
             match page {
                 Page::General => pages::general(ui, &mut ctx),
@@ -1168,7 +1071,10 @@ impl App {
                 Page::Bar => bar::page(ui, &mut ctx),
                 Page::Wallpaper => fx::wallpaper(ui, &mut ctx),
                 Page::Rgb => fx::rgb(ui, &mut ctx),
+                Page::Devices => fx::devices(ui, &mut ctx),
+                Page::DeviceLayout => fx::device_layout(ui, &mut ctx),
                 Page::Daemon => pages::daemon(ui, &mut ctx, config_arg.as_deref(), &self.autostart),
+                Page::Updates => updates::page(ui, &mut ctx),
                 Page::Other => pages::other(ui, &mut ctx),
                 Page::All => pages::all(ui, &mut ctx),
                 Page::Advanced => advanced::page(ui, &mut ctx, &mut self.raw),
@@ -1368,6 +1274,13 @@ impl eframe::App for App {
     /// A save in progress is written completely before the application exits.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.worker.finish();
+        // The window goes away with the process: dropping the title bar first would give the
+        // window its Windows caption back for a moment. The subclass releases its data itself
+        // when the window is destroyed.
+        #[cfg(windows)]
+        if let Some(titlebar) = self.titlebar.take() {
+            std::mem::forget(titlebar);
+        }
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -1387,16 +1300,22 @@ impl eframe::App for App {
             let c = Ctx { doc: &mut self.doc, state: &mut self.state, live: &self.live };
             !pages::uncovered_sections(&c).is_empty()
         };
-        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-            ui.add_space(theme::GAP_S);
-            self.top_bar(ui);
-            ui.add_space(theme::GAP_XS);
-        });
-        egui::TopBottomPanel::bottom("problems").resizable(false).show(ctx, |ui| self.problems_panel(ui));
-        egui::SidePanel::left("pages")
-            .resizable(false)
-            .exact_width(theme::SIDEBAR_WIDTH)
-            .show(ctx, |ui| self.sidebar(ui, has_other));
+        let bar = egui::Frame::new().fill(theme::palette().bg);
+        let frame = self.frame_state();
+        let rects = egui::TopBottomPanel::top("title-bar")
+            .frame(bar)
+            .exact_height(theme::TITLE_BAR_HEIGHT)
+            .show_separator_line(false)
+            .show(ctx, |ui| self.title_bar(ui, frame))
+            .inner;
+        self.report_title_bar(ctx, &rects);
+        egui::TopBottomPanel::top("page-tabs")
+            .frame(bar)
+            .exact_height(theme::TAB_ROW_HEIGHT)
+            .show_separator_line(false)
+            .show(ctx, |ui| self.tab_row(ui, has_other));
+        let status = egui::Frame::new().fill(theme::palette().bg).inner_margin(egui::Margin::symmetric(14, 2));
+        egui::TopBottomPanel::bottom("problems").frame(status).resizable(false).show(ctx, |ui| self.problems_panel(ui));
         let content = egui::Frame::central_panel(&ctx.style()).inner_margin(theme::CONTENT_MARGIN);
         let page = egui::CentralPanel::default().frame(content).show(ctx, |ui| self.central(ui)).response.rect;
         self.toasts(ctx, page);

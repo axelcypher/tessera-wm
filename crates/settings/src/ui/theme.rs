@@ -1,17 +1,22 @@
-//! The look of the settings app in the light and the dark theme, in one place: colours, the
+//! The look of the settings app in the dark and the light theme, in one place: colours, the
 //! font, corner radii, spacing and the form elements (text fields, combo boxes, buttons,
-//! check boxes).
+//! check boxes, switches).
 //!
-//! The look follows Scry's settings window (its design tokens `ui/src/styles/base.css` and
-//! `ui/src/settings/settings.css`): the same colours, accent (`#7c5cff`), font (Segoe UI Variable
-//! Text) and corner radii (8 px for widgets and cards, 12 px for windows), but more compact: rows
-//! of about 32 px instead of 52 px and gaps of 4–6 px instead of 8 px. `docs/settings.md` lists
-//! every token with the value used here.
+//! The colours are the monochrome scheme the client chose (14.11.2026): a near-black page,
+//! cards and tiles one step lighter with a faint edge, white as the only accent (the outline of
+//! a selected tile, a switch that is on, the underline of the open tab, the fill of **Save**),
+//! and muted status colours. The light theme mirrors it (white cards on a light grey page, black
+//! as the accent). `docs/settings.md` lists every colour.
+//!
+//! Text has four levels that look different at a glance: normal text ([`Palette::text`]),
+//! secondary text for help and descriptions ([`Palette::weak`]), values that are not set and
+//! placeholders in grey italics ([`Palette::unset`]), and links ([`Palette::link`], underlined,
+//! with an arrow).
 //!
 //! Every text colour has a contrast of at least 4.5:1 (WCAG 2, level AA) against the backgrounds
-//! it is drawn on (the page, a text field, a combo box or button, a selected entry), and the text
-//! of a disabled widget at least 3:1 (the test `text_has_enough_contrast_in_both_themes`). Where
-//! a Scry colour misses that, a darker or lighter shade of it is used (see [`DARK`], [`LIGHT`]).
+//! it is drawn on (the page, a card, a text field, a combo box or button, a tile under the
+//! pointer), and the text of a disabled widget at least 3:1 (the test
+//! `text_has_enough_contrast_in_both_themes`).
 //!
 //! Combo boxes, text fields ([`super::widgets::field`]), drag values, sliders, buttons and
 //! check boxes have the same height ([`INPUT_HEIGHT`]).
@@ -29,112 +34,112 @@ use eframe::egui::{
     TextStyle, Theme, Vec2, epaint,
 };
 
-/// The colours of one theme (Scry's tokens; translucent ones mixed over the page).
+/// The colours of one theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Palette {
-    /// The page, the sidebar and the toolbar (`--bg-solid`).
+    /// The page, the title bar and the tab rows.
     pub bg: Color32,
-    /// Cards: list entries, groups of fields (`--surface`).
+    /// Cards and tiles: groups of fields, list entries, the tiles of a page.
     pub surface: Color32,
-    /// A navigation entry under the pointer (`--surface-hover`).
+    /// A tile, tab or list entry under the pointer.
     pub surface_hover: Color32,
-    /// Lines: separators, the edges of cards and panels (`--border`).
+    /// Lines: the edges of cards and tiles, separators.
     pub border: Color32,
-    /// The background of the open page in the navigation and of selected entries
-    /// (`--selected`: the accent at 22 % in the dark and 16 % in the light theme).
+    /// Stronger lines: the edge of a tile under the pointer, the line below the tab rows.
+    pub border_strong: Color32,
+    /// The background of selected entries (a selected app, a selected widget, a chosen tile).
     pub selected: Color32,
-    /// The accent as a fill: a ticked check box (`--accent`).
+    /// The accent as a fill: a ticked check box, a switch that is on.
     pub accent: Color32,
-    /// The accent as text and lines: links, the focus outline, the text of a selected entry. The
-    /// accent itself has too little contrast for text (3.5:1 on a dark text field, 4.3:1 on a
-    /// light one), so this is a lighter (dark theme) or darker (light theme) shade of it.
+    /// The accent as lines: the outline of a selected tile, the focus outline, the underline of
+    /// the open tab.
     pub accent_fg: Color32,
-    /// The fill of the primary button (**Save**). Scry's accent with white text has 4.35:1, so a
-    /// slightly darker shade.
+    /// The fill of the primary button (**Save**).
     pub primary: Color32,
     /// The fill of the primary button under the pointer.
     pub primary_hover: Color32,
-    /// Text on [`Self::accent`] and [`Self::primary`] (`--accent-text`).
+    /// Text and marks on [`Self::accent`] and [`Self::primary`].
     pub on_accent: Color32,
-    /// Normal text (labels, values; `--text`).
+    /// Normal text (titles, labels, values).
     pub text: Color32,
     /// The text of buttons and combo boxes.
     pub widget_text: Color32,
-    /// Weak text: hints, ⓘ, "not set", placeholders of text fields, the other entries of the
-    /// navigation (`--text-dim`, 62 % of the text). Scry's fainter colour of placeholders
-    /// (`--text-faint`, 40 % / 42 %) has only 3.1:1 (dark) and 2.8:1 (light) on a text field; it
-    /// would need 57 % / 63 % for 4.5:1, practically this colour, and egui has one weak colour,
-    /// so placeholders use this one.
+    /// Secondary text: help lines, descriptions, the summaries on tiles, tabs that are not open.
     pub weak: Color32,
-    /// Errors (`--error`).
+    /// Values that are not set and the placeholders of text fields, drawn in italics so that
+    /// they differ from the secondary text. The client chose `#8a8a8a`; that has 4.497:1 on a
+    /// tile under the pointer, so the dark theme uses `#8b8b8b` (4.56:1).
+    pub unset: Color32,
+    /// Errors.
     pub error: Color32,
-    /// Warnings (and "not in the list", "Set, but not used"; `--warning`).
+    /// Warnings (and "not in the list", "Set, but not used").
     pub warning: Color32,
-    /// Success (`--ok`).
+    /// Success.
     pub ok: Color32,
-    /// Information (`--info`).
+    /// Information.
     pub info: Color32,
-    /// Links.
+    /// Links (underlined, with an arrow).
     pub link: Color32,
-    /// The shadow of dialogs (`--shadow`).
+    /// The shadow of dialogs and menus.
     pub shadow: Color32,
 }
 
-/// The dark theme.
+/// The dark theme: the monochrome scheme.
 pub(crate) const DARK: Palette = Palette {
-    bg: Color32::from_rgb(0x1c, 0x1c, 0x20),
-    surface: Color32::from_rgb(0x27, 0x27, 0x2b),
-    surface_hover: Color32::from_rgb(0x2e, 0x2e, 0x32),
-    border: Color32::from_rgb(0x30, 0x30, 0x34),
-    selected: Color32::from_rgb(0x31, 0x2a, 0x51),
+    bg: Color32::from_rgb(0x16, 0x16, 0x16),
+    surface: Color32::from_rgb(0x1d, 0x1d, 0x1d),
+    surface_hover: Color32::from_rgb(0x24, 0x24, 0x24),
+    border: Color32::from_rgb(0x2a, 0x2a, 0x2a),
+    border_strong: Color32::from_rgb(0x33, 0x33, 0x33),
+    selected: Color32::from_rgb(0x24, 0x24, 0x24),
     accent: ACCENT,
-    accent_fg: Color32::from_rgb(0xa9, 0x96, 0xff),
-    primary: Color32::from_rgb(0x6a, 0x4b, 0xf0),
-    primary_hover: Color32::from_rgb(0x73, 0x54, 0xf7),
-    on_accent: Color32::WHITE,
-    text: Color32::from_rgb(0xf2, 0xf2, 0xf5),
-    widget_text: Color32::from_rgb(0xf2, 0xf2, 0xf5),
-    weak: Color32::from_rgb(0xa1, 0xa1, 0xa4),
-    error: Color32::from_rgb(0xf8, 0x71, 0x71),
-    warning: Color32::from_rgb(0xfb, 0xbf, 0x24),
-    ok: Color32::from_rgb(0x4a, 0xde, 0x80),
-    info: Color32::from_rgb(0x60, 0xa5, 0xfa),
-    link: Color32::from_rgb(0xa9, 0x96, 0xff),
-    shadow: Color32::from_black_alpha(115),
+    accent_fg: ACCENT,
+    primary: ACCENT,
+    primary_hover: Color32::from_rgb(0xf5, 0xf5, 0xf5),
+    on_accent: Color32::from_rgb(0x16, 0x16, 0x16),
+    text: Color32::from_rgb(0xed, 0xed, 0xed),
+    widget_text: Color32::from_rgb(0xed, 0xed, 0xed),
+    weak: Color32::from_rgb(0x9a, 0x9a, 0x9a),
+    unset: Color32::from_rgb(0x8b, 0x8b, 0x8b),
+    error: Color32::from_rgb(0xe0, 0x7a, 0x7a),
+    warning: Color32::from_rgb(0xd6, 0xb2, 0x5e),
+    ok: Color32::from_rgb(0x7f, 0xbf, 0x8f),
+    info: Color32::from_rgb(0x8f, 0xa8, 0xc8),
+    link: Color32::from_rgb(0xd4, 0xd4, 0xd4),
+    shadow: Color32::from_black_alpha(140),
 };
 
-/// The light theme. On a card (Scry's 4 % black, `#f0f0f2`) some of Scry's colours have less
-/// than 4.5:1, so they are darkened just enough: success `#16a34a` (2.9:1) to `#117e39`, error
-/// `#dc2626` (4.2:1) to `#d42525`, warning `#b45309` (4.4:1) to `#b15209` and weak text
-/// `#6e6e70` (4.49:1) to `#6d6d6f`.
+/// The light theme: the monochrome scheme mirrored (white cards on a light grey page, black as
+/// the accent).
 pub(crate) const LIGHT: Palette = Palette {
-    bg: Color32::from_rgb(0xfa, 0xfa, 0xfc),
-    surface: Color32::from_rgb(0xf0, 0xf0, 0xf2),
-    surface_hover: Color32::from_rgb(0xeb, 0xeb, 0xed),
-    border: Color32::from_rgb(0xe4, 0xe4, 0xe5),
-    selected: Color32::from_rgb(0xe6, 0xe1, 0xfc),
-    accent: ACCENT,
-    accent_fg: Color32::from_rgb(0x5b, 0x3a, 0xe0),
-    primary: Color32::from_rgb(0x6a, 0x4b, 0xf0),
-    primary_hover: Color32::from_rgb(0x73, 0x54, 0xf7),
+    bg: Color32::from_rgb(0xf5, 0xf5, 0xf5),
+    surface: Color32::WHITE,
+    surface_hover: Color32::from_rgb(0xee, 0xee, 0xee),
+    border: Color32::from_rgb(0xe3, 0xe3, 0xe3),
+    border_strong: Color32::from_rgb(0xcc, 0xcc, 0xcc),
+    selected: Color32::from_rgb(0xee, 0xee, 0xee),
+    accent: Color32::from_rgb(0x1f, 0x1f, 0x1f),
+    accent_fg: Color32::from_rgb(0x1f, 0x1f, 0x1f),
+    primary: Color32::from_rgb(0x1f, 0x1f, 0x1f),
+    primary_hover: Color32::from_rgb(0x3a, 0x3a, 0x3a),
     on_accent: Color32::WHITE,
-    text: Color32::from_rgb(0x18, 0x18, 0x1b),
-    widget_text: Color32::from_rgb(0x18, 0x18, 0x1b),
-    weak: Color32::from_rgb(0x6d, 0x6d, 0x6f),
-    error: Color32::from_rgb(0xd4, 0x25, 0x25),
-    warning: Color32::from_rgb(0xb1, 0x52, 0x09),
-    ok: Color32::from_rgb(0x11, 0x7e, 0x39),
-    info: Color32::from_rgb(0x25, 0x63, 0xeb),
-    link: Color32::from_rgb(0x5b, 0x3a, 0xe0),
-    shadow: Color32::from_black_alpha(46),
+    text: Color32::from_rgb(0x16, 0x16, 0x16),
+    widget_text: Color32::from_rgb(0x16, 0x16, 0x16),
+    weak: Color32::from_rgb(0x5c, 0x5c, 0x5c),
+    unset: Color32::from_rgb(0x6a, 0x6a, 0x6a),
+    error: Color32::from_rgb(0xb3, 0x3a, 0x3a),
+    warning: Color32::from_rgb(0x85, 0x60, 0x0e),
+    ok: Color32::from_rgb(0x2e, 0x74, 0x42),
+    info: Color32::from_rgb(0x3b, 0x5d, 0x8a),
+    link: Color32::from_rgb(0x2b, 0x2b, 0x2b),
+    shadow: Color32::from_black_alpha(40),
 };
 
-/// Scry's accent (`--accent`).
-pub(crate) const ACCENT: Color32 = Color32::from_rgb(0x7c, 0x5c, 0xff);
+/// The accent of the dark theme: white, slightly dimmed.
+pub(crate) const ACCENT: Color32 = Color32::from_rgb(0xe6, 0xe6, 0xe6);
 
 // ---------------------------------------------------------------------------------------------
-// Form elements: everything about text fields, combo boxes, buttons and check boxes is here
-// (Scry's `--field*` and `--chevron`).
+// Form elements: everything about text fields, combo boxes, buttons and check boxes is here.
 // ---------------------------------------------------------------------------------------------
 
 /// The colours of the form elements of one theme.
@@ -157,22 +162,22 @@ pub(crate) struct Form {
 
 /// The form elements in the dark theme.
 pub(crate) const DARK_FORM: Form = Form {
-    fill: Color32::from_rgb(0x26, 0x26, 0x2b),
-    fill_hover: Color32::from_rgb(0x37, 0x37, 0x3c),
-    fill_active: Color32::from_rgb(0x3e, 0x3e, 0x43),
-    border: Color32::from_rgb(0x44, 0x44, 0x49),
-    border_hover: Color32::from_rgb(0x5e, 0x5e, 0x62),
-    chevron: Color32::from_rgb(0xc8, 0xc8, 0xd0),
+    fill: Color32::from_rgb(0x1a, 0x1a, 0x1a),
+    fill_hover: Color32::from_rgb(0x24, 0x24, 0x24),
+    fill_active: Color32::from_rgb(0x2c, 0x2c, 0x2c),
+    border: Color32::from_rgb(0x38, 0x38, 0x38),
+    border_hover: Color32::from_rgb(0x55, 0x55, 0x55),
+    chevron: Color32::from_rgb(0xb8, 0xb8, 0xb8),
 };
 
 /// The form elements in the light theme.
 pub(crate) const LIGHT_FORM: Form = Form {
     fill: Color32::WHITE,
     fill_hover: Color32::from_rgb(0xf0, 0xf0, 0xf0),
-    fill_active: Color32::from_rgb(0xe6, 0xe6, 0xe8),
-    border: Color32::from_rgb(0xd6, 0xd6, 0xd6),
-    border_hover: Color32::from_rgb(0xb2, 0xb2, 0xb2),
-    chevron: Color32::from_rgb(0x52, 0x52, 0x5b),
+    fill_active: Color32::from_rgb(0xe6, 0xe6, 0xe6),
+    border: Color32::from_rgb(0xcf, 0xcf, 0xcf),
+    border_hover: Color32::from_rgb(0xa6, 0xa6, 0xa6),
+    chevron: Color32::from_rgb(0x52, 0x52, 0x52),
 };
 
 /// The height of every input widget: combo boxes, text fields, drag values, sliders, buttons,
@@ -246,6 +251,46 @@ pub(crate) const GAP_S: f32 = 4.0;
 pub(crate) const GAP_M: f32 = 6.0;
 pub(crate) const GAP_L: f32 = 8.0;
 
+/// The space below a page header and between blocks of a page.
+pub(crate) const GAP_XL: f32 = 14.0;
+
+// ---------------------------------------------------------------------------------------------
+// The page layout (header, quick-choice tiles, tiles, cards) and the window chrome.
+// ---------------------------------------------------------------------------------------------
+
+/// The space around the text of a chip ("2 changed").
+pub(crate) const CHIP_PADDING: Vec2 = Vec2::new(8.0, 2.0);
+/// The space between tiles.
+pub(crate) const TILE_GAP: f32 = 6.0;
+/// The space inside a tile.
+pub(crate) const TILE_PADDING: Vec2 = Vec2::new(12.0, 10.0);
+/// The height of a tile that opens a subpage (title and summary in two lines).
+pub(crate) const TILE_HEIGHT: f32 = 54.0;
+/// The square of the icon of a tile, and the size of its glyph.
+pub(crate) const TILE_ICON: f32 = 32.0;
+pub(crate) const TILE_ICON_SIZE: f32 = 16.0;
+/// A quick-choice tile.
+pub(crate) const CHOICE_WIDTH: f32 = 172.0;
+pub(crate) const CHOICE_HEIGHT: f32 = 76.0;
+/// The outline of a chosen quick-choice tile.
+pub(crate) const SELECTED_WIDTH: f32 = 1.5;
+/// A switch (on/off).
+pub(crate) const SWITCH_SIZE: Vec2 = Vec2::new(36.0, 20.0);
+/// The space inside the card of a section.
+pub(crate) const SECTION_MARGIN: Margin = Margin::symmetric(12, 6);
+/// The widest the content of a page gets (pages that need the room, like the rules or the
+/// canvas, use the whole width).
+pub(crate) const CONTENT_MAX_WIDTH: f32 = 880.0;
+/// The title bar (app icon, areas, search, status, window buttons) and the row of page tabs.
+pub(crate) const TITLE_BAR_HEIGHT: f32 = 40.0;
+pub(crate) const TAB_ROW_HEIGHT: f32 = 36.0;
+/// A window button of the title bar (minimize, maximize, close), as Windows 11 draws them.
+pub(crate) const WINDOW_BUTTON_WIDTH: f32 = 46.0;
+/// The width of the search field of the title bar.
+pub(crate) const SEARCH_WIDTH: f32 = 240.0;
+/// The underline of the open page tab.
+pub(crate) const TAB_UNDERLINE: f32 = 2.0;
+
 /// The number field and the unit choice (px / %) of a length.
 pub(crate) const LENGTH_WIDTH: f32 = 64.0;
 pub(crate) const LENGTH_UNIT_WIDTH: f32 = 44.0;
@@ -269,32 +314,20 @@ pub(crate) const INDENT: f32 = 14.0;
 /// The space inside a card and a group (Scry: 10–16 px).
 pub(crate) const CARD_MARGIN: Margin = Margin::symmetric(8, 5);
 
-/// The width of the sidebar (Scry: 220 px).
-pub(crate) const SIDEBAR_WIDTH: f32 = 200.0;
-
-/// The height of a navigation entry: 5 px above and below the text (Scry: 8 px, about 35 px).
-pub(crate) const NAV_HEIGHT: f32 = 28.0;
-
 /// The space left and right of the text of a navigation entry (Scry: 12 px).
 pub(crate) const NAV_PADDING: f32 = 10.0;
 
-/// The space between navigation entries (Scry: 2 px) and above a group of them.
-pub(crate) const NAV_SPACING: f32 = 1.0;
-pub(crate) const NAV_GROUP_GAP: f32 = GAP_L;
-
-/// The space around the count in a pill of the navigation (Scry's `.count`: 1 × 7 px) and
-/// between the pill and a sign before it.
+/// The space around the count in a pill of a page tab.
 pub(crate) const PILL_PADDING: Vec2 = Vec2::new(7.0, 1.0);
-pub(crate) const PILL_GAP: f32 = GAP_S;
 
 /// Text sizes: body text and buttons (Scry: 14 px), help lines and small text (Scry: 0.82 em),
 /// badges (Scry: 0.75 em), monospace, the page title (Scry: 1.3 em) and section titles (Scry:
 /// 1.05 em).
 pub(crate) const BODY_SIZE: f32 = 14.0;
-pub(crate) const SMALL_SIZE: f32 = 11.5;
+pub(crate) const SMALL_SIZE: f32 = 12.0;
 pub(crate) const BADGE_SIZE: f32 = 10.5;
 pub(crate) const MONOSPACE_SIZE: f32 = 13.0;
-pub(crate) const HEADING_SIZE: f32 = 18.0;
+pub(crate) const HEADING_SIZE: f32 = 20.0;
 pub(crate) const SECTION_SIZE: f32 = 15.0;
 
 /// The title of a folding section (an accordion, a card of a list): as large as a section title
@@ -319,23 +352,22 @@ pub(crate) struct Syntax {
     pub other: Color32,
 }
 
-/// The highlighter in the dark theme (comments lighter than before: on the lighter text field
-/// `#7f849c` had 4.1:1).
+/// The highlighter in the dark theme: muted, mostly grey.
 const DARK_SYNTAX: Syntax = Syntax {
-    comment: Color32::from_rgb(0x93, 0x99, 0xb2),
-    header: Color32::from_rgb(0x89, 0xb4, 0xfa),
-    key: Color32::from_rgb(0xf5, 0xc2, 0xe7),
-    string: Color32::from_rgb(0xa6, 0xe3, 0xa1),
-    other: Color32::from_rgb(0xcd, 0xd6, 0xf4),
+    comment: Color32::from_rgb(0x8f, 0x8f, 0x8f),
+    header: Color32::from_rgb(0xa9, 0xbc, 0xd6),
+    key: Color32::from_rgb(0xed, 0xed, 0xed),
+    string: Color32::from_rgb(0xb8, 0xc9, 0xa3),
+    other: Color32::from_rgb(0xcf, 0xcf, 0xcf),
 };
 
-/// The highlighter in the light theme (strings a darker green than before: 3.3:1 was too little).
+/// The highlighter in the light theme.
 const LIGHT_SYNTAX: Syntax = Syntax {
-    comment: Color32::from_rgb(0x6c, 0x6f, 0x85),
-    header: Color32::from_rgb(0x1e, 0x66, 0xf5),
-    key: Color32::from_rgb(0x88, 0x39, 0xef),
-    string: Color32::from_rgb(0x2d, 0x7a, 0x1f),
-    other: Color32::from_rgb(0x4c, 0x4f, 0x69),
+    comment: Color32::from_rgb(0x66, 0x66, 0x66),
+    header: Color32::from_rgb(0x2f, 0x4f, 0x7a),
+    key: Color32::from_rgb(0x16, 0x16, 0x16),
+    string: Color32::from_rgb(0x3d, 0x6b, 0x2a),
+    other: Color32::from_rgb(0x3a, 0x3a, 0x3a),
 };
 
 /// The colours of the highlighter in the dark (`true`) or the light theme.
@@ -443,7 +475,7 @@ pub(crate) fn styled(mut style: Style, theme: Theme) -> Style {
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     // The accent marks selected entries and the focus (Scry: a 2 px accent outline; egui draws
     // it on the edge of a text field, without Scry's 1 px gap).
-    v.selection.bg_fill = p.selected;
+    v.selection.bg_fill = p.border_strong;
     v.selection.stroke = Stroke::new(2.0_f32, p.accent_fg);
     v.text_cursor.stroke = Stroke::new(2.0_f32, p.accent_fg);
     let w = &mut v.widgets;
@@ -747,6 +779,8 @@ mod tests {
             let popup = v.window_fill;
             let plain = [
                 ("text", v.text_color()),
+                ("values that are not set, placeholders", p.unset),
+                ("secondary text", p.weak),
                 ("weak text (hints, ⓘ, not set, placeholders, navigation)", v.weak_text_color()),
                 ("errors", v.error_fg_color),
                 ("warnings, not in the list", v.warn_fg_color),
@@ -777,6 +811,20 @@ mod tests {
                 let bg = over(w.weak_bg_fill.gamma_multiply(v.disabled_alpha()), page);
                 let c = contrast(disabled, bg);
                 assert!(c >= 3.0, "{theme:?}: the text of a disabled {state} widget: {c:.2}:1");
+            }
+            // Tiles, tabs and list entries under the pointer or selected: every text level.
+            for (what, fg) in [("text", p.text), ("secondary text", p.weak), ("an unset value", p.unset)] {
+                for (on, bg) in [("hovered tile", p.surface_hover), ("selected entry", p.selected)] {
+                    let c = contrast(fg, bg);
+                    assert!(c >= 4.5, "{theme:?}: {what} on a {on}: {c:.2}:1");
+                }
+            }
+            // The text of Save and the outline of a chosen tile.
+            let c = contrast(p.on_accent, p.primary_hover);
+            assert!(c >= 4.5, "{theme:?}: Save under the pointer: {c:.2}:1");
+            for (on, bg) in [("page", page), ("card", p.surface)] {
+                let c = contrast(p.accent_fg, bg);
+                assert!(c >= 3.0, "{theme:?}: the outline of a chosen tile on the {on}: {c:.2}:1");
             }
             let c = contrast(v.selection.stroke.color, v.selection.bg_fill);
             assert!(c >= 4.5, "{theme:?}: a selected entry: {c:.2}:1");

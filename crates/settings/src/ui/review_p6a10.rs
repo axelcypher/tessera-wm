@@ -159,58 +159,21 @@ fn style_of(th: Theme) -> egui::Style {
     theme::styled(egui::Style { visuals, ..egui::Style::default() }, th)
 }
 
-/// P6v10-N6: a page with errors is drawn in the colour of errors, but under the pointer (on
-/// `surface_hover`, where that colour has 4.3:1 in the light theme) in normal text; the pill
-/// keeps the colour. Every text of the entry has 4.5:1 on its background.
+/// The dark theme is the monochrome scheme the client chose (14.11.2026), with the unset grey
+/// lifted from `#666666` (2.9:1) to `#8b8b8b`, which meets 4.5:1 on a tile under the pointer
+/// (the recommended `#8a8a8a` has 4.497:1 there).
 #[test]
-fn a_page_with_errors_under_the_pointer_has_normal_text() {
-    for th in [Theme::Dark, Theme::Light] {
-        let p = theme::of(th);
-        let ctx = t::themed(th);
-        let mut rect = egui::Rect::NOTHING;
-        let draw = |ui: &mut egui::Ui, rect: &mut egui::Rect| {
-            ui.set_width(200.0);
-            *rect = widgets::nav_item(ui, false, "Rules", Some(p.error), Some(("2", p.error)), None).rect;
-        };
-        let color_of_title = |out: &egui::FullOutput| {
-            t::shapes(out)
-                .iter()
-                .find_map(|s| match s {
-                    Shape::Text(text) if text.galley.text() == "Rules" => {
-                        text.galley.job.sections.first().map(|s| s.format.color)
-                    }
-                    _ => None,
-                })
-                .unwrap()
-        };
-        let _ = t::frame(&ctx, Vec::new(), |ui| draw(ui, &mut rect));
-        let away = color_of_title(&t::frame(&ctx, Vec::new(), |ui| draw(ui, &mut rect)));
-        assert_eq!(away, p.error, "{th:?}");
-        let hover = vec![egui::Event::PointerMoved(rect.center())];
-        let _ = t::frame(&ctx, hover.clone(), |ui| draw(ui, &mut rect));
-        let under = color_of_title(&t::frame(&ctx, hover, |ui| draw(ui, &mut rect)));
-        assert_eq!(under, p.text, "{th:?}");
-        let c = contrast(under, p.surface_hover);
-        assert!(c >= 4.5, "{th:?}: an entry with errors under the pointer: {c:.2}:1");
-    }
-}
-
-/// Scry's own (translucent) colours of the light theme on its card would miss 4.5:1; the
-/// shades of the palette meet it (the rationale of the table in docs/settings.md).
-#[test]
-fn the_light_shades_are_needed() {
-    let card = theme::LIGHT.surface;
-    let scry = |hex: u32| Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
-    for (what, original, used) in [
-        ("ok", scry(0x16a34a), theme::LIGHT.ok),
-        ("error", scry(0xdc2626), theme::LIGHT.error),
-        ("warning", scry(0xb45309), theme::LIGHT.warning),
-    ] {
-        assert!(contrast(original, card) < 4.5, "{what}: Scry's colour would do");
-        assert!(contrast(used, card) >= 4.5, "{what}: the shade does not do");
-    }
-    assert!(contrast(Color32::WHITE, theme::ACCENT) < 4.5, "Scry's accent with white text would do");
-    assert!(contrast(theme::DARK.on_accent, theme::DARK.primary) >= 4.5);
+fn the_dark_theme_is_the_chosen_monochrome_scheme() {
+    let hex = |hex: u32| Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+    let d = theme::DARK;
+    assert_eq!(d.bg, hex(0x161616));
+    assert_eq!((d.surface, d.border), (hex(0x1d1d1d), hex(0x2a2a2a)));
+    assert_eq!((d.surface_hover, d.border_strong), (hex(0x242424), hex(0x333333)));
+    assert_eq!((d.accent, d.accent_fg), (hex(0xe6e6e6), hex(0xe6e6e6)));
+    assert_eq!((d.text, d.weak, d.unset, d.link), (hex(0xededed), hex(0x9a9a9a), hex(0x8b8b8b), hex(0xd4d4d4)));
+    assert!(contrast(hex(0x666666), d.surface) < 4.5, "the first unset grey has too little contrast");
+    assert!(contrast(d.unset, d.surface_hover) >= 4.5);
+    assert!(contrast(d.on_accent, d.primary) >= 4.5, "the text of Save");
 }
 
 /// P6v10-N4: an empty radio button (the monitor lists: every, primary, these; `widgets::radio`)
@@ -244,15 +207,15 @@ fn edges_of(shapes: &[Shape], color: Color32) -> usize {
     shapes.iter().filter(|s| matches!(s, Shape::Rect(r) if r.stroke.color == color && r.stroke.width > 0.0)).count()
 }
 
-/// Keyboard focus is visible: on a plain button (control), on **Save** and on a navigation
-/// entry (Scry: a 2 px accent outline on `:focus-visible`).
+/// Keyboard focus is visible: on a plain button (control), on **Save** and on a switch (a 2 px
+/// outline in the accent colour).
 #[test]
 fn keyboard_focus_is_visible() {
     type Draw = fn(&mut egui::Ui) -> egui::Response;
     let cases: [(&str, Draw); 3] = [
         ("a button", |ui| ui.button("Remove")),
         ("Save", |ui| widgets::primary_button(ui, true, "Save")),
-        ("a navigation entry", |ui| widgets::nav_item(ui, false, "General", None, None, None)),
+        ("a switch", |ui| super::kit::switch(ui, &mut true)),
     ];
     let mut missing = Vec::new();
     for th in [Theme::Dark, Theme::Light] {
@@ -379,9 +342,13 @@ fn draw_page(page: impl Fn(&mut egui::Ui, &mut Ctx<'_>), file: &str, state: &mut
 #[test]
 fn help_lines_do_not_wrap() {
     for windows in [false, true] {
-        let mut state = UiState::default();
-        let drawn = draw_page(pages::general, "", &mut state, windows);
-        let help: Vec<_> = drawn.texts.iter().filter(|(_, size, _)| (*size - theme::SMALL_SIZE).abs() < 0.1).collect();
+        // The fields of the General page are on its subpages.
+        let mut help = Vec::new();
+        for group in &pages::GENERAL_GROUPS {
+            let mut state = UiState { sub: Some(pages::Sub::of(group.id)), ..UiState::default() };
+            let drawn = draw_page(pages::general, "", &mut state, windows);
+            help.extend(drawn.texts.into_iter().filter(|(_, size, _)| (*size - theme::SMALL_SIZE).abs() < 0.1));
+        }
         assert!(help.len() >= 8, "{help:?}");
         let wrapped: Vec<_> = help.iter().filter(|(_, _, text)| text.contains('\n')).collect();
         assert!(wrapped.is_empty(), "{wrapped:?}");
@@ -401,23 +368,34 @@ const DENSE: &str = "[[monitors]]\nname = \"left\"\n\
 #[test]
 fn rows_of_real_pages_are_compact() {
     type PageFn = fn(&mut egui::Ui, &mut Ctx<'_>);
-    let cases: [(&str, PageFn, Option<&str>); 9] = [
-        ("General", pages::general, None),
-        ("General, more options", pages::general, Some("general.mouse_follows_focus")),
-        ("Layout", pages::layout, None),
-        ("Appearance", pages::appearance, None),
-        ("Bar", super::bar::page, None),
-        ("Monitors", super::monitors::page, Some("monitors[0].name")),
-        ("Rules", super::rules_page::page, Some("rules[0].exe")),
-        ("RGB device", super::fx::rgb, Some("rgb.devices[0].host")),
-        ("All settings", pages::all, Some("general.resize_delta")),
+    use pages::Page as P;
+    // The rows of settings are on the subpages: a setting to open opens the subpage that shows it.
+    let cases: [(&str, PageFn, P, Option<&str>); 16] = [
+        ("General, focus", pages::general, P::General, Some("general.mouse_follows_focus")),
+        ("General, new windows", pages::general, P::General, Some("general.new_window")),
+        ("General, moving", pages::general, P::General, Some("general.resize_delta")),
+        ("General, more options", pages::general, P::General, Some("general.slow_start_delay_ms")),
+        ("Layout", pages::layout, P::Layout, None),
+        ("Layout, gaps", pages::layout, P::Layout, Some("layout.container_padding")),
+        ("Appearance, borders", pages::appearance, P::Appearance, Some("border.width")),
+        ("Appearance, animation", pages::appearance, P::Appearance, Some("animation.fps")),
+        ("Appearance, stackbar", pages::appearance, P::Appearance, Some("stackbar.height")),
+        ("Bar", super::bar::page, P::Bar, None),
+        ("Monitors", super::monitors::page, P::Monitors, Some("monitors[0].name")),
+        ("Rules", super::rules_page::page, P::Rules, Some("rules[0].exe")),
+        ("RGB device", super::fx::devices, P::Devices, Some("rgb.devices[0].host")),
+        ("Updates", super::updates::page, P::Updates, None),
+        ("All settings", pages::all, P::All, Some("general.resize_delta")),
+        ("All settings, rgb", pages::all, P::All, Some("rgb.brightness")),
     ];
     let mut measured = 0;
     let mut too_high = Vec::new();
     let mut heights = Vec::new();
     for windows in [false, true] {
-        for (name, page, open) in cases {
-            let mut state = UiState { highlight: open.map(KeyPath::parse), ..UiState::default() };
+        for (name, page, which, open) in cases {
+            let highlight = open.map(KeyPath::parse);
+            let sub = highlight.as_ref().and_then(|h| which.locate(h, &t::doc(DENSE)));
+            let mut state = UiState { highlight, sub, ..UiState::default() };
             let drawn = draw_page(page, DENSE, &mut state, windows);
             for w in drawn.lines.windows(2) {
                 let (top, bottom) = (w[0], w[1]);

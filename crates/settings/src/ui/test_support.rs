@@ -134,6 +134,8 @@ pub(crate) fn frame(egui_ctx: &egui::Context, events: Vec<egui::Event>, body: im
         ..egui::RawInput::default()
     };
     egui_ctx.run(input, |c| {
+        // As the application does at the start of every frame.
+        super::theme::follow(c);
         egui::CentralPanel::default().show(c, |ui| body(ui));
     })
 }

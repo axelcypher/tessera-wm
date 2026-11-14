@@ -1,16 +1,59 @@
-//! The pages of the sidebar and the simple ones that are mostly generic.
+//! The navigation of the window: the areas (the tabs of the title bar), their pages (the second
+//! row of tabs) and the subpages of a page (opened by its tiles, shown with a breadcrumb), and
+//! the simple pages that are mostly generic.
+//!
+//! Every setting belongs to exactly one page ([`Page::for_path`]) and, below it, to at most one
+//! subpage ([`Page::locate`]), so that the search, the problem list and links open the place
+//! that shows it.
 
 use eframe::egui::{RichText, Ui};
 
+use crate::document::Document;
 use crate::keypath::KeyPath;
 use crate::strings as s;
 
 use super::generic;
+use super::kit;
 use super::theme;
 use super::widgets::{self, Action, Ctx};
 use crate::worker::Job;
 
-/// A page of the sidebar.
+/// An area of the settings: a tab of the title bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Area {
+    Windows,
+    Look,
+    Rgb,
+    System,
+    File,
+}
+
+impl Area {
+    pub(crate) const ALL: [Self; 5] = [Self::Windows, Self::Look, Self::Rgb, Self::System, Self::File];
+
+    pub(crate) const fn title(self) -> &'static str {
+        match self {
+            Self::Windows => s::AREA_WINDOWS,
+            Self::Look => s::AREA_LOOK,
+            Self::Rgb => s::AREA_RGB,
+            Self::System => s::AREA_SYSTEM,
+            Self::File => s::AREA_FILE,
+        }
+    }
+
+    /// The pages of the area, in the order of their tabs.
+    pub(crate) const fn pages(self) -> &'static [Page] {
+        match self {
+            Self::Windows => &[Page::General, Page::Layout, Page::Monitors, Page::Rules, Page::Hotkeys],
+            Self::Look => &[Page::Appearance, Page::Bar, Page::Wallpaper],
+            Self::Rgb => &[Page::Rgb, Page::Devices, Page::DeviceLayout],
+            Self::System => &[Page::Daemon, Page::Updates],
+            Self::File => &[Page::All, Page::Advanced, Page::Other],
+        }
+    }
+}
+
+/// A page: a tab of the second row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Page {
     General,
@@ -21,15 +64,75 @@ pub(crate) enum Page {
     Appearance,
     Bar,
     Wallpaper,
+    /// RGB › Lighting.
     Rgb,
+    /// RGB › Devices.
+    Devices,
+    /// RGB › Device layout (the canvas).
+    DeviceLayout,
+    /// System › Tessera (the daemon).
     Daemon,
-    Other,
+    Updates,
     All,
+    /// File › Text editor.
     Advanced,
+    Other,
+}
+
+/// A subpage of a page, opened by one of its tiles: `id` names it, `item` says which element
+/// it shows when there are several of the kind (a device, a monitor entry, a binding mode).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Sub {
+    pub id: &'static str,
+    pub item: Option<String>,
+}
+
+impl Sub {
+    /// A subpage of which there is only one.
+    pub(crate) const fn of(id: &'static str) -> Self {
+        Self { id, item: None }
+    }
+
+    /// The subpage of one element (`item`).
+    #[allow(dead_code, reason = "for the subpages of list elements (devices, monitors)")]
+    pub(crate) fn item(id: &'static str, item: impl Into<String>) -> Self {
+        Self { id, item: Some(item.into()) }
+    }
+
+    /// The element of a subpage that shows one element of a list: its index.
+    #[allow(dead_code, reason = "for the subpages of list elements (devices, monitors)")]
+    pub(crate) fn index(&self) -> Option<usize> {
+        self.item.as_deref().and_then(|i| i.parse().ok())
+    }
+}
+
+/// A subpage of which there is only one: its id, its title (the breadcrumb, the search) and the
+/// settings it shows, as key paths (a key path covers everything inside it; the longest match
+/// wins, so a subpage can take one key out of a table another one shows).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SubDef {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub keys: &'static [&'static str],
+}
+
+impl SubDef {
+    pub(crate) const fn sub(&self) -> Sub {
+        Sub::of(self.id)
+    }
+}
+
+/// The subpage of `defs` that shows `path` (the longest key path that contains it).
+pub(crate) fn locate_in(defs: &[SubDef], path: &KeyPath) -> Option<Sub> {
+    defs.iter()
+        .flat_map(|d| d.keys.iter().map(move |k| (d, KeyPath::parse(k))))
+        .filter(|(_, k)| path.starts_with(k))
+        .max_by_key(|(_, k)| k.to_string().len())
+        .map(|(d, _)| d.sub())
 }
 
 impl Page {
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::General,
         Self::Layout,
         Self::Monitors,
@@ -39,12 +142,16 @@ impl Page {
         Self::Bar,
         Self::Wallpaper,
         Self::Rgb,
+        Self::Devices,
+        Self::DeviceLayout,
         Self::Daemon,
-        Self::Other,
+        Self::Updates,
         Self::All,
         Self::Advanced,
+        Self::Other,
     ];
 
+    /// The title of the page (its header).
     pub(crate) const fn title(self) -> &'static str {
         match self {
             Self::General => s::PAGE_GENERAL,
@@ -56,11 +163,27 @@ impl Page {
             Self::Bar => s::PAGE_BAR,
             Self::Wallpaper => s::PAGE_WALLPAPER,
             Self::Rgb => s::PAGE_RGB,
+            Self::Devices => s::PAGE_DEVICES,
+            Self::DeviceLayout => s::PAGE_DEVICE_LAYOUT,
             Self::Daemon => s::PAGE_DAEMON,
+            Self::Updates => s::PAGE_UPDATES,
             Self::Other => s::PAGE_OTHER,
             Self::All => s::PAGE_ALL,
             Self::Advanced => s::PAGE_ADVANCED,
         }
+    }
+
+    /// The label of the page's tab (shorter where the title is long).
+    pub(crate) const fn tab(self) -> &'static str {
+        match self {
+            Self::Monitors => s::TAB_MONITORS,
+            _ => self.title(),
+        }
+    }
+
+    /// The area the page belongs to.
+    pub(crate) fn area(self) -> Area {
+        Area::ALL.into_iter().find(|a| a.pages().contains(&self)).unwrap_or(Area::File)
     }
 
     /// The command line name (`--page`).
@@ -75,23 +198,24 @@ impl Page {
             Self::Bar => "bar",
             Self::Wallpaper => "wallpaper",
             Self::Rgb => "rgb",
+            Self::Devices => "devices",
+            Self::DeviceLayout => "device-layout",
             Self::Daemon => "daemon",
+            Self::Updates => "updates",
             Self::Other => "other",
             Self::All => "all",
             Self::Advanced => "advanced",
         }
     }
 
-    /// The groups of the sidebar with their pages, in the order of [`Page::ALL`].
-    pub(crate) const GROUPS: [(&'static str, &'static [Self]); 4] = [
-        (s::GROUP_WINDOWS, &[Self::General, Self::Layout, Self::Monitors, Self::Rules, Self::Hotkeys]),
-        (s::GROUP_LOOK, &[Self::Appearance, Self::Bar, Self::Wallpaper, Self::Rgb]),
-        (s::GROUP_SYSTEM, &[Self::Daemon, Self::Other]),
-        (s::GROUP_FILE, &[Self::All, Self::Advanced]),
-    ];
-
     pub(crate) fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|p| p.name().eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// Pages that use the whole width of the window (lists with a detail beside them, canvases,
+    /// the text editor); the others keep their content narrower, so that lines stay readable.
+    pub(crate) const fn wide(self) -> bool {
+        matches!(self, Self::Rules | Self::DeviceLayout | Self::Advanced | Self::Wallpaper)
     }
 
     /// More words the search finds this page by.
@@ -100,18 +224,18 @@ impl Page {
             Self::General => "focus mouse new windows floating hiding behaviour",
             Self::Layout => "gaps padding layout bsp columns rows scrolling scratchpad",
             Self::Monitors => "displays screens workspaces",
-            Self::Rules => "rules placement float tile manage ignore applications windows community komorebi",
+            Self::Rules => "rules placement float tile manage ignore applications windows community groups",
             Self::Hotkeys => "keyboard shortcuts bindings keys commands modes",
             Self::Appearance => "borders colours colors transparency animation stackbar tabs",
             Self::Bar => "status bar widgets clock tray",
             Self::Wallpaper => {
                 "animated wallpapers shaders scenes parallax layers images desktop icons transparent hide"
             }
-            Self::Rgb => "keyboard mouse lighting effects openrgb",
-            Self::Daemon => {
-                "logs logging session tray icon startup autostart sign in login boot notifications updates new version \
-                 upgrade release"
-            }
+            Self::Rgb => "keyboard mouse lighting effects openrgb brightness",
+            Self::Devices => "rgb lighting devices keyboard mouse cooler mainboard openrgb wled qmk",
+            Self::DeviceLayout => "rgb canvas arrange position devices wallpaper",
+            Self::Daemon => "logs logging session tray icon startup autostart sign in login boot notifications daemon",
+            Self::Updates => "updates new version upgrade release prerelease channel",
             Self::Other => "newer settings",
             Self::All => "every key schema",
             Self::Advanced => "text editor toml file raw",
@@ -130,8 +254,9 @@ impl Page {
             Self::Bar => &["bar"],
             Self::Wallpaper => &["wallpaper", "desktop_icons"],
             Self::Rgb => &["rgb"],
-            Self::Daemon => &["daemon", "update"],
-            Self::Other | Self::All => &[],
+            Self::Daemon => &["daemon"],
+            Self::Updates => &["update"],
+            Self::Devices | Self::DeviceLayout | Self::Other | Self::All => &[],
             Self::Advanced => &[""],
         }
     }
@@ -139,12 +264,39 @@ impl Page {
     /// The page that edits `path`.
     pub(crate) fn for_path(path: &KeyPath) -> Self {
         let section = path.section().unwrap_or("");
-        if path.to_string() == "general.default_workspaces"
-            || path.starts_with(&KeyPath::parse("general.default_workspaces"))
-        {
+        let under = |prefix: &str| path.starts_with(&KeyPath::parse(prefix));
+        if under("general.default_workspaces") {
             return Self::Monitors;
         }
+        if under("rgb.devices") {
+            return Self::Devices;
+        }
         Self::ALL.into_iter().find(|p| p.sections().contains(&section)).unwrap_or(Self::Other)
+    }
+
+    /// The subpages of which there is only one, with the settings they show.
+    pub(crate) fn subpages(self) -> &'static [SubDef] {
+        match self {
+            Self::General => GENERAL_SUBPAGES,
+            Self::Layout => LAYOUT_SUBPAGES,
+            Self::Appearance => APPEARANCE_SUBPAGES,
+            _ => &[],
+        }
+    }
+
+    /// The subpage of this page that shows `path` (`None`: the page itself).
+    pub(crate) fn locate(self, path: &KeyPath, doc: &Document) -> Option<Sub> {
+        let _ = doc;
+        locate_in(self.subpages(), path)
+    }
+
+    /// The title of a subpage of this page (the last part of its breadcrumb).
+    pub(crate) fn sub_title(self, sub: &Sub, doc: &Document) -> String {
+        let _ = doc;
+        self.subpages()
+            .iter()
+            .find(|d| d.id == sub.id)
+            .map_or_else(|| sub.item.clone().unwrap_or_else(|| sub.id.to_owned()), |d| d.title.to_owned())
     }
 }
 
@@ -166,85 +318,295 @@ pub(crate) fn all_sections(ctx: &Ctx<'_>) -> Vec<String> {
     ctx.doc.field_order(&KeyPath::root(), &names)
 }
 
-/// A group of settings of the General page: title, explanation and keys of `[general]`.
+/// A group of settings of a page: the id of its subpage, its title, explanation and keys (of
+/// the page's table).
 pub(crate) struct Group {
+    pub id: &'static str,
     pub title: &'static str,
     pub intro: Option<&'static str>,
     pub keys: &'static [&'static str],
 }
 
-/// The General page in groups. Keys of `[general]` that no group lists (newer settings) are shown
-/// under "More options".
+/// The General page in groups, each a subpage. Keys of `[general]` that no group lists (rarely
+/// changed or newer settings) are on the subpage "More options".
 pub(crate) const GENERAL_GROUPS: [Group; 4] = [
     Group {
+        id: "focus",
         title: "Focus and mouse",
         intro: None,
         keys: &["focus_follows_mouse", "mouse_follows_focus", "follow_activation", "workspace_back_and_forth"],
     },
     Group {
+        id: "new-windows",
         title: "New windows",
         intro: Some("Where windows go that no rule places."),
         keys: &["new_window", "new_window_position", "new_window_monitor"],
     },
-    Group { title: "Floating windows", intro: None, keys: &["float_non_resizable", "float_override"] },
+    Group { id: "floating", title: "Floating windows", intro: None, keys: &["float_non_resizable", "float_override"] },
     Group {
+        id: "moving",
         title: "Moving, resizing and hiding",
         intro: None,
         keys: &["cross_monitor_move", "resize_delta", "window_hiding"],
     },
 ];
 
+/// The subpages of the General page (see [`GENERAL_GROUPS`]); "More options" takes every other
+/// key of `[general]`.
+const GENERAL_SUBPAGES: &[SubDef] = &[
+    SubDef {
+        id: "focus",
+        title: "Focus and mouse",
+        keys: &[
+            "general.focus_follows_mouse",
+            "general.mouse_follows_focus",
+            "general.follow_activation",
+            "general.workspace_back_and_forth",
+        ],
+    },
+    SubDef {
+        id: "new-windows",
+        title: "New windows",
+        keys: &["general.new_window", "general.new_window_position", "general.new_window_monitor"],
+    },
+    SubDef {
+        id: "floating",
+        title: "Floating windows",
+        keys: &["general.float_non_resizable", "general.float_override"],
+    },
+    SubDef {
+        id: "moving",
+        title: "Moving, resizing and hiding",
+        keys: &["general.cross_monitor_move", "general.resize_delta", "general.window_hiding"],
+    },
+    SubDef { id: "more", title: s::MORE_OPTIONS, keys: &["general"] },
+];
+
 /// Keys of `[general]` edited on another page.
 const GENERAL_ELSEWHERE: [&str; 1] = ["default_workspaces"];
 
-pub(crate) fn general(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::page_title(ui, s::PAGE_GENERAL, Some("How Tessera focuses, places, floats and hides windows."));
-    let general = KeyPath::parse("general");
-    for group in &GENERAL_GROUPS {
-        widgets::section_title(ui, group.title, group.intro);
-        generic::fields(ui, ctx, &general, group.keys);
+/// The short text of a value for the summary of a tile.
+pub(crate) fn short(v: &toml::Value) -> String {
+    match v {
+        toml::Value::Boolean(true) => "on".to_owned(),
+        toml::Value::Boolean(false) => "off".to_owned(),
+        other => crate::value::display_short(other),
     }
-    // Everything else, folded: rarely changed options and settings newer than this page.
-    let mut skip: Vec<&str> = GENERAL_GROUPS.iter().flat_map(|g| g.keys.iter().copied()).collect();
-    skip.extend(GENERAL_ELSEWHERE);
-    let rest: Vec<KeyPath> = generic::section_keys(ctx, &general, &skip).into_iter().map(|k| general.key(k)).collect();
-    // Folded, below a line (Scry's `details.advanced`; the arrow turns by 90°).
-    ui.add_space(theme::GAP_M);
-    ui.separator();
-    let open = rest.iter().any(|p| ctx.highlight_inside(p)).then_some(true);
-    widgets::more_options(ui, "general-more", s::MORE_OPTIONS, open, |ui| {
-        widgets::hint(ui, "Rarely changed options.");
-        generic::section(ui, ctx, &general, &skip);
+}
+
+pub(crate) fn general(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    let general = KeyPath::parse("general");
+    if let Some(sub) = ctx.state.sub.clone() {
+        if let Some(group) = GENERAL_GROUPS.iter().find(|g| g.id == sub.id) {
+            kit::sub_header(ui, ctx, Page::General, &sub, group.intro);
+            kit::card(ui, |ui| generic::fields(ui, ctx, &general, group.keys));
+        } else {
+            kit::sub_header(ui, ctx, Page::General, &sub, Some("Rarely changed options and newer settings."));
+            let mut skip: Vec<&str> = GENERAL_GROUPS.iter().flat_map(|g| g.keys.iter().copied()).collect();
+            skip.extend(GENERAL_ELSEWHERE);
+            kit::card(ui, |ui| generic::section(ui, ctx, &general, &skip));
+        }
+        return;
+    }
+    kit::page_header(ui, ctx, Page::General, "How Tessera focuses, places, floats and hides windows.");
+    let key = |k: &str| general.key(k);
+    kit::tiles(ui, |ui| {
+        kit::switch_tile(
+            ui,
+            ctx,
+            Page::General,
+            &key("focus_follows_mouse"),
+            None,
+            kit::Icon::Mouse,
+            "Focus follows the mouse",
+            &[kit::Part::set("The window under the pointer gets the focus")],
+        );
+        let summaries: [Vec<kit::Part>; 4] = [
+            vec![
+                kit::Part::of(ctx, &key("mouse_follows_focus"), |v| format!("pointer follows focus: {}", short(v)), ""),
+                kit::Part::of(ctx, &key("follow_activation"), |v| format!("follow activation: {}", short(v)), ""),
+            ],
+            vec![
+                kit::Part::of(ctx, &key("new_window"), short, "not set"),
+                kit::Part::of(ctx, &key("new_window_position"), |v| format!("at the {}", short(v)), ""),
+                kit::Part::of(ctx, &key("new_window_monitor"), |v| format!("on the {} monitor", short(v)), ""),
+            ],
+            vec![
+                kit::Part::of(
+                    ctx,
+                    &key("float_non_resizable"),
+                    |v| format!("fixed-size windows float: {}", short(v)),
+                    "",
+                ),
+                kit::Part::of(ctx, &key("float_override"), |v| format!("float everything: {}", short(v)), ""),
+            ],
+            vec![
+                kit::Part::of(ctx, &key("resize_delta"), |v| format!("resize steps of {} px", short(v)), ""),
+                kit::Part::of(ctx, &key("window_hiding"), |v| format!("hidden by {}", short(v)), ""),
+            ],
+        ];
+        let icons = [kit::Icon::Mouse, kit::Icon::Window, kit::Icon::Float, kit::Icon::Move];
+        for ((group, summary), icon) in GENERAL_GROUPS.iter().zip(&summaries).zip(icons) {
+            kit::open_tile(ui, ctx, Page::General, Sub::of(group.id), icon, group.title, summary);
+        }
+        kit::more_tile(ui, ctx, Page::General, Sub::of("more"), "Space kept free, slow-starting apps, dialogs");
     });
-    ui.add_space(theme::GROUP_GAP);
     ui.horizontal(|ui| {
-        widgets::hint(ui, "The default workspace names are edited on the");
-        if ui.link(s::PAGE_MONITORS).clicked() {
+        ui.label(RichText::new("The default workspace names are on the Monitors page:").color(theme::palette().weak));
+        if kit::link(ui, "Default workspaces").clicked() {
             ctx.act(Action::Open(Page::Monitors, Some(general.key("default_workspaces"))));
         }
-        widgets::hint(ui, "page.");
     });
 }
 
+/// The subpages of the Layout & gaps page. The default layout is the page's quick choice; keys
+/// of `[layout]` no subpage lists (newer settings) are on "More options".
+const LAYOUT_SUBPAGES: &[SubDef] = &[
+    SubDef {
+        id: "gaps",
+        title: "Gaps",
+        keys: &["layout.container_padding", "layout.workspace_padding", "layout.smart_gaps", "layout.scale_with_dpi"],
+    },
+    SubDef { id: "cycle", title: "Layout cycle", keys: &["layout.cycle"] },
+    SubDef { id: "scrolling", title: "Scrolling layout", keys: &["layout.scrolling_columns"] },
+    SubDef { id: "custom", title: "Custom layouts", keys: &["layouts"] },
+    SubDef { id: "scratchpad", title: "Scratchpad", keys: &["scratchpad"] },
+    SubDef { id: "more", title: s::MORE_OPTIONS, keys: &["layout"] },
+];
+
+/// The keys of `[layout]` the page and its subpages show (the rest is under "More options").
+const LAYOUT_SHOWN: [&str; 7] =
+    ["default", "container_padding", "workspace_padding", "smart_gaps", "scale_with_dpi", "cycle", "scrolling_columns"];
+
+/// The layouts offered as quick choices (the others are in the list below them).
+const LAYOUT_CHOICES: [(&str, &str, &str); 4] = [
+    ("bsp", "BSP", "Each new window splits the focused one in half."),
+    ("columns", "Columns", "Windows side by side, all as high as the monitor."),
+    ("rows", "Rows", "Windows stacked from top to bottom."),
+    ("scrolling", "Scrolling", "Columns of a fixed width on a strip you scroll."),
+];
+
 pub(crate) fn layout(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::page_title(ui, s::PAGE_LAYOUT, Some("The default layout, the gaps between windows and the layout cycle."));
-    generic::section(ui, ctx, &KeyPath::parse("layout"), &[]);
-    let layouts = KeyPath::parse("layouts");
-    widgets::section_title_at(
-        ui,
-        Some((ctx, &layouts)),
-        "Custom layouts",
-        Some(
-            "Layouts of columns or rows, referenced as custom:<name> (columns as in komorebi). Add one by name below.",
-        ),
-    );
-    generic::section(ui, ctx, &layouts, &[]);
-    let scratchpad = KeyPath::parse("scratchpad");
-    widgets::section_title_at(ui, Some((ctx, &scratchpad)), "Scratchpad", Some("Size of the scratchpad window."));
-    generic::section(ui, ctx, &scratchpad, &[]);
+    let layout = KeyPath::parse("layout");
+    if let Some(sub) = ctx.state.sub.clone() {
+        layout_subpage(ui, ctx, &layout, &sub);
+        return;
+    }
+    kit::page_header(ui, ctx, Page::Layout, "How windows are arranged and the space between them.");
+    let default = layout.key("default");
+    let current = ctx.value(&default).and_then(|v| v.as_str().map(str::to_owned));
+    let choices: Vec<kit::Choice<'_, &str>> = LAYOUT_CHOICES
+        .iter()
+        .map(|(value, title, description)| kit::Choice { value: *value, title, description })
+        .collect();
+    let locked = ctx.locked(&default);
+    let picked = ui.add_enabled_ui(!locked, |ui| kit::quick_choice(ui, &choices, current.as_deref().as_ref())).inner;
+    if let Some(value) = picked {
+        ctx.set(&default, toml::Value::String(value.to_owned()));
+    }
+    kit::card(ui, |ui| generic::fields(ui, ctx, &layout, &["default"]));
+    ui.add_space(theme::GAP_XL);
+    let key = |k: &str| layout.key(k);
+    kit::tiles(ui, |ui| {
+        let gaps = [
+            kit::Part::of(ctx, &key("container_padding"), |v| format!("{} px around each window", short(v)), "not set"),
+            kit::Part::of(ctx, &key("workspace_padding"), |v| format!("{} px at the edges", short(v)), "edge not set"),
+            kit::Part::of(ctx, &key("smart_gaps"), |v| format!("smart gaps {}", short(v)), ""),
+        ];
+        kit::open_tile(ui, ctx, Page::Layout, Sub::of("gaps"), kit::Icon::Gaps, "Gaps", &gaps);
+        let cycle = ctx.value(&key("cycle")).and_then(|v| v.as_array().map(Vec::len));
+        let cycle = match cycle {
+            Some(n) if !widgets::is_unset(ctx, &key("cycle")) => kit::Part::set(format!("{n} layouts in the cycle")),
+            Some(n) => kit::Part::unset(format!("{n} layouts in the cycle")),
+            None => kit::Part::unset("not set"),
+        };
+        kit::open_tile(ui, ctx, Page::Layout, Sub::of("cycle"), kit::Icon::Cycle, "Layout cycle", &[cycle]);
+        let scrolling = [kit::Part::of(
+            ctx,
+            &key("scrolling_columns"),
+            |v| format!("{} columns on the monitor", short(v)),
+            "not set",
+        )];
+        kit::open_tile(ui, ctx, Page::Layout, Sub::of("scrolling"), kit::Icon::Scroll, "Scrolling layout", &scrolling);
+        let pad = KeyPath::parse("scratchpad");
+        let size = [kit::Part::of(ctx, &pad.key("width"), |v| format!("{} wide", short(v)), "size not set")];
+        kit::open_tile(ui, ctx, Page::Layout, Sub::of("scratchpad"), kit::Icon::Note, "Scratchpad", &size);
+        if !generic::section_keys(ctx, &layout, &LAYOUT_SHOWN).is_empty() {
+            kit::more_tile(ui, ctx, Page::Layout, Sub::of("more"), "Newer settings of the layout");
+        }
+    });
+    let custom = ctx.value(&KeyPath::parse("layouts")).and_then(|v| v.as_table().map(toml::Table::len)).unwrap_or(0);
+    ui.horizontal(|ui| {
+        if kit::link(ui, "Edit custom layouts").clicked() {
+            ctx.state.sub = Some(Sub::of("custom"));
+        }
+        let text = match custom {
+            0 => "none yet".to_owned(),
+            1 => "1 layout".to_owned(),
+            n => format!("{n} layouts"),
+        };
+        ui.label(RichText::new(text).color(theme::palette().weak));
+    });
 }
 
-/// The sections of the Borders & effects page: key, title and explanation.
+/// A subpage of the Layout & gaps page.
+fn layout_subpage(ui: &mut Ui, ctx: &mut Ctx<'_>, layout: &KeyPath, sub: &Sub) {
+    match sub.id {
+        "gaps" => {
+            kit::sub_header(
+                ui,
+                ctx,
+                Page::Layout,
+                sub,
+                Some("The space around windows and at the edges of the monitors."),
+            );
+            kit::card(ui, |ui| {
+                generic::fields(
+                    ui,
+                    ctx,
+                    layout,
+                    &["container_padding", "workspace_padding", "smart_gaps", "scale_with_dpi"],
+                );
+            });
+        }
+        "cycle" => {
+            kit::sub_header(ui, ctx, Page::Layout, sub, Some("The layouts the next-layout command goes through."));
+            kit::card(ui, |ui| generic::fields(ui, ctx, layout, &["cycle"]));
+        }
+        "scrolling" => {
+            kit::sub_header(
+                ui,
+                ctx,
+                Page::Layout,
+                sub,
+                Some("The scrolling layout: columns on a strip wider than the monitor."),
+            );
+            kit::card(ui, |ui| generic::fields(ui, ctx, layout, &["scrolling_columns"]));
+        }
+        "custom" => {
+            let layouts = KeyPath::parse("layouts");
+            kit::sub_header(
+                ui,
+                ctx,
+                Page::Layout,
+                sub,
+                Some("Layouts of columns or rows, used as custom:<name>. Add one by name below."),
+            );
+            kit::card(ui, |ui| generic::section(ui, ctx, &layouts, &[]));
+        }
+        "scratchpad" => {
+            let scratchpad = KeyPath::parse("scratchpad");
+            kit::sub_header(ui, ctx, Page::Layout, sub, Some("The size of the scratchpad window."));
+            kit::card(ui, |ui| generic::section(ui, ctx, &scratchpad, &[]));
+        }
+        _ => {
+            kit::sub_header(ui, ctx, Page::Layout, sub, Some("Settings of the layout newer than this page."));
+            kit::card(ui, |ui| generic::section(ui, ctx, layout, &LAYOUT_SHOWN));
+        }
+    }
+}
+
+/// The sections of the Borders & effects page: key, title and explanation. Each is a subpage.
 pub(crate) const APPEARANCE_SECTIONS: [(&str, &str, &str); 4] = [
     ("border", "Borders", "Focus borders around windows (system colours on Windows 11 or an overlay)."),
     ("transparency", "Transparency", "Make unfocused windows translucent."),
@@ -252,22 +614,87 @@ pub(crate) const APPEARANCE_SECTIONS: [(&str, &str, &str); 4] = [
     ("stackbar", "Stackbar", "Tabs above stacked containers."),
 ];
 
+/// The subpages of the Borders & effects page: one per section.
+const APPEARANCE_SUBPAGES: &[SubDef] = &[
+    SubDef { id: "border", title: "Borders", keys: &["border"] },
+    SubDef { id: "transparency", title: "Transparency", keys: &["transparency"] },
+    SubDef { id: "animation", title: "Animation", keys: &["animation"] },
+    SubDef { id: "stackbar", title: "Stackbar", keys: &["stackbar"] },
+];
+
 pub(crate) fn appearance(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::page_title(ui, s::PAGE_APPEARANCE, None);
-    for (section, title, intro) in APPEARANCE_SECTIONS {
-        let path = KeyPath::root().key(section);
-        widgets::section_title_at(ui, Some((ctx, &path)), title, Some(intro));
-        generic::section(ui, ctx, &path, &[]);
+    if let Some(sub) = ctx.state.sub.clone() {
+        let Some((section, _, intro)) = APPEARANCE_SECTIONS.iter().find(|(k, _, _)| *k == sub.id) else {
+            ctx.state.sub = None;
+            return;
+        };
+        kit::sub_header(ui, ctx, Page::Appearance, &sub, Some(*intro));
+        let path = KeyPath::root().key(*section);
+        kit::section_at(ui, ctx, &path, s::SETTINGS_SECTION, None, |ui, ctx| generic::section(ui, ctx, &path, &[]));
+        return;
     }
+    kit::page_header(ui, ctx, Page::Appearance, "Borders around the focused window, transparency, animation and tabs.");
+    let border = KeyPath::parse("border");
+    let transparency = KeyPath::parse("transparency");
+    let animation = KeyPath::parse("animation");
+    let stackbar = KeyPath::parse("stackbar");
+    kit::tiles(ui, |ui| {
+        let summary = [
+            kit::Part::of(ctx, &border.key("width"), |v| format!("{} px wide", short(v)), "width not set"),
+            kit::Part::of(ctx, &border.key("style"), short, "style not set"),
+            kit::Part::of(ctx, &border.key("implementation"), short, ""),
+        ];
+        kit::switch_tile(
+            ui,
+            ctx,
+            Page::Appearance,
+            &border.key("enabled"),
+            Some(Sub::of("border")),
+            kit::Icon::Border,
+            "Borders",
+            &summary,
+        );
+        let summary = [kit::Part::of(ctx, &transparency.key("alpha"), |v| format!("opacity {}", short(v)), "not set")];
+        kit::switch_tile(
+            ui,
+            ctx,
+            Page::Appearance,
+            &transparency.key("enabled"),
+            Some(Sub::of("transparency")),
+            kit::Icon::Transparency,
+            "Transparency of unfocused windows",
+            &summary,
+        );
+        let summary = [
+            kit::Part::of(ctx, &animation.key("duration_ms"), |v| format!("{} ms", short(v)), "not set"),
+            kit::Part::of(ctx, &animation.key("easing"), short, ""),
+        ];
+        kit::switch_tile(
+            ui,
+            ctx,
+            Page::Appearance,
+            &animation.key("enabled"),
+            Some(Sub::of("animation")),
+            kit::Icon::Animation,
+            "Animation",
+            &summary,
+        );
+        let summary = [
+            kit::Part::of(ctx, &stackbar.key("mode"), short, "not set"),
+            kit::Part::of(ctx, &stackbar.key("height"), |v| format!("{} px high", short(v)), ""),
+        ];
+        kit::open_tile(ui, ctx, Page::Appearance, Sub::of("stackbar"), kit::Icon::Stack, "Stackbar", &summary);
+    });
 }
 
-/// The Daemon page in groups: logs, the session, how Tessera tells you about itself, and the
+// The Daemon page in groups: logs, the session, how Tessera tells you about itself, and the
 /// programs it starts. Keys of `[daemon]` that no group lists are shown below.
 pub(crate) const DAEMON_GROUPS: [Group; 4] = [
-    Group { title: "Logs", intro: None, keys: &["log_level", "log_retention_days"] },
-    Group { title: "Session", intro: None, keys: &["restore_session", "watch_config"] },
-    Group { title: "Tray and notifications", intro: None, keys: &["tray_icon", "notify_errors"] },
+    Group { id: "logs", title: "Logs", intro: None, keys: &["log_level", "log_retention_days"] },
+    Group { id: "session", title: "Session", intro: None, keys: &["restore_session", "watch_config"] },
+    Group { id: "tray", title: "Tray and notifications", intro: None, keys: &["tray_icon", "notify_errors"] },
     Group {
+        id: "companions",
         title: "Companion programs",
         intro: Some(
             "Tessera starts these programs and restarts them when they stop. The bar runs only with [bar] \
@@ -315,7 +742,6 @@ pub(crate) fn daemon(
         widgets::section_title(ui, s::MORE_OPTIONS, None);
         generic::section(ui, ctx, &daemon, &listed);
     }
-    super::updates::section(ui, ctx);
     let layers = ctx.doc.layers();
     if layers.defaults_file.is_some() || layers.policy_file.is_some() || !layers.notes.is_empty() {
         widgets::section_title(ui, "Machine configuration", None);
@@ -384,7 +810,17 @@ mod tests {
         assert_eq!(Page::for_path(&KeyPath::parse("general.default_workspaces[1]")), Page::Monitors);
         assert_eq!(Page::for_path(&KeyPath::parse("general.resize_delta")), Page::General);
         assert_eq!(Page::for_path(&KeyPath::parse("desktop_icons.opacity")), Page::Wallpaper);
-        assert_eq!(Page::for_path(&KeyPath::parse("update.channel")), Page::Daemon);
+        assert_eq!(Page::for_path(&KeyPath::parse("update.channel")), Page::Updates);
+        assert_eq!(Page::for_path(&KeyPath::parse("rgb.devices[1].host")), Page::Devices);
+        assert_eq!(Page::for_path(&KeyPath::parse("rgb.brightness")), Page::Rgb);
+        for page in Page::ALL {
+            assert!(page.area().pages().contains(&page), "{page:?} is a tab of its area");
+        }
+        let doc = crate::ui::test_support::doc("");
+        let general = |k: &str| Page::General.locate(&KeyPath::parse(k), &doc).map(|s| s.id);
+        assert_eq!(general("general.resize_delta"), Some("moving"));
+        assert_eq!(general("general.focus_follows_mouse"), Some("focus"));
+        assert_eq!(general("general.slow_start_delay_ms"), Some("more"), "keys no group lists are under More options");
         assert_eq!(Page::for_path(&KeyPath::parse("future_section.x")), Page::Other);
         assert_eq!(Page::for_path(&KeyPath::root()), Page::Advanced);
     }

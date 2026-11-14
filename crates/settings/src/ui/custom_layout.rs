@@ -260,8 +260,11 @@ mod tests {
 rows = [{ kind = \"primary\", height = 50 }, { kind = \"tertiary\" }]
 ");
         let live = Live::default();
-        let mut state =
-            UiState { highlight: Some(KeyPath::parse("layouts.tall.rows[0].height")), ..UiState::default() };
+        let mut state = UiState {
+            highlight: Some(KeyPath::parse("layouts.tall.rows[0].height")),
+            sub: Some(crate::ui::pages::Sub::of("custom")),
+            ..UiState::default()
+        };
         let texts = render(&mut d, &mut state, &live, crate::ui::pages::layout);
         assert!(shows(&texts, "Arrangement") && shows(&texts, "Rows") && shows(&texts, "Height"), "{texts:?}");
         assert!(!d.is_dirty());

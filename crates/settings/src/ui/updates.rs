@@ -75,6 +75,12 @@ fn open_page(ctx: &mut Ctx<'_>, url: &str) {
 }
 
 /// The Updates section.
+/// System › Updates.
+pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    widgets::page_title(ui, crate::strings::PAGE_UPDATES, None);
+    section(ui, ctx);
+}
+
 pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let path = KeyPath::parse("update");
     widgets::section_title_at(

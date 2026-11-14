@@ -1,0 +1,758 @@
+//! The building blocks of the page layout the client chose ("B + C", 14.11.2026):
+//!
+//! * a **header** per page: the title, one line of description, a chip with the number of
+//!   changed values and one with the problems ([`page_header`]); subpages have a breadcrumb
+//!   above their title ([`sub_header`]);
+//! * the page's main decision as large **quick-choice tiles** ([`quick_choice`]);
+//! * the rest as **tiles** that open subpages, with a one-line summary of the current values
+//!   ([`open_tile`]), or with a switch for a plain on/off setting ([`switch_tile`]);
+//! * on subpages the rows of settings in **cards** below strong section titles ([`section`]);
+//! * **links** that look like links (underlined, with an arrow; [`link`]).
+//!
+//! Titles, labels, secondary text, values that are not set and links are told apart by size,
+//! weight, colour and italics (see [`super::theme`]).
+
+use eframe::egui::{self, Color32, RichText, Sense, Ui, pos2, vec2};
+use toml::Value;
+
+use crate::keypath::KeyPath;
+use crate::strings as s;
+use crate::validation::Severity;
+
+use super::pages::{Page, Sub};
+use super::theme;
+use super::widgets::{self, Action, Ctx};
+
+/// The small pictures of tiles: one glyph each, drawn in the secondary text colour.
+#[allow(dead_code, reason = "the set of icons the pages pick from")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Icon {
+    Mouse,
+    Window,
+    Float,
+    Move,
+    Layout,
+    Gaps,
+    Cycle,
+    Scroll,
+    Edit,
+    Note,
+    Monitor,
+    Keyboard,
+    Rules,
+    Border,
+    Transparency,
+    Animation,
+    Stack,
+    Bar,
+    Image,
+    Scene,
+    Widget,
+    Speed,
+    Desktop,
+    Light,
+    Device,
+    Power,
+    Startup,
+    Log,
+    Session,
+    Bell,
+    Gear,
+    Update,
+    Lock,
+    More,
+    File,
+    Text,
+    Palette,
+    Plus,
+}
+
+impl Icon {
+    /// Every icon (the glyph test checks that the fonts have them).
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 38] = [
+        Self::Mouse,
+        Self::Window,
+        Self::Float,
+        Self::Move,
+        Self::Layout,
+        Self::Gaps,
+        Self::Cycle,
+        Self::Scroll,
+        Self::Edit,
+        Self::Note,
+        Self::Monitor,
+        Self::Keyboard,
+        Self::Rules,
+        Self::Border,
+        Self::Transparency,
+        Self::Animation,
+        Self::Stack,
+        Self::Bar,
+        Self::Image,
+        Self::Scene,
+        Self::Widget,
+        Self::Speed,
+        Self::Desktop,
+        Self::Light,
+        Self::Device,
+        Self::Power,
+        Self::Startup,
+        Self::Log,
+        Self::Session,
+        Self::Bell,
+        Self::Gear,
+        Self::Update,
+        Self::Lock,
+        Self::More,
+        Self::File,
+        Self::Text,
+        Self::Palette,
+        Self::Plus,
+    ];
+
+    pub(crate) const fn glyph(self) -> &'static str {
+        match self {
+            Self::Mouse => "🖱",
+            Self::Window => "🗖",
+            Self::Float => "🗐",
+            Self::Move => "↔",
+            Self::Layout => "⊞",
+            Self::Gaps => "⬌",
+            Self::Cycle => "🔁",
+            Self::Scroll => "📜",
+            Self::Edit => "✏",
+            Self::Note => "📒",
+            Self::Monitor => "🖵",
+            Self::Keyboard => "⌨",
+            Self::Rules => "📋",
+            Self::Border => "🔲",
+            Self::Transparency => "◑",
+            Self::Animation => "🎞",
+            Self::Stack => "📚",
+            Self::Bar => "☰",
+            Self::Image => "🖼",
+            Self::Scene => "🌄",
+            Self::Widget => "🔳",
+            Self::Speed => "⏱",
+            Self::Desktop => "📁",
+            Self::Light => "💡",
+            Self::Device => "🔌",
+            Self::Power => "⚡",
+            Self::Startup => "🚀",
+            Self::Log => "📄",
+            Self::Session => "💾",
+            Self::Bell => "🔔",
+            Self::Gear => "⚙",
+            Self::Update => "🔄",
+            Self::Lock => "🔒",
+            Self::More => "…",
+            Self::File => "🗋",
+            Self::Text => "📝",
+            Self::Palette => "🎨",
+            Self::Plus => "+",
+        }
+    }
+}
+
+/// One part of the summary on a tile: a value that is set, or one that is not (grey, italic).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Part {
+    pub text: String,
+    pub unset: bool,
+}
+
+impl Part {
+    pub(crate) fn set(text: impl Into<String>) -> Self {
+        Self { text: text.into(), unset: false }
+    }
+
+    pub(crate) fn unset(text: impl Into<String>) -> Self {
+        Self { text: text.into(), unset: true }
+    }
+
+    /// The value at `path` for a summary: `set` formats the effective value; when the file does
+    /// not set it, the default is shown the same way but grey and italic, and without any value
+    /// `unset` (e.g. "edge not set").
+    pub(crate) fn of(ctx: &Ctx<'_>, path: &KeyPath, set: impl Fn(&Value) -> String, unset: &str) -> Self {
+        match ctx.doc.effective_value(path) {
+            Some(v) if !widgets::is_unset(ctx, path) => Self::set(set(v)),
+            Some(v) => Self::unset(set(v)),
+            None => Self::unset(unset),
+        }
+    }
+}
+
+/// The paths of the values that differ from the saved file and are shown on `page` (and, with
+/// `sub`, on that subpage).
+pub(crate) fn changed(ctx: &Ctx<'_>, page: Page, sub: Option<&Sub>) -> Vec<KeyPath> {
+    ctx.doc
+        .changes()
+        .into_iter()
+        .filter(|p| Page::for_path(p) == page && (sub.is_none() || page.locate(p, ctx.doc).as_ref() == sub))
+        .collect()
+}
+
+/// The number of errors and warnings of `page` (with `sub`: of that subpage).
+pub(crate) fn problems(ctx: &Ctx<'_>, page: Page, sub: Option<&Sub>) -> (usize, usize) {
+    let mut counts = (0, 0);
+    for p in ctx.doc.problems().all() {
+        if Page::for_path(&p.path) == page && (sub.is_none() || page.locate(&p.path, ctx.doc).as_ref() == sub) {
+            if p.severity == Severity::Error {
+                counts.0 += 1;
+            } else {
+                counts.1 += 1;
+            }
+        }
+    }
+    counts
+}
+
+/// The header of a page: its title, the chips (changed values, problems) and one line of
+/// description.
+pub(crate) fn page_header(ui: &mut Ui, ctx: &mut Ctx<'_>, page: Page, description: &str) {
+    let changed = changed(ctx, page, None);
+    let problems = problems(ctx, page, None);
+    title_line(ui, page.title(), &changed, problems);
+    description_line(ui, description);
+}
+
+/// The header of a subpage: the breadcrumb (area › page ›, both links), the title of the
+/// subpage with its chips, and one line of description.
+pub(crate) fn sub_header(ui: &mut Ui, ctx: &mut Ctx<'_>, page: Page, sub: &Sub, description: Option<&str>) {
+    let title = page.sub_title(sub, ctx.doc);
+    breadcrumb(ui, ctx, page);
+    let changed = changed(ctx, page, Some(sub));
+    let problems = problems(ctx, page, Some(sub));
+    title_line(ui, &title, &changed, problems);
+    if let Some(d) = description {
+        description_line(ui, d);
+    } else {
+        ui.add_space(theme::GAP_L);
+    }
+}
+
+/// "Windows › Layout & gaps ›": the area opens its first page, the page closes the subpage.
+fn breadcrumb(ui: &mut Ui, ctx: &mut Ctx<'_>, page: Page) {
+    let area = page.area();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::GAP_S;
+        if crumb(ui, area.title()).clicked()
+            && let Some(first) = area.pages().first()
+        {
+            ctx.act(Action::Open(*first, None));
+        }
+        ui.label(RichText::new(s::CRUMB_SEPARATOR).size(theme::SMALL_SIZE).color(theme::palette().weak));
+        if crumb(ui, page.title()).on_hover_text(s::BACK_HINT).clicked() {
+            ctx.state.sub = None;
+        }
+        ui.label(RichText::new(s::CRUMB_SEPARATOR).size(theme::SMALL_SIZE).color(theme::palette().weak));
+    });
+}
+
+/// One part of the breadcrumb: secondary text, underlined under the pointer.
+fn crumb(ui: &mut Ui, text: &str) -> egui::Response {
+    let p = theme::palette();
+    let resp = ui.add(
+        egui::Label::new(RichText::new(text).size(theme::SMALL_SIZE).color(p.weak))
+            .sense(Sense::click())
+            .selectable(false),
+    );
+    if resp.hovered() {
+        let r = resp.rect;
+        ui.painter().hline(r.x_range(), r.bottom() - 1.0, egui::Stroke::new(1.0_f32, p.weak));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The title (large, semibold) with the chips after it.
+fn title_line(ui: &mut Ui, title: &str, changed: &[KeyPath], (errors, warnings): (usize, usize)) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::GAP_L;
+        ui.label(RichText::new(title).size(theme::HEADING_SIZE).family(theme::title_family(ui)).strong());
+        if !changed.is_empty() {
+            let text =
+                if changed.len() == 1 { s::ONE_CHANGED.to_owned() } else { format!("{} changed", changed.len()) };
+            let list: Vec<String> = changed.iter().take(12).map(ToString::to_string).collect();
+            let more = if changed.len() > 12 { "\n…" } else { "" };
+            chip(ui, &text, theme::palette().weak).on_hover_text(format!(
+                "{}\n{}{more}",
+                s::CHANGED_HINT,
+                list.join("\n")
+            ));
+        }
+        if errors > 0 {
+            let text = if errors == 1 { "1 error".to_owned() } else { format!("{errors} errors") };
+            chip(ui, &text, widgets::error());
+        } else if warnings > 0 {
+            let text = if warnings == 1 { "1 warning".to_owned() } else { format!("{warnings} warnings") };
+            chip(ui, &text, widgets::warning());
+        }
+    });
+}
+
+fn description_line(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).color(theme::palette().weak));
+    ui.add_space(theme::GAP_XL);
+}
+
+/// A chip: small text in `color` in a rounded outline of the same colour.
+pub(crate) fn chip(ui: &mut Ui, text: &str, color: Color32) -> egui::Response {
+    let font = egui::FontId::proportional(theme::SMALL_SIZE);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let size = galley.size() + 2.0 * theme::CHIP_PADDING;
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(u8::MAX),
+            egui::Stroke::new(1.0_f32, color),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(rect.center() - galley.size() / 2.0, galley, color);
+    }
+    resp
+}
+
+/// One option of [`quick_choice`].
+#[derive(Debug, Clone)]
+pub(crate) struct Choice<'a, T> {
+    pub value: T,
+    pub title: &'a str,
+    pub description: &'a str,
+}
+
+/// The main decision of a page as large tiles side by side (they wrap on a narrow window): the
+/// chosen one has a light outline. Returns the option clicked when it is not the chosen one.
+/// `current` is `None` when none of them applies (e.g. a value only the text editor can set).
+pub(crate) fn quick_choice<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    choices: &[Choice<'_, T>],
+    current: Option<&T>,
+) -> Option<T> {
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(theme::TILE_GAP, theme::TILE_GAP);
+        for c in choices {
+            let selected = current == Some(&c.value);
+            if choice_tile(ui, c.title, c.description, selected).clicked() && !selected {
+                picked = Some(c.value.clone());
+            }
+        }
+    });
+    ui.add_space(theme::GAP_XL);
+    picked
+}
+
+/// One tile of [`quick_choice`].
+fn choice_tile(ui: &mut Ui, title: &str, description: &str, selected: bool) -> egui::Response {
+    let size = vec2(theme::CHOICE_WIDTH, theme::CHOICE_HEIGHT);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, enabled, selected, title));
+    if ui.is_rect_visible(rect) {
+        let p = theme::palette();
+        let hovered = resp.hovered() && enabled;
+        let fill = if selected || hovered { p.surface_hover } else { p.surface };
+        let edge = if selected {
+            egui::Stroke::new(theme::SELECTED_WIDTH, p.accent_fg)
+        } else if hovered {
+            egui::Stroke::new(1.0_f32, p.border_strong)
+        } else {
+            egui::Stroke::new(1.0_f32, p.border)
+        };
+        let painter = ui.painter();
+        painter.rect(rect, theme::RADIUS, fill, edge, egui::StrokeKind::Inside);
+        let inner = rect.shrink2(theme::TILE_PADDING);
+        let title_font = egui::FontId::new(theme::BODY_SIZE, theme::title_family(ui));
+        let title = painter.layout(title.to_owned(), title_font, p.text, inner.width());
+        let title_height = title.size().y;
+        painter.galley(inner.left_top(), title, p.text);
+        let mut job = egui::text::LayoutJob::simple(
+            description.to_owned(),
+            egui::FontId::proportional(theme::SMALL_SIZE),
+            p.weak,
+            inner.width(),
+        );
+        job.wrap.max_rows = 2;
+        job.wrap.overflow_character = Some('…');
+        let galley = painter.layout_job(job);
+        painter.galley(pos2(inner.left(), inner.top() + title_height + theme::GAP_S), galley, p.weak);
+        if selected {
+            // A filled dot in the corner, like a chosen radio button.
+            let c = pos2(rect.right() - theme::TILE_PADDING.x - 4.0, rect.top() + theme::TILE_PADDING.y + 6.0);
+            painter.circle_filled(c, 4.0, p.accent);
+        }
+        focus_ring(ui, &resp);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A tile that opens the subpage `sub` of `page`: its icon, title, the summary of its values
+/// and, when the subpage has problems, their number. Returns the response of the tile.
+pub(crate) fn open_tile(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    page: Page,
+    sub: Sub,
+    icon: Icon,
+    title: &str,
+    summary: &[Part],
+) -> egui::Response {
+    let marker = problem_marker(ctx, page, &sub);
+    let resp = tile(ui, icon, title, summary, marker, None).0;
+    if resp.clicked() {
+        ctx.state.sub = Some(sub);
+    }
+    resp
+}
+
+/// A tile for an on/off setting at `path`: the switch at its right end. With `sub`, the tile
+/// also opens that subpage (the switch switches, the rest of the tile opens); without, a click
+/// anywhere switches.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn switch_tile(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    page: Page,
+    path: &KeyPath,
+    sub: Option<Sub>,
+    icon: Icon,
+    title: &str,
+    summary: &[Part],
+) -> egui::Response {
+    let on = ctx.doc.effective_value(path).and_then(Value::as_bool).unwrap_or(false);
+    let locked = ctx.locked(path);
+    let marker = sub.as_ref().and_then(|s| problem_marker(ctx, page, s));
+    let switch = Some(SwitchSpec { on, enabled: !locked, opens: sub.is_some() });
+    let (resp, switched) = tile(ui, icon, title, summary, marker, switch);
+    ctx.take_highlight(path, &resp);
+    if switched || (sub.is_none() && resp.clicked() && !locked) {
+        ctx.set(path, Value::Boolean(!on));
+    } else if resp.clicked()
+        && let Some(sub) = sub
+    {
+        ctx.state.sub = Some(sub);
+    }
+    resp
+}
+
+/// The worst problem of a subpage and how many there are.
+fn problem_marker(ctx: &Ctx<'_>, page: Page, sub: &Sub) -> Option<(Severity, usize)> {
+    match problems(ctx, page, Some(sub)) {
+        (0, 0) => None,
+        (0, w) => Some((Severity::Warning, w)),
+        (e, _) => Some((Severity::Error, e)),
+    }
+}
+
+/// The switch of a [`tile`].
+#[derive(Debug, Clone, Copy)]
+struct SwitchSpec {
+    on: bool,
+    enabled: bool,
+    /// The tile opens a subpage as well (it keeps its chevron).
+    opens: bool,
+}
+
+/// A tile: a full-width row with an icon, the title, the summary below it and a chevron (or a
+/// switch). Returns the response of the tile and whether the switch was clicked.
+fn tile(
+    ui: &mut Ui,
+    icon: Icon,
+    title: &str,
+    summary: &[Part],
+    marker: Option<(Severity, usize)>,
+    switch: Option<SwitchSpec>,
+) -> (egui::Response, bool) {
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, theme::TILE_HEIGHT), Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, title));
+    let mut switched = false;
+    // The switch sits on top of the tile (added after it, it gets the click).
+    let switch_rect = switch.map(|_| {
+        let right = rect.right() - theme::TILE_PADDING.x - if switch.is_some_and(|s| s.opens) { 22.0 } else { 0.0 };
+        egui::Rect::from_min_size(
+            pos2(right - theme::SWITCH_SIZE.x, rect.center().y - theme::SWITCH_SIZE.y / 2.0),
+            theme::SWITCH_SIZE,
+        )
+    });
+    let switch_resp = switch_rect.zip(switch).map(|(r, spec)| {
+        let id = resp.id.with("switch");
+        let sense = if spec.enabled { Sense::click() } else { Sense::hover() };
+        let sr = ui.interact(r, id, sense);
+        sr.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, spec.enabled, spec.on, title));
+        if sr.clicked() {
+            switched = true;
+        }
+        (sr, spec)
+    });
+    if ui.is_rect_visible(rect) {
+        let p = theme::palette();
+        let hovered = enabled && (resp.hovered() || switch_resp.as_ref().is_some_and(|(r, _)| r.hovered()));
+        let painter = ui.painter();
+        let fill = if hovered { p.surface_hover } else { p.surface };
+        let edge = egui::Stroke::new(1.0_f32, if hovered { p.border_strong } else { p.border });
+        painter.rect(rect, theme::RADIUS, fill, edge, egui::StrokeKind::Inside);
+        // The icon in a square of its own.
+        let icon_rect = egui::Rect::from_min_size(
+            pos2(rect.left() + theme::TILE_PADDING.x, rect.center().y - theme::TILE_ICON / 2.0),
+            vec2(theme::TILE_ICON, theme::TILE_ICON),
+        );
+        painter.rect_filled(icon_rect, theme::RADIUS, p.bg);
+        painter.text(
+            icon_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon.glyph(),
+            egui::FontId::proportional(theme::TILE_ICON_SIZE),
+            p.weak,
+        );
+        let text_left = icon_rect.right() + theme::TILE_PADDING.x;
+        let mut right = rect.right() - theme::TILE_PADDING.x;
+        let opens = switch.is_none_or(|s| s.opens);
+        if opens {
+            paint_chevron_right(painter, pos2(right - 4.0, rect.center().y), if hovered { p.text } else { p.weak });
+            right -= 22.0;
+        }
+        if let Some((sr, spec)) = &switch_resp {
+            paint_switch(ui, sr, sr.rect, spec.on, spec.enabled);
+            right = sr.rect.left() - theme::GAP_L;
+        }
+        if let Some((severity, n)) = marker {
+            let color = widgets::severity_color(severity);
+            let sign = if severity == Severity::Error { "⛔" } else { "⚠" };
+            let galley =
+                painter.layout_no_wrap(format!("{sign} {n}"), egui::FontId::proportional(theme::SMALL_SIZE), color);
+            let pos = pos2(right - galley.size().x, rect.center().y - galley.size().y / 2.0);
+            right = pos.x - theme::GAP_L;
+            painter.galley(pos, galley, color);
+        }
+        let text_width = (right - text_left).max(40.0);
+        let title_font = egui::FontId::new(theme::BODY_SIZE, theme::title_family(ui));
+        let mut title_job = egui::text::LayoutJob::simple_singleline(title.to_owned(), title_font, p.text);
+        title_job.wrap.max_width = text_width;
+        title_job.wrap.max_rows = 1;
+        title_job.wrap.overflow_character = Some('…');
+        let title_galley = painter.layout_job(title_job);
+        let summary_galley = (!summary.is_empty()).then(|| painter.layout_job(summary_job(summary, text_width)));
+        let total = title_galley.size().y + summary_galley.as_ref().map_or(0.0, |g| g.size().y + theme::GAP_XS);
+        let top = rect.center().y - total / 2.0;
+        let title_height = title_galley.size().y;
+        painter.galley(pos2(text_left, top), title_galley, p.text);
+        if let Some(g) = summary_galley {
+            painter.galley(pos2(text_left, top + title_height + theme::GAP_XS), g, p.weak);
+        }
+        focus_ring(ui, &resp);
+    }
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    (resp, switched)
+}
+
+/// The summary of a tile in one line: the parts joined by " · ", parts that are not set in grey
+/// italics, cut with "…" at `width`.
+fn summary_job(parts: &[Part], width: f32) -> egui::text::LayoutJob {
+    let p = theme::palette();
+    let font = egui::FontId::proportional(theme::SMALL_SIZE);
+    let mut job = egui::text::LayoutJob::default();
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            job.append(s::SUMMARY_SEPARATOR, 0.0, egui::TextFormat::simple(font.clone(), p.weak));
+        }
+        let format = if part.unset {
+            egui::TextFormat { font_id: font.clone(), color: p.unset, italics: true, ..Default::default() }
+        } else {
+            egui::TextFormat::simple(font.clone(), p.weak)
+        };
+        job.append(&part.text, 0.0, format);
+    }
+    job.wrap.max_width = width;
+    job.wrap.max_rows = 1;
+    job.wrap.overflow_character = Some('…');
+    job
+}
+
+/// A chevron that points right (the tile opens a subpage).
+fn paint_chevron_right(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let h = theme::CHEVRON_WIDTH / 2.0;
+    let points = vec![
+        pos2(center.x - h / 2.0, center.y - h),
+        pos2(center.x + h / 2.0, center.y),
+        pos2(center.x - h / 2.0, center.y + h),
+    ];
+    painter.add(egui::epaint::PathShape::line(points, egui::Stroke::new(1.5_f32, color)));
+}
+
+/// A switch for an on/off value; the response is changed when it was switched.
+pub(crate) fn switch(ui: &mut Ui, on: &mut bool) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(theme::SWITCH_SIZE.x, theme::INPUT_HEIGHT), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let (value, enabled) = (*on, ui.is_enabled());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, value, ""));
+    if ui.is_rect_visible(rect) {
+        let track = egui::Rect::from_center_size(rect.center(), theme::SWITCH_SIZE);
+        paint_switch(ui, &resp, track, value, enabled);
+    }
+    resp
+}
+
+/// Draws a switch into `rect` (the pointer and focus state from `resp`): on, a light track
+/// with a dark knob at the right; off, an outlined track with a grey knob at the left.
+fn paint_switch(ui: &Ui, resp: &egui::Response, rect: egui::Rect, on: bool, enabled: bool) {
+    let p = theme::palette();
+    let how_on = ui.ctx().animate_bool_responsive(resp.id.with("on"), on);
+    let radius = rect.height() / 2.0;
+    let painter = ui.painter();
+    let hovered = resp.hovered() && enabled;
+    let alpha = if enabled { 1.0 } else { 0.5 };
+    if on {
+        painter.rect_filled(rect, egui::CornerRadius::same(u8::MAX), p.accent.gamma_multiply(alpha));
+    } else {
+        let edge = if hovered { p.text } else { p.weak };
+        painter.rect(
+            rect,
+            egui::CornerRadius::same(u8::MAX),
+            Color32::TRANSPARENT,
+            egui::Stroke::new(1.0_f32, edge.gamma_multiply(alpha)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
+    let knob = if on { p.on_accent } else { p.weak };
+    painter.circle_filled(pos2(x, rect.center().y), radius - 4.0, knob.gamma_multiply(alpha));
+    if resp.has_focus() {
+        let stroke = egui::Stroke::new(theme::FOCUS_WIDTH, p.accent_fg);
+        painter.rect_stroke(
+            rect.expand(theme::FOCUS_GAP),
+            egui::CornerRadius::same(u8::MAX),
+            stroke,
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
+/// The keyboard focus outline around a tile.
+fn focus_ring(ui: &Ui, resp: &egui::Response) {
+    if resp.has_focus() {
+        let p = theme::palette();
+        let stroke = egui::Stroke::new(theme::FOCUS_WIDTH, p.accent_fg);
+        ui.painter().rect_stroke(
+            resp.rect.expand(theme::FOCUS_GAP),
+            theme::RADIUS + 1,
+            stroke,
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
+/// A list of tiles with the gap between them.
+pub(crate) fn tiles<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let r = ui
+        .scope(|ui| {
+            ui.spacing_mut().item_spacing.y = theme::TILE_GAP;
+            body(ui)
+        })
+        .inner;
+    ui.add_space(theme::GAP_XL);
+    r
+}
+
+/// A section of a subpage: a strong title, an optional line of explanation and the rows in a
+/// card below it.
+#[allow(dead_code, reason = "for subpages with several sections")]
+pub(crate) fn section<R>(ui: &mut Ui, title: &str, intro: Option<&str>, body: impl FnOnce(&mut Ui) -> R) -> R {
+    section_title(ui, None, title, intro);
+    card(ui, body)
+}
+
+/// [`section`] that a jump to `path` (search, problems) scrolls to.
+pub(crate) fn section_at<R>(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    title: &str,
+    intro: Option<&str>,
+    body: impl FnOnce(&mut Ui, &mut Ctx<'_>) -> R,
+) -> R {
+    section_title(ui, Some((ctx, path)), title, intro);
+    card(ui, |ui| body(ui, ctx))
+}
+
+/// The title of a section: semibold in the section size, with an optional explanation below.
+pub(crate) fn section_title(ui: &mut Ui, at: Option<(&mut Ctx<'_>, &KeyPath)>, title: &str, intro: Option<&str>) {
+    ui.add_space(theme::GROUP_GAP);
+    let resp = ui.label(RichText::new(title).strong().size(theme::SECTION_SIZE).family(theme::title_family(ui)));
+    if let Some((ctx, path)) = at {
+        ctx.take_highlight(path, &resp);
+    }
+    if let Some(t) = intro {
+        ui.label(RichText::new(t).size(theme::SMALL_SIZE).color(theme::palette().weak));
+    }
+    ui.add_space(theme::GAP_S);
+}
+
+/// A card: the rows of a section on the surface colour with a faint edge.
+pub(crate) fn card<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let p = theme::palette();
+    egui::Frame::new()
+        .fill(p.surface)
+        .stroke(egui::Stroke::new(1.0_f32, p.border))
+        .corner_radius(theme::RADIUS)
+        .inner_margin(theme::SECTION_MARGIN)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui)
+        })
+        .inner
+}
+
+/// A link: underlined, in the link colour, with an arrow after it. Returns its response.
+pub(crate) fn link(ui: &mut Ui, text: &str) -> egui::Response {
+    let p = theme::palette();
+    let label = format!("{text} {}", s::LINK_ARROW);
+    let resp = ui
+        .add(egui::Label::new(RichText::new(label).color(p.link).underline()).sense(Sense::click()).selectable(false));
+    if resp.hovered() {
+        ui.painter().hline(resp.rect.x_range(), resp.rect.bottom() - 1.0, egui::Stroke::new(1.0_f32, p.text));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The tile "More options" at the end of a page: opens the subpage with the rarely changed
+/// settings.
+pub(crate) fn more_tile(ui: &mut Ui, ctx: &mut Ctx<'_>, page: Page, sub: Sub, summary: &str) -> egui::Response {
+    open_tile(ui, ctx, page, sub, Icon::More, s::MORE_OPTIONS, &[Part::set(summary)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every icon is in the fonts the window has without the Windows fonts (the built-in ones),
+    /// so that no tile shows an empty box.
+    #[test]
+    fn icons_are_in_the_fonts() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let font = egui::FontId::proportional(theme::TILE_ICON_SIZE);
+        let missing: Vec<&str> = Icon::ALL
+            .iter()
+            .map(|i| i.glyph())
+            .filter(|g| !ctx.fonts_mut(|f| g.chars().all(|c| f.has_glyph(&font, c))))
+            .collect();
+        assert!(missing.is_empty(), "missing glyphs: {missing:?}");
+    }
+
+    #[test]
+    fn summary_marks_unset_parts() {
+        let job = summary_job(&[Part::set("8 px between windows"), Part::unset("edge not set")], 400.0);
+        assert_eq!(job.text, "8 px between windows · edge not set");
+        assert!(job.sections.iter().any(|s| s.format.italics), "unset parts are italic");
+        assert_eq!(job.sections.iter().filter(|s| s.format.italics).count(), 1);
+    }
+}

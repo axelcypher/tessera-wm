@@ -173,6 +173,8 @@ pub(crate) struct UiState {
     pub palette: Option<PaletteTarget>,
     pub palette_query: String,
     pub hotkey_filter: String,
+    /// The open subpage of the page (`None`: the page itself).
+    pub sub: Option<super::pages::Sub>,
     /// Field or section to scroll to (from the problems list or the search).
     pub highlight: Option<KeyPath>,
     /// Frames the highlight has waited for its field (it is dropped when the field is not shown).
@@ -200,8 +202,6 @@ pub(crate) struct UiState {
     pub scene: super::scene::SceneEditor,
     /// The widgets tab of the wallpaper page.
     pub widget_editor: super::widget_editor::WidgetEditor,
-    /// The tab of the RGB page.
-    pub rgb_tab: super::fx::RgbTab,
     /// The device layout tab of the RGB page.
     pub device_layout: super::device_layout::DeviceLayoutEditor,
     pub actions: Vec<Action>,
@@ -356,9 +356,10 @@ pub(crate) fn is_unset(ctx: &Ctx<'_>, path: &KeyPath) -> bool {
     matches!(ctx.doc.source(path), Source::Builtin | Source::Machine | Source::Unset)
 }
 
-/// The text of a value that is not set ("not set", "Default (x)", "any"): the weak colour.
+/// The text of a value that is not set ("not set", "Default (x)", "any"): grey italics
+/// ([`theme::Palette::unset`]), so that it differs from a set value and from help text.
 pub(crate) fn unset_text(text: impl Into<String>) -> RichText {
-    RichText::new(text).weak()
+    RichText::new(text).color(theme::palette().unset).italics()
 }
 
 /// The text of a value in a combo box or on a button: the weak colour while it is not set
@@ -854,65 +855,6 @@ fn focus_ring(ui: &Ui, resp: &egui::Response) {
     }
 }
 
-/// A navigation entry of the sidebar (Scry's `.nav-item`): weak text, a background under the
-/// pointer, and the open page on the accent background ([`theme::Palette::selected`]) in normal
-/// text. `color` colours the text of an entry that is not open (errors); `pill` is a count drawn
-/// as a pill in its colour at the right end (Scry's `.count`); `mark` a sign before it.
-pub(crate) fn nav_item(
-    ui: &mut Ui,
-    selected: bool,
-    text: &str,
-    color: Option<Color32>,
-    pill: Option<(&str, Color32)>,
-    mark: Option<(&str, Color32)>,
-) -> egui::Response {
-    let size = egui::vec2(ui.available_width(), theme::NAV_HEIGHT);
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    let enabled = ui.is_enabled();
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, enabled, selected, text));
-    if ui.is_rect_visible(rect) {
-        let p = theme::of(theme::theme_of(ui.visuals()));
-        let hovered = resp.hovered();
-        let painter = ui.painter();
-        if selected || hovered {
-            let fill = if selected { p.selected } else { p.surface_hover };
-            painter.rect_filled(rect, theme::RADIUS, fill);
-        }
-        // Under the pointer normal text, also for a page with errors (the error colour on the
-        // hover fill has 4.3:1 in the light theme; the pill keeps it).
-        let fg = match (selected || hovered, color) {
-            (true, _) => p.text,
-            (false, Some(c)) => c,
-            (false, None) => p.weak,
-        };
-        let body = egui::TextStyle::Body.resolve(ui.style());
-        let left = egui::pos2(rect.left() + theme::NAV_PADDING, rect.center().y);
-        painter.text(left, egui::Align2::LEFT_CENTER, text, body, fg);
-        let mut right = rect.right() - theme::NAV_PADDING;
-        if let Some((count, fill)) = pill {
-            let font = egui::FontId::proportional(theme::BADGE_SIZE);
-            let galley = painter.layout_no_wrap(count.to_owned(), font, theme::text_on(fill));
-            let size = galley.size() + 2.0 * theme::PILL_PADDING;
-            // At least round: a single digit is a circle.
-            let size = egui::vec2(size.x.max(size.y), size.y);
-            let pill = egui::Rect::from_min_size(egui::pos2(right - size.x, rect.center().y - size.y / 2.0), size);
-            painter.rect_filled(pill, egui::CornerRadius::same(u8::MAX), fill);
-            painter.galley(pill.center() - galley.size() / 2.0, galley, theme::text_on(fill));
-            right = pill.left() - theme::PILL_GAP;
-        }
-        if let Some((sign, c)) = mark {
-            let small = egui::TextStyle::Small.resolve(ui.style());
-            painter.text(egui::pos2(right, rect.center().y), egui::Align2::RIGHT_CENTER, sign, small, c);
-        }
-        // The keyboard focus inside the entry: the sidebar ends at its edges.
-        if resp.has_focus() {
-            let stroke = egui::Stroke::new(theme::FOCUS_WIDTH, p.accent_fg);
-            painter.rect_stroke(rect, theme::RADIUS, stroke, egui::StrokeKind::Inside);
-        }
-    }
-    resp
-}
-
 /// A card (Scry's `.card`): a list entry on a surface with an edge, with little space inside
 /// ([`theme::CARD_MARGIN`]).
 pub(crate) fn card<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
@@ -1029,10 +971,10 @@ pub(crate) fn hint(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).weak().italics());
 }
 
-/// A check box for a boolean setting.
+/// A switch for a boolean setting.
 pub(crate) fn edit_bool(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: bool) {
     let mut v = current;
-    if checkbox(ui, &mut v, "").changed() {
+    if super::kit::switch(ui, &mut v).changed() {
         ctx.set(path, Value::Boolean(v));
     }
 }
@@ -1111,8 +1053,7 @@ pub(crate) fn edit_float(
 pub(crate) fn add_value(ui: &mut Ui, unset: bool, widget: impl egui::Widget) -> egui::Response {
     ui.scope(|ui| {
         if unset {
-            let weak = ui.visuals().weak_text_color();
-            ui.visuals_mut().widgets.inactive.fg_stroke.color = weak;
+            ui.visuals_mut().widgets.inactive.fg_stroke.color = theme::palette().unset;
         }
         ui.add(widget)
     })
@@ -1122,12 +1063,13 @@ pub(crate) fn add_value(ui: &mut Ui, unset: bool, widget: impl egui::Widget) -> 
 /// A text field of a value: its hint says "not set" while the value is not set, and a default
 /// it shows is in the weak colour like a placeholder.
 fn value_field<'t>(ui: &Ui, text: &'t mut dyn egui::TextBuffer, unset: bool, hint_text: &str) -> TextEdit<'t> {
+    let _ = ui;
     let edit = field(text);
     if !unset {
-        return edit.hint_text(hint_text);
+        return edit.hint_text(unset_text(hint_text));
     }
     let hint = if hint_text.is_empty() { s::NOT_SET } else { hint_text };
-    edit.hint_text(hint).text_color(ui.visuals().weak_text_color())
+    edit.hint_text(unset_text(hint)).text_color(theme::palette().unset)
 }
 
 pub(crate) fn edit_string(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &str, hint_text: &str) {
@@ -1586,53 +1528,6 @@ mod tests {
     use super::super::test_support as t;
     use super::*;
 
-    /// `fg` at `alpha` over `bg`, as Scry's translucent tokens are drawn.
-    fn mix(fg: Color32, alpha: f32, bg: Color32) -> [u8; 3] {
-        let m = |f: u8, b: u8| (f32::from(f) * alpha + f32::from(b) * (1.0 - alpha)).round() as u8;
-        [m(fg.r(), bg.r()), m(fg.g(), bg.g()), m(fg.b(), bg.b())]
-    }
-
-    /// The open page in the navigation is drawn on the accent background (Scry's `--selected`:
-    /// the accent at 22 % or 16 % over the page); the other entries have none.
-    #[test]
-    fn selected_navigation_entry_has_the_accent() {
-        for (theme, alpha) in [(Theme::Dark, 0.22), (Theme::Light, 0.16)] {
-            let p = theme::of(theme);
-            let selected = p.selected;
-            assert_eq!([selected.r(), selected.g(), selected.b()], mix(theme::ACCENT, alpha, p.bg), "{theme:?}");
-            let egui_ctx = t::themed(theme);
-            let mut entries = Vec::new();
-            let mut rects = Vec::new();
-            for _ in 0..2 {
-                entries.clear();
-                let out = t::frame(&egui_ctx, Vec::new(), |ui| {
-                    ui.set_width(200.0);
-                    entries.push(nav_item(ui, false, "General", None, None, None).rect);
-                    entries.push(nav_item(ui, true, "Bar", None, Some(("1", p.warning)), None).rect);
-                    let rules =
-                        nav_item(ui, false, "Rules", Some(p.error), Some(("2", p.error)), Some(("⏺", p.warning)));
-                    entries.push(rules.rect);
-                });
-                rects = t::filled_rects(&t::shapes(&out));
-            }
-            let accented: Vec<_> = rects.iter().filter(|(_, fill)| *fill == selected).map(|(r, _)| *r).collect();
-            assert_eq!(accented, [entries[1]], "{theme:?}: only the open page has the accent: {rects:?}");
-            assert_eq!(entries[1].height(), theme::NAV_HEIGHT);
-            for other in [entries[0], entries[2]] {
-                assert!(
-                    rects.iter().all(|(r, _)| *r != other),
-                    "{theme:?}: an entry that is not open has no background"
-                );
-            }
-            // The counts of findings are pills in the colour of errors or warnings at the right end.
-            for (entry, fill) in [(entries[1], p.warning), (entries[2], p.error)] {
-                let pill = rects.iter().find(|(r, c)| *c == fill && entry.contains_rect(*r));
-                let pill = pill.map(|(r, _)| *r).unwrap();
-                assert!(pill.right() < entry.right() && pill.center().x > entry.center().x, "{theme:?}: {pill:?}");
-            }
-        }
-    }
-
     /// Draws [`edit_bool`] for `path` with `events` as input.
     fn draw_bool(
         egui_ctx: &egui::Context,
@@ -1649,32 +1544,31 @@ mod tests {
         })
     }
 
-    /// A boolean setting is a check box in the accent colour (Scry: an 18 px native check box
-    /// with `accent-color`): empty it has the fill of a field and an edge in the weak colour,
-    /// ticked the accent; a click ticks it and writes the value.
+    /// A boolean setting is a switch: off an outlined track in the secondary colour, on a track
+    /// in the accent colour (white in the dark theme); a click switches it and writes the value.
     #[test]
-    fn boolean_settings_are_accent_check_boxes() {
+    fn boolean_settings_are_switches() {
         for theme in [Theme::Dark, Theme::Light] {
-            let (p, f) = (theme::of(theme), theme::form_of(theme));
+            let p = theme::of(theme);
             let mut doc = t::doc("[desktop_icons]\nauto_hide = false\n");
             let mut state = UiState::default();
             let path = KeyPath::parse("desktop_icons.auto_hide");
             let egui_ctx = t::themed(theme);
-            let square = |out: &egui::FullOutput| {
+            let track = |out: &egui::FullOutput| {
                 t::shapes(out).into_iter().find_map(|s| match s {
-                    egui::Shape::Rect(r) if r.rect.size() == egui::Vec2::splat(theme::CHECKBOX_SIZE) => Some(r),
+                    egui::Shape::Rect(r) if r.rect.size() == theme::SWITCH_SIZE => Some(r),
                     _ => None,
                 })
             };
             let _ = draw_bool(&egui_ctx, &mut doc, &mut state, &path, Vec::new());
-            let off = square(&draw_bool(&egui_ctx, &mut doc, &mut state, &path, Vec::new())).unwrap();
-            assert_eq!((off.fill, off.stroke.color), (f.fill, p.weak), "{theme:?}: empty");
+            let off = track(&draw_bool(&egui_ctx, &mut doc, &mut state, &path, Vec::new())).unwrap();
+            assert_eq!((off.fill, off.stroke.color), (Color32::TRANSPARENT, p.weak), "{theme:?}: off");
             let [press, release] = t::click(off.rect.center());
             let _ = draw_bool(&egui_ctx, &mut doc, &mut state, &path, press);
             let _ = draw_bool(&egui_ctx, &mut doc, &mut state, &path, release);
-            assert_eq!(doc.effective_value(&path), Some(&Value::Boolean(true)), "{theme:?}: the click ticked it");
-            let on = square(&draw_bool(&egui_ctx, &mut doc, &mut state, &path, Vec::new())).unwrap();
-            assert_eq!(on.fill, p.accent, "{theme:?}: ticked is the accent");
+            assert_eq!(doc.effective_value(&path), Some(&Value::Boolean(true)), "{theme:?}: the click switched it");
+            let on = track(&draw_bool(&egui_ctx, &mut doc, &mut state, &path, Vec::new())).unwrap();
+            assert_eq!(on.fill, p.accent, "{theme:?}: on is the accent");
         }
     }
 
@@ -1879,7 +1773,7 @@ mod tests {
             };
             let unset = colors("[[rules]]\nexe = \"a.exe\"\n");
             for text in ["77", "https://x", "default"] {
-                assert_eq!(color_of(&unset, text), p.weak, "{theme:?}: unset {text}");
+                assert_eq!(color_of(&unset, text), p.unset, "{theme:?}: unset {text}");
             }
             let set = colors(
                 "[general]\nresize_delta = 77\n[community_rules]\nurl = \"https://x\"\n[[rules]]\nexe = \"a.exe\"\n",

@@ -36,18 +36,70 @@ const RICH: &str = "[general]\nresize_delta = 40\n\
     [[rgb.devices]]\nname = \"ram\"\nbackend = \"openrgb\"\n";
 
 type PageFn = fn(&mut eframe::egui::Ui, &mut Ctx<'_>);
-/// A page view: its name, the page, a setting to open, the tabs of the wallpaper and RGB pages.
-type Case = (&'static str, PageFn, Option<&'static str>, Option<fx::WallpaperTab>, Option<fx::RgbTab>);
+/// A page view: its name, the page's drawing, the page, a setting to open (the subpage that
+/// shows it opens, as a jump from the search or the problem list does), the tab of the
+/// wallpaper page.
+type Case = (&'static str, PageFn, pages::Page, Option<&'static str>, Option<fx::WallpaperTab>);
 
-fn state(open: Option<&str>, tab: Option<fx::WallpaperTab>, rgb: Option<fx::RgbTab>) -> UiState {
-    let mut s = UiState { highlight: open.map(KeyPath::parse), ..UiState::default() };
+fn state(
+    doc: &crate::document::Document,
+    page: pages::Page,
+    open: Option<&str>,
+    tab: Option<fx::WallpaperTab>,
+) -> UiState {
+    let highlight = open.map(KeyPath::parse);
+    let sub = highlight.as_ref().and_then(|h| page.locate(h, doc));
+    let mut s = UiState { highlight, sub, ..UiState::default() };
     if let Some(t) = tab {
         s.wallpaper_tab = t;
     }
-    if let Some(t) = rgb {
-        s.rgb_tab = t;
-    }
     s
+}
+
+/// The drawing of the pages that need nothing but the page context.
+fn draw_of(page: pages::Page) -> Option<PageFn> {
+    use pages::Page as P;
+    Some(match page {
+        P::General => pages::general,
+        P::Layout => pages::layout,
+        P::Monitors => monitors::page,
+        P::Rules => rules_page::page,
+        P::Hotkeys => hotkeys_page::page,
+        P::Appearance => pages::appearance,
+        P::Bar => bar::page,
+        P::Wallpaper => fx::wallpaper,
+        P::Rgb => fx::rgb,
+        P::Devices => fx::devices,
+        P::DeviceLayout => fx::device_layout,
+        P::Updates => super::updates::page,
+        P::All => pages::all,
+        P::Other => pages::other,
+        P::Daemon | P::Advanced => return None,
+    })
+}
+
+/// Every page and every subpage of which there is only one draws something and changes
+/// nothing, with an empty file and with a rich one.
+#[test]
+fn every_subpage_renders_without_changes() {
+    let live = Live::default();
+    for text in ["", RICH] {
+        for page in pages::Page::ALL {
+            let Some(draw) = draw_of(page) else { continue };
+            let subs = std::iter::once(None).chain(page.subpages().iter().map(|d| Some(d.sub())));
+            for sub in subs {
+                let mut d = doc(text);
+                let mut st = UiState { sub: sub.clone(), ..UiState::default() };
+                let texts = render(&mut d, &mut st, &live, draw);
+                assert!(!d.is_dirty(), "{page:?} {sub:?}: rendering changes nothing");
+                assert!(!texts.is_empty(), "{page:?} {sub:?}: the page shows something");
+                if let Some(sub) = &sub {
+                    let title = page.sub_title(sub, &d);
+                    assert!(texts.contains(&title), "{page:?} {sub:?}: the title {title:?} is shown: {texts:?}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -55,38 +107,50 @@ fn every_page_renders_without_changes() {
     let dump = std::env::var("TESSERA_REVIEW_DUMP").ok();
     let label = std::env::var("TESSERA_REVIEW_LABEL").unwrap_or_else(|_| "now".into());
     let live = Live::default();
+    use pages::Page as P;
     let cases: Vec<Case> = vec![
-        ("general", pages::general, None, None, None),
-        ("general-more", pages::general, Some("general.mouse_follows_focus"), None, None),
-        ("layout", pages::layout, None, None, None),
-        ("appearance", pages::appearance, None, None, None),
-        ("monitors", monitors::page, Some("monitors[0].name"), None, None),
-        ("rules", rules_page::page, Some("rules[0].exe"), None, None),
-        ("rules-1", rules_page::page, Some("rules[1].class"), None, None),
-        ("hotkeys", hotkeys_page::page, None, None, None),
-        ("hotkeys-mode", hotkeys_page::page, Some("hotkeys.modes.resize.enter"), None, None),
-        ("bar", bar::page, None, None, None),
-        ("bar-override", bar::page, Some("bar.overrides[0].height"), None, None),
-        ("wallpaper", fx::wallpaper, None, None, None),
-        ("wallpaper-scenes", fx::wallpaper, None, Some(fx::WallpaperTab::Scenes), None),
-        ("wallpaper-widgets", fx::wallpaper, None, Some(fx::WallpaperTab::Widgets), None),
-        ("wallpaper-options", fx::wallpaper, Some("wallpaper.schedule[0].from"), Some(fx::WallpaperTab::Options), None),
-        ("wallpaper-icons", fx::wallpaper, None, Some(fx::WallpaperTab::DesktopIcons), None),
-        ("widgets", widget_editor::editor, None, None, None),
-        ("desktop-icons", desktop_icons::editor, None, None, None),
-        ("rgb", fx::rgb, None, None, None),
-        ("rgb-cooler", fx::rgb, Some("rgb.devices[0].match"), None, None),
-        ("rgb-board", fx::rgb, Some("rgb.devices[1].zone"), None, None),
-        ("rgb-strip", fx::rgb, Some("rgb.devices[2].host"), None, None),
-        ("rgb-layout", fx::rgb, None, None, Some(fx::RgbTab::Layout)),
-        ("layout-editor", device_layout::editor, None, None, None),
-        ("all", pages::all, None, None, None),
-        ("all-rgb", pages::all, Some("rgb.devices[2].led_count"), None, None),
-        ("other", pages::other, None, None, None),
+        ("general", pages::general, P::General, None, None),
+        ("general-more", pages::general, P::General, Some("general.slow_start_delay_ms"), None),
+        ("general-focus", pages::general, P::General, Some("general.mouse_follows_focus"), None),
+        ("layout", pages::layout, P::Layout, None, None),
+        ("layout-gaps", pages::layout, P::Layout, Some("layout.container_padding"), None),
+        ("layout-custom", pages::layout, P::Layout, Some("layouts"), None),
+        ("appearance", pages::appearance, P::Appearance, None, None),
+        ("monitors", monitors::page, P::Monitors, Some("monitors[0].name"), None),
+        ("rules", rules_page::page, P::Rules, Some("rules[0].exe"), None),
+        ("rules-1", rules_page::page, P::Rules, Some("rules[1].class"), None),
+        ("hotkeys", hotkeys_page::page, P::Hotkeys, None, None),
+        ("hotkeys-mode", hotkeys_page::page, P::Hotkeys, Some("hotkeys.modes.resize.enter"), None),
+        ("bar", bar::page, P::Bar, None, None),
+        ("bar-override", bar::page, P::Bar, Some("bar.overrides[0].height"), None),
+        ("wallpaper", fx::wallpaper, P::Wallpaper, None, None),
+        ("wallpaper-scenes", fx::wallpaper, P::Wallpaper, None, Some(fx::WallpaperTab::Scenes)),
+        ("wallpaper-widgets", fx::wallpaper, P::Wallpaper, None, Some(fx::WallpaperTab::Widgets)),
+        (
+            "wallpaper-options",
+            fx::wallpaper,
+            P::Wallpaper,
+            Some("wallpaper.schedule[0].from"),
+            Some(fx::WallpaperTab::Options),
+        ),
+        ("wallpaper-icons", fx::wallpaper, P::Wallpaper, None, Some(fx::WallpaperTab::DesktopIcons)),
+        ("widgets", widget_editor::editor, P::Wallpaper, None, None),
+        ("desktop-icons", desktop_icons::editor, P::Wallpaper, None, None),
+        ("rgb", fx::rgb, P::Rgb, None, None),
+        ("rgb-cooler", fx::devices, P::Devices, Some("rgb.devices[0].match"), None),
+        ("rgb-board", fx::devices, P::Devices, Some("rgb.devices[1].zone"), None),
+        ("rgb-strip", fx::devices, P::Devices, Some("rgb.devices[2].host"), None),
+        ("rgb-layout", fx::device_layout, P::DeviceLayout, None, None),
+        ("layout-editor", device_layout::editor, P::DeviceLayout, None, None),
+        ("updates", super::updates::page, P::Updates, None, None),
+        ("all", pages::all, P::All, None, None),
+        ("all-rgb", pages::all, P::All, Some("rgb.devices[2].led_count"), None),
+        ("other", pages::other, P::Other, None, None),
     ];
-    for (name, page, open, tab, rgb) in cases {
+    for (name, draw, page, open, tab) in cases {
         let mut d = doc(RICH);
-        let mut st = state(open, tab, rgb);
+        let mut st = state(&d, page, open, tab);
+        let page = draw;
         let texts = render(&mut d, &mut st, &live, page);
         assert!(!d.is_dirty(), "{name}: rendering changes nothing");
         assert!(!texts.is_empty(), "{name}: the page shows something");

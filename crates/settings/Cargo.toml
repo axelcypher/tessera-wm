@@ -53,6 +53,8 @@ ab_glyph = "0.2.32"
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [target.'cfg(windows)'.dependencies]
+# The window handle of the settings window, for its custom title bar (eframe depends on it already).
+raw-window-handle = "0.6"
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

@@ -19,22 +19,49 @@ pub const APP_TITLE: &str = "Tessera Settings";
 pub const PAGE_GENERAL: &str = "General";
 pub const PAGE_LAYOUT: &str = "Layout & gaps";
 pub const PAGE_MONITORS: &str = "Monitors & workspaces";
+pub const TAB_MONITORS: &str = "Monitors";
 pub const PAGE_RULES: &str = "App rules";
 pub const PAGE_HOTKEYS: &str = "Hotkeys";
 pub const PAGE_APPEARANCE: &str = "Borders & effects";
 pub const PAGE_BAR: &str = "Bar";
 pub const PAGE_WALLPAPER: &str = "Wallpaper";
-pub const PAGE_RGB: &str = "RGB lighting";
-pub const PAGE_DAEMON: &str = "Daemon";
+pub const PAGE_RGB: &str = "Lighting";
+pub const PAGE_DEVICES: &str = "Devices";
+pub const PAGE_DEVICE_LAYOUT: &str = "Device layout";
+pub const PAGE_DAEMON: &str = "Tessera";
+pub const PAGE_UPDATES: &str = "Updates";
 pub const PAGE_OTHER: &str = "Other settings";
 pub const PAGE_ALL: &str = "All settings";
-pub const PAGE_ADVANCED: &str = "Advanced (TOML)";
+pub const PAGE_ADVANCED: &str = "Text editor";
 
-// Groups of the sidebar.
-pub const GROUP_WINDOWS: &str = "Windows";
-pub const GROUP_LOOK: &str = "Look";
-pub const GROUP_SYSTEM: &str = "System";
-pub const GROUP_FILE: &str = "Whole file";
+// The areas: the tabs of the title bar.
+pub const AREA_WINDOWS: &str = "Windows";
+pub const AREA_LOOK: &str = "Look";
+pub const AREA_RGB: &str = "RGB";
+pub const AREA_SYSTEM: &str = "System";
+pub const AREA_FILE: &str = "File";
+
+// The window: title bar and page tabs.
+pub const STATUS_RUNNING: &str = "Running";
+pub const STATUS_STOPPED: &str = "Not running";
+pub const STATUS_UNREACHABLE: &str = "Not responding";
+pub const STATUS_CHECKING: &str = "Checking…";
+pub const MORE_MENU: &str = "⋯";
+pub const MORE_MENU_HINT: &str = "Folders, import, reload, quit";
+pub const EDITED_FILE: &str = "The edited configuration file:";
+pub const WINDOW_MINIMIZE: &str = "Minimize";
+pub const WINDOW_MAXIMIZE: &str = "Maximize";
+pub const WINDOW_RESTORE: &str = "Restore down";
+pub const WINDOW_CLOSE: &str = "Close";
+
+// The page layout.
+pub const CRUMB_SEPARATOR: &str = "›";
+pub const BACK_HINT: &str = "Back to the page (Alt+Left)";
+pub const ONE_CHANGED: &str = "1 changed";
+pub const CHANGED_HINT: &str = "Values that differ from the saved file:";
+pub const SUMMARY_SEPARATOR: &str = " · ";
+pub const LINK_ARROW: &str = "→";
+pub const SETTINGS_SECTION: &str = "Settings";
 
 // Start at sign-in: the scheduled task of "Running elevated" ({task}: its path, {tasks}: a list).
 pub const AUTOSTART_TASK: &str =
@@ -52,24 +79,25 @@ pub const SEARCH_NONE: &str = "No setting matches. Try another word, or a key na
 pub const SEARCH_MORE: &str = "More matches: type more of the name.";
 
 // Toolbar.
-pub const SAVE: &str = "💾 Save";
+pub const SAVE: &str = "Save";
 pub const SAVE_HINT: &str = "Write tessera.toml (Ctrl+S). Comments and formatting are kept; a backup is written first.";
 pub const SAVE_BLOCKED: &str = "Fix the errors listed below before saving.";
 pub const DISCARD: &str = "Discard changes";
 pub const DISCARD_HINT: &str =
     "Reload the file from disk and drop all unsaved changes (Undo brings them back; typed text is dropped).";
-pub const UNDO: &str = "⟲ Undo";
+pub const UNDO: &str = "⟲";
 pub const UNDO_HINT: &str = "Undo the last change (Ctrl+Z)";
-pub const REDO: &str = "⟳ Redo";
+pub const REDO: &str = "⟳";
 pub const REDO_HINT: &str = "Redo (Ctrl+Y)";
-pub const MENU_FILE: &str = "File";
 pub const OPEN_CONFIG_FOLDER: &str = "Open config folder";
 pub const OPEN_LOGS: &str = "Open logs";
-pub const IMPORT_KOMOREBI: &str = "Import from komorebi / yasb…";
+pub const IMPORT_SETTINGS: &str = "Import settings…";
+pub const IMPORT_SETTINGS_HINT: &str = "Load the settings of another window manager, hotkey program or bar into the editor (nothing is written until you save).";
 pub const RELOAD_FROM_DISK: &str = "Reload from disk";
 pub const RELOAD_FROM_DISK_HINT: &str = "Read tessera.toml and the machine configuration files again.";
 pub const QUIT: &str = "Quit";
-pub const UNSAVED: &str = "⏺ unsaved changes";
+pub const UNSAVED: &str = "unsaved text";
+pub const ONE_UNSAVED: &str = "1 unsaved";
 pub const NEW_FILE: &str = "new file (created on save)";
 
 // Daemon status.
