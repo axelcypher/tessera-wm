@@ -140,9 +140,10 @@ abgelegt und begründet die vergebene Note.
 
 - **Phase 9, Nachtrag Lyrics als Wallpaper-Widget (Versuch 9):** Auf die Rückmeldung zu 0.4.0
   („unter Look > Wallpaper > Widgets sehe ich nur Heartbeat“; gewünscht war am 12.11. ein
-  Audio-Widget fürs Wallpaper) mit 8.9 bestanden. P9v9-M1 (mittel, im Bericht als N1: Überhang
-  der Glyphen nicht im Bildrand, Gabriola/Segoe Script abgeschnitten) und P9v9-N2 bis N5 werden
-  behoben; wegen des mittleren Befunds folgt eine Nachprüfung.
+  Audio-Widget fürs Wallpaper) mit 8.9 bestanden. P9v9-N1 (mittel: Überhang der Glyphen nicht im
+  Bildrand, Gabriola/Segoe Script abgeschnitten) und P9v9-N2 bis N5 (niedrig) sind behoben; die
+  Review-Tests sind als `crates/fx/src/win/review_p9a9.rs` übernommen. Wegen des mittleren
+  Befunds steht die Nachprüfung noch aus.
 - **Phase 6, Nachtrag Lyrics-Widget auf der Wallpaper-Seite (Versuch 19):** Mit 9.0 bestanden.
   P6v19-N1 (niedrig: die Zeile „New widget“ brach nicht um, **Add widget** fiel bei schmalem
   oder vergrößertem Fenster heraus) danach behoben, nicht nachgeprüft. Die Review-Tests sind als
