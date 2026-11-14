@@ -948,7 +948,11 @@ fn background_editor(
     });
 }
 
-/// The scene editor (a tab of the wallpaper page).
+/// The description of the subpage "Scenes" of the Wallpaper page.
+pub(crate) const DESCRIPTION: &str = "A scene is a background with images on top that move with the mouse \
+     (parallax). Use its name like a wallpaper name: as the default, per monitor or in schedules.";
+
+/// The scene editor (the subpage "Scenes" of the Wallpaper page).
 pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>, packages: &[Package]) {
     let mut editor = std::mem::take(&mut ctx.state.scene);
     editor_body(ui, ctx, &mut editor, packages);
@@ -959,11 +963,16 @@ pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>, packages: &[Package]) {
 fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, packages: &[Package]) {
     let wp = KeyPath::parse("wallpaper");
     let scenes_path = wp.key("scenes");
-    widgets::hint(
-        ui,
-        "A scene is a background with images on top that move with the mouse (parallax). Use its name \
-         like a wallpaper name: as the default, per monitor or in schedules.",
-    );
+    // A jump (search, problems) into a scene selects it.
+    if let Some(name) = ctx
+        .state
+        .highlight
+        .as_ref()
+        .filter(|h| h.starts_with(&scenes_path))
+        .and_then(|h| h.without_indices().get(2).map(|n| (*n).to_owned()))
+    {
+        editor.selected = Some(name);
+    }
     let names: Vec<String> =
         ctx.value(&scenes_path).and_then(|v| v.as_table().map(|t| t.keys().cloned().collect())).unwrap_or_default();
     if editor.selected.as_ref().is_none_or(|s| !names.contains(s)) {
@@ -971,68 +980,13 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
     }
     let locked = ctx.locked(&scenes_path);
 
-    ui.horizontal(|ui| {
-        ui.label("Scene");
-        let shown = editor.selected.clone().unwrap_or_else(|| "(none yet)".into());
-        widgets::combo("scene-select").selected_text(shown).width(180.0).show_ui(ui, |ui| {
-            for name in &names {
-                if ui.selectable_label(editor.selected.as_ref() == Some(name), name).clicked() {
-                    editor.selected = Some(name.clone());
-                }
-            }
-        });
-        ui.add_enabled_ui(!locked, |ui| {
-            ui.separator();
-            ui.add(widgets::field(&mut editor.new_name).hint_text("new-scene").desired_width(120.0));
-            let name = editor.new_name.trim().to_owned();
-            let ok = valid_name(&name) && !names.contains(&name);
-            let resp = ui.add_enabled(ok, egui::Button::new(format!("{} scene", s::ADD)));
-            let resp = if valid_name(&name) || name.is_empty() {
-                resp
-            } else {
-                resp.on_disabled_hover_text("1-64 characters from a-z, 0-9, _ and -")
-            };
-            if resp.clicked() {
-                let mut t = Table::new();
-                let default = ctx.value(&wp.key("default")).and_then(|v| v.as_str().map(str::to_owned));
-                let background =
-                    default.filter(|d| packages.iter().any(|p| p.name == *d)).unwrap_or_else(|| "aurora".into());
-                t.insert("background".into(), Value::String(background));
-                ctx.set(&scenes_path.key(name.clone()), Value::Table(t));
-                editor.selected = Some(name);
-                editor.new_name.clear();
-            }
-        });
-    });
+    super::kit::section_title(ui, Some((ctx, &scenes_path)), "Scene", None);
+    super::kit::card(ui, |ui| scene_row(ui, ctx, editor, &names, packages));
     let Some(name) = editor.selected.clone() else {
-        widgets::hint(ui, "Type a name and add a scene to start.");
         return;
     };
     let path = scenes_path.key(name.clone());
     let Some(scene) = ctx.value(&path) else { return };
-
-    // Is it shown?
-    ui.horizontal(|ui| {
-        let default = ctx.value(&wp.key("default")).and_then(|v| v.as_str().map(str::to_owned));
-        let enabled = ctx.value(&wp.key("enabled")).and_then(|v| v.as_bool()).unwrap_or(false);
-        if default.as_deref() == Some(name.as_str()) && enabled {
-            ui.label(RichText::new("✔ This scene is the default wallpaper").color(widgets::ok()));
-        } else if ui
-            .add_enabled(!ctx.locked(&wp.key("default")), egui::Button::new("Use as the default wallpaper"))
-            .on_hover_text("Sets [wallpaper] default to this scene and enables wallpapers. Save to apply.")
-            .clicked()
-        {
-            ctx.set(&wp.key("default"), Value::String(name.clone()));
-            if !enabled {
-                ctx.set(&wp.key("enabled"), Value::Boolean(true));
-            }
-        }
-        ui.add_enabled_ui(!locked, |ui| {
-            if ui.button("Delete scene").clicked() {
-                ctx.reset(&path);
-            }
-        });
-    });
 
     take_picked_file(ui, ctx, editor);
     // The package that is rendered: the background, or the fallback of an image or video.
@@ -1040,7 +994,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
     let package = packages.iter().find(|p| p.name == background);
     let area = preview_area(ctx);
     let base = config_dir(ctx);
-    ui.add_space(theme::GAP_S);
+    ui.add_space(theme::GAP_L);
     preview(ui, editor, &scene, package, ((area[0] / area[1]) as f32, area), &base);
     let layers = layers_of(&scene);
     if !locked {
@@ -1048,21 +1002,21 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
     }
 
     ui.add_enabled_ui(!locked, |ui| {
-        ui.add_space(theme::GAP_M);
-        background_editor(ui, ctx, editor, &path, &scene, packages);
-        let title = if background.is_empty() {
-            "Background parameters (an image or video has none)".to_owned()
-        } else {
-            format!("Background parameters ({background})")
-        };
-        widgets::accordion(ui, title, (&path, "params")).show(ui, |ui| {
-            params(ui, ctx, &path.key("params"), package);
+        super::kit::section(ui, "Background", None, |ui| {
+            background_editor(ui, ctx, editor, &path, &scene, packages);
+            let title = if background.is_empty() {
+                "Background parameters (an image or video has none)".to_owned()
+            } else {
+                format!("Background parameters ({background})")
+            };
+            widgets::accordion(ui, title, (&path, "params")).show(ui, |ui| {
+                params(ui, ctx, &path.key("params"), package);
+            });
         });
 
-        ui.add_space(theme::GAP_S);
-        ui.label(RichText::new("Parallax").strong());
         let parallax = parallax_of(&scene);
         let pp = path.key("parallax");
+        super::kit::section(ui, "Parallax", None, |ui| {
         widgets::grid(ui, "scene-parallax", |ui| {
             let p = pp.key("strength");
             widgets::row(ui, ctx, &p, "Strength", Some("How far a layer at depth 1 moves at most, in percent of the screen size."), |ui, ctx| {
@@ -1096,9 +1050,9 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
                 });
             });
         });
+        });
 
-        ui.add_space(theme::GAP_S);
-        ui.label(RichText::new("Layers").strong()).on_hover_text("Drawn over the background, the first one at the back.");
+        super::kit::section(ui, "Layers", Some("Drawn over the background, the first one at the back."), |ui| {
         let list = path.key("layers");
         let len = layers.len();
         for (i, layer) in layers.iter().enumerate() {
@@ -1118,6 +1072,76 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
         } else {
             widgets::hint(ui, &format!("A scene has at most {MAX_SCENE_LAYERS} layers."));
         }
+        });
+    });
+}
+
+/// The first card of the scene editor: the scene shown, a new scene, whether it is the default
+/// wallpaper and deleting it.
+fn scene_row(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, names: &[String], packages: &[Package]) {
+    let wp = KeyPath::parse("wallpaper");
+    let scenes_path = wp.key("scenes");
+    let locked = ctx.locked(&scenes_path);
+    ui.horizontal(|ui| {
+        ui.label("Scene");
+        let shown = editor.selected.clone().unwrap_or_else(|| "(none yet)".into());
+        widgets::combo("scene-select").selected_text(shown).width(180.0).show_ui(ui, |ui| {
+            for name in names {
+                if ui.selectable_label(editor.selected.as_ref() == Some(name), name).clicked() {
+                    editor.selected = Some(name.clone());
+                }
+            }
+        });
+        ui.add_enabled_ui(!locked, |ui| {
+            ui.separator();
+            ui.add(widgets::field(&mut editor.new_name).hint_text("new-scene").desired_width(120.0));
+            let name = editor.new_name.trim().to_owned();
+            let ok = valid_name(&name) && !names.contains(&name);
+            let resp = ui.add_enabled(ok, egui::Button::new(format!("{} scene", s::ADD)));
+            let resp = if valid_name(&name) || name.is_empty() {
+                resp
+            } else {
+                resp.on_disabled_hover_text("1-64 characters from a-z, 0-9, _ and -")
+            };
+            if resp.clicked() {
+                let mut t = Table::new();
+                let default = ctx.value(&wp.key("default")).and_then(|v| v.as_str().map(str::to_owned));
+                let background =
+                    default.filter(|d| packages.iter().any(|p| p.name == *d)).unwrap_or_else(|| "aurora".into());
+                t.insert("background".into(), Value::String(background));
+                ctx.set(&scenes_path.key(name.clone()), Value::Table(t));
+                editor.selected = Some(name);
+                editor.new_name.clear();
+            }
+        });
+    });
+    let Some(name) = editor.selected.clone() else {
+        widgets::hint(ui, "Type a name and add a scene to start.");
+        return;
+    };
+    let path = scenes_path.key(name.clone());
+
+    // Is it shown?
+    ui.horizontal(|ui| {
+        let default = ctx.value(&wp.key("default")).and_then(|v| v.as_str().map(str::to_owned));
+        let enabled = ctx.value(&wp.key("enabled")).and_then(|v| v.as_bool()).unwrap_or(false);
+        if default.as_deref() == Some(name.as_str()) && enabled {
+            ui.label(RichText::new("✔ This scene is the default wallpaper").color(widgets::ok()));
+        } else if ui
+            .add_enabled(!ctx.locked(&wp.key("default")), egui::Button::new("Use as the default wallpaper"))
+            .on_hover_text("Sets [wallpaper] default to this scene and enables wallpapers. Save to apply.")
+            .clicked()
+        {
+            ctx.set(&wp.key("default"), Value::String(name.clone()));
+            if !enabled {
+                ctx.set(&wp.key("enabled"), Value::Boolean(true));
+            }
+        }
+        ui.add_enabled_ui(!locked, |ui| {
+            if ui.button("Delete scene").clicked() {
+                ctx.reset(&path);
+            }
+        });
     });
 }
 

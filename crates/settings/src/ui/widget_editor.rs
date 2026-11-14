@@ -22,7 +22,6 @@ use crate::keypath::{KeyPath, Seg};
 use crate::choices::Source;
 
 use super::monitor_list;
-use super::theme;
 use super::widgets::{self, Ctx, ElementOp, MenuItem};
 
 /// Width of the preview in points (at most).
@@ -195,7 +194,12 @@ fn widget_menu(ui: &mut Ui, index: usize, len: usize) -> Option<WidgetOp> {
     widgets::menu(ui, &items)
 }
 
-/// The widgets tab (a tab of the wallpaper page).
+/// The description of the subpage "Widgets" of the Wallpaper page.
+pub(crate) const DESCRIPTION: &str = "Widgets are drawn over the wallpaper on the monitors you choose. The audio \
+     trace is a dot that draws a line with the music, like a heart monitor: it jumps with the beat, goes flat in \
+     silence and stops after a few seconds.";
+
+/// The widget editor (the subpage "Widgets" of the Wallpaper page).
 pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let mut editor = std::mem::take(&mut ctx.state.widget_editor);
     editor_body(ui, ctx, &mut editor);
@@ -205,12 +209,7 @@ pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
 fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor) {
     let wp = KeyPath::parse("wallpaper");
     let list = wp.key("widgets");
-    widgets::hint(
-        ui,
-        "Widgets are drawn over the wallpaper on the monitors you choose. The audio trace is a dot that draws a \
-         line with the music, like a heart monitor: it jumps with the beat, goes flat in silence and stops after a \
-         few seconds.",
-    );
+    super::kit::section_title(ui, Some((ctx, &list)), "Widgets on the wallpaper", None);
     let items: Vec<Value> = ctx.value(&list).and_then(|v| v.as_array().cloned()).unwrap_or_default();
     let len = items.len();
     let locked = ctx.locked(&list);
@@ -495,261 +494,269 @@ fn preview(
 /// The settings of a widget.
 #[allow(clippy::too_many_lines)]
 fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget) {
-    ui.add_space(theme::GAP_S);
-    widgets::grid(ui, (path, "widget"), |ui| {
-        let p = path.key("name");
-        widgets::row(
-            ui,
-            ctx,
-            &p,
-            "Name",
-            Some("Shown in the list and in `tesserac fx status` (optional)."),
-            |ui, ctx| {
-                widgets::edit_string(ui, ctx, &p, &w.name, "e.g. Pulse");
-            },
-        );
-        let p = path.key("enabled");
-        widgets::row(ui, ctx, &p, "Show", None, |ui, ctx| widgets::edit_bool(ui, ctx, &p, w.enabled));
-        let p = path.key("monitors");
-        widgets::row_with_help(
-            ui,
-            ctx,
-            &p,
-            "Monitors",
-            Some("Where the widget is drawn."),
-            Some("Monitor indices as in `tesserac state`; the file also takes \"primary\" and monitor names."),
-            |ui, ctx| monitor_list::editor(ui, ctx, &p, monitor_list::Form::List),
-        );
-    });
-
-    ui.add_space(theme::GAP_L);
-    ui.label(RichText::new("Line").strong());
-    widgets::grid(ui, (path, "line"), |ui| {
-        let p = path.key("position");
-        widgets::row_with_help(
-            ui,
-            ctx,
-            &p,
-            "Dot position",
-            Some("Where the dot sits; click the preview to place it."),
-            Some("Fractions of the monitor: x from the left, y from the top."),
-            |ui, ctx| {
-                let mut pos = w.position;
-                let mut changed = false;
-                let mut stopped = false;
-                let unset = widgets::is_unset(ctx, &p);
-                ui.horizontal(|ui| {
-                    for (v, axis) in pos.iter_mut().zip(["x", "y"]) {
-                        let before = *v;
-                        // Outside 0–1 is off the monitor; a value outside the range stays until edited.
-                        let resp = widgets::add_value(
-                            ui,
-                            unset,
-                            egui::DragValue::new(v)
-                                .range(POSITION_RANGE.0..=POSITION_RANGE.1)
-                                .clamp_existing_to_range(false)
-                                .speed(0.005)
-                                .max_decimals(3)
-                                .prefix(format!("{axis} ")),
-                        );
-                        changed |= resp.changed() && v.to_bits() != before.to_bits();
-                        stopped |= resp.drag_stopped() || resp.lost_focus();
-                    }
-                });
-                if changed {
-                    ctx.set(&p, Value::Array(pos.iter().map(|v| rounded(*v, 3)).collect()));
-                }
-                if stopped {
-                    ctx.doc.end_edit();
-                }
-            },
-        );
-        let p = path.key("direction");
-        widgets::row_with_help(
-            ui,
-            ctx,
-            &p,
-            "Direction",
-            Some("Where the line travels; it leaves the screen on that side."),
-            Some("An angle counts counterclockwise from right: 0 = right, 90 = up, 180 = left."),
-            |ui, ctx| {
-                let named = w.direction.name();
-                let shown = named.map_or_else(|| format!("{}°", w.direction.degrees()), str::to_owned);
-                let unset = widgets::is_unset(ctx, &p);
-                widgets::combo((path, "direction")).selected_text(widgets::value_text(shown, unset)).show_ui(
-                    ui,
-                    |ui| {
-                        for name in ["left", "right", "up", "down"] {
-                            if ui.selectable_label(named == Some(name), name).clicked() && named != Some(name) {
-                                ctx.set(&p, Value::String(name.to_owned()));
-                            }
-                        }
-                        if ui.selectable_label(named.is_none(), "angle").clicked() && named.is_some() {
-                            ctx.set(&p, Value::Float(f64::from(w.direction.degrees())));
-                        }
-                    },
-                );
-                if let TraceDirection::Degrees(_) = w.direction {
-                    let before = w.direction.degrees();
-                    let mut deg = before;
-                    let resp = widgets::add_value(
-                        ui,
-                        unset,
-                        egui::DragValue::new(&mut deg)
-                            .range(0.0..=359.9)
-                            .clamp_existing_to_range(false)
-                            .speed(1.0)
-                            .suffix("°"),
-                    );
-                    if resp.changed() && deg.to_bits() != before.to_bits() {
-                        ctx.set(&p, rounded(deg, 1));
-                    }
-                    if resp.drag_stopped() || resp.lost_focus() {
-                        ctx.doc.end_edit();
-                    }
-                }
-            },
-        );
-        let p = path.key("speed");
-        widgets::row_with_help(
-            ui,
-            ctx,
-            &p,
-            "Speed",
-            Some("Monitor widths per second: 0.2 crosses the screen in 5 seconds."),
-            None,
-            |ui, ctx| slider(ui, ctx, &p, w.speed, SPEED_RANGE, " widths/s"),
-        );
-        let p = path.key("amplitude");
-        widgets::row_with_help(
-            ui,
-            ctx,
-            &p,
-            "Height",
-            Some("How far the dot jumps at most, as a fraction of the monitor height."),
-            None,
-            |ui, ctx| slider(ui, ctx, &p, w.amplitude, AMPLITUDE_RANGE, ""),
-        );
-        let p = path.key("color");
-        let current = ctx.value(&p).or_else(|| Some(Value::String(w.color.to_hex())));
-        widgets::row(ui, ctx, &p, "Colour", None, |ui, ctx| widgets::edit_color(ui, ctx, &p, current.as_ref()));
-        let p = path.key("thickness");
-        widgets::row(ui, ctx, &p, "Thickness", Some("Pixels at 100 % scaling."), |ui, ctx| {
-            slider(ui, ctx, &p, w.thickness, THICKNESS_RANGE, " px");
-        });
-        let p = path.key("glow");
-        widgets::row(ui, ctx, &p, "Glow", Some("0 = no glow."), |ui, ctx| slider(ui, ctx, &p, w.glow, UNIT, ""));
-        let p = path.key("dot_size");
-        widgets::row(ui, ctx, &p, "Dot size", Some("Diameter in pixels at 100 % scaling; 0 = no dot."), |ui, ctx| {
-            slider(ui, ctx, &p, w.dot_size, DOT_SIZE_RANGE, " px");
-        });
-        let p = path.key("opacity");
-        widgets::row(ui, ctx, &p, "Opacity", None, |ui, ctx| slider(ui, ctx, &p, w.opacity, UNIT, ""));
-    });
-
-    ui.add_space(theme::GAP_L);
-    ui.label(RichText::new("Music").strong());
-    widgets::grid(ui, (path, "music"), |ui| {
-        let p = path.key("mode");
-        let mode = match w.mode {
-            TraceMode::Beat => "beat",
-            TraceMode::Level => "level",
-        };
-        widgets::row_with_help(
-            ui,
-            ctx,
-            &p,
-            "Reacts to",
-            Some(
-                "Beat: a heart beat pulse per beat. Loudness: the dot follows the loudness; better for music whose \
-                 pulses do not match the beat (trap, trance with an off-beat bass).",
-            ),
-            None,
-            |ui, ctx| {
-                widgets::edit_choice(
-                    ui,
-                    ctx,
-                    &p,
-                    mode,
-                    &[("beat", "the beat (heart beats)"), ("level", "the loudness")],
-                )
-            },
-        );
-        let p = path.key("band");
-        widgets::row_with_help(
-            ui,
-            ctx,
-            &p,
-            "Listens to",
-            Some(
-                "Which part of the sound drives the line. A band pulses on every clear rise in it: bass on kick \
-                 drums, mids on snares and claps (and the click of a kick), treble on hi-hats. The whole spectrum \
-                 uses the beat detection of the analysis.",
-            ),
-            Some(
-                "Bass is 40–260 Hz, mids 260 Hz–3.6 kHz, treble 3.6–16 kHz. For the treble a sensitivity of 0.7–0.8 \
-                 is recommended (soft hi-hats come out weak); a bass line of its own pulses only in part.",
-            ),
-            |ui, ctx| widgets::edit_choice(ui, ctx, &p, w.band.as_str(), BAND_CHOICES),
-        );
-        // The rows of the mode; values the mode hides stay in the file (see `music_rows`).
-        for row in music_rows(w.mode, w.jitter, ctx.value(&path.key("smoothing")).is_some()) {
-            let p = path.key(row.key());
-            let (label, help, value) = match row {
-                MusicRow::Sensitivity => ("Sensitivity", row.help(w.mode), w.sensitivity),
-                MusicRow::Jitter => ("Jitter", row.help(w.mode), w.jitter),
-                MusicRow::Smoothing => ("Smoothing", row.help(w.mode), w.smoothing),
-            };
-            widgets::row_with_help(ui, ctx, &p, label, Some(help), None, |ui, ctx| {
-                slider(ui, ctx, &p, value, UNIT, "");
-            });
-        }
-        let p = path.key("silence_threshold");
-        widgets::row_with_help(
-            ui,
-            ctx,
-            &p,
-            "Silence below",
-            Some("Loudness under which it counts as silence (0.08 ≈ -55 dB)."),
-            None,
-            |ui, ctx| slider(ui, ctx, &p, w.silence_threshold, UNIT, ""),
-        );
-        let p = path.key("silence_timeout");
-        widgets::row_with_help(
-            ui,
-            ctx,
-            &p,
-            "Stop after",
-            Some("Seconds of silence until no new line is drawn; the rest runs out. 3–5 s look best."),
-            None,
-            |ui, ctx| slider(ui, ctx, &p, w.silence_timeout, SILENCE_TIMEOUT_RANGE, " s"),
-        );
-        // Only with a dot (dot size above 0), unless it is set anyway.
-        let p = path.key("dot_after_silence");
-        if w.dot_size > 0.0 || ctx.value(&p).is_some() {
-            let dot = match w.dot_after_silence {
-                DotAfterSilence::Keep => "keep",
-                DotAfterSilence::Fade => "fade",
-                DotAfterSilence::Hide => "hide",
-            };
+    super::kit::section(ui, "Widget", None, |ui| {
+        widgets::grid(ui, (path, "widget"), |ui| {
+            let p = path.key("name");
             widgets::row(
                 ui,
                 ctx,
                 &p,
-                "Dot after silence",
-                Some("What the dot does once the line stopped."),
+                "Name",
+                Some("Shown in the list and in `tesserac fx status` (optional)."),
+                |ui, ctx| {
+                    widgets::edit_string(ui, ctx, &p, &w.name, "e.g. Pulse");
+                },
+            );
+            let p = path.key("enabled");
+            widgets::row(ui, ctx, &p, "Show", None, |ui, ctx| widgets::edit_bool(ui, ctx, &p, w.enabled));
+            let p = path.key("monitors");
+            widgets::row_with_help(
+                ui,
+                ctx,
+                &p,
+                "Monitors",
+                Some("Where the widget is drawn."),
+                Some("Monitor indices as in `tesserac state`; the file also takes \"primary\" and monitor names."),
+                |ui, ctx| monitor_list::editor(ui, ctx, &p, monitor_list::Form::List),
+            );
+        });
+    });
+
+    super::kit::section(ui, "Line", None, |ui| {
+        widgets::grid(ui, (path, "line"), |ui| {
+            let p = path.key("position");
+            widgets::row_with_help(
+                ui,
+                ctx,
+                &p,
+                "Dot position",
+                Some("Where the dot sits; click the preview to place it."),
+                Some("Fractions of the monitor: x from the left, y from the top."),
+                |ui, ctx| {
+                    let mut pos = w.position;
+                    let mut changed = false;
+                    let mut stopped = false;
+                    let unset = widgets::is_unset(ctx, &p);
+                    ui.horizontal(|ui| {
+                        for (v, axis) in pos.iter_mut().zip(["x", "y"]) {
+                            let before = *v;
+                            // Outside 0–1 is off the monitor; a value outside the range stays until edited.
+                            let resp = widgets::add_value(
+                                ui,
+                                unset,
+                                egui::DragValue::new(v)
+                                    .range(POSITION_RANGE.0..=POSITION_RANGE.1)
+                                    .clamp_existing_to_range(false)
+                                    .speed(0.005)
+                                    .max_decimals(3)
+                                    .prefix(format!("{axis} ")),
+                            );
+                            changed |= resp.changed() && v.to_bits() != before.to_bits();
+                            stopped |= resp.drag_stopped() || resp.lost_focus();
+                        }
+                    });
+                    if changed {
+                        ctx.set(&p, Value::Array(pos.iter().map(|v| rounded(*v, 3)).collect()));
+                    }
+                    if stopped {
+                        ctx.doc.end_edit();
+                    }
+                },
+            );
+            let p = path.key("direction");
+            widgets::row_with_help(
+                ui,
+                ctx,
+                &p,
+                "Direction",
+                Some("Where the line travels; it leaves the screen on that side."),
+                Some("An angle counts counterclockwise from right: 0 = right, 90 = up, 180 = left."),
+                |ui, ctx| {
+                    let named = w.direction.name();
+                    let shown = named.map_or_else(|| format!("{}°", w.direction.degrees()), str::to_owned);
+                    let unset = widgets::is_unset(ctx, &p);
+                    widgets::combo((path, "direction")).selected_text(widgets::value_text(shown, unset)).show_ui(
+                        ui,
+                        |ui| {
+                            for name in ["left", "right", "up", "down"] {
+                                if ui.selectable_label(named == Some(name), name).clicked() && named != Some(name) {
+                                    ctx.set(&p, Value::String(name.to_owned()));
+                                }
+                            }
+                            if ui.selectable_label(named.is_none(), "angle").clicked() && named.is_some() {
+                                ctx.set(&p, Value::Float(f64::from(w.direction.degrees())));
+                            }
+                        },
+                    );
+                    if let TraceDirection::Degrees(_) = w.direction {
+                        let before = w.direction.degrees();
+                        let mut deg = before;
+                        let resp = widgets::add_value(
+                            ui,
+                            unset,
+                            egui::DragValue::new(&mut deg)
+                                .range(0.0..=359.9)
+                                .clamp_existing_to_range(false)
+                                .speed(1.0)
+                                .suffix("°"),
+                        );
+                        if resp.changed() && deg.to_bits() != before.to_bits() {
+                            ctx.set(&p, rounded(deg, 1));
+                        }
+                        if resp.drag_stopped() || resp.lost_focus() {
+                            ctx.doc.end_edit();
+                        }
+                    }
+                },
+            );
+            let p = path.key("speed");
+            widgets::row_with_help(
+                ui,
+                ctx,
+                &p,
+                "Speed",
+                Some("Monitor widths per second: 0.2 crosses the screen in 5 seconds."),
+                None,
+                |ui, ctx| slider(ui, ctx, &p, w.speed, SPEED_RANGE, " widths/s"),
+            );
+            let p = path.key("amplitude");
+            widgets::row_with_help(
+                ui,
+                ctx,
+                &p,
+                "Height",
+                Some("How far the dot jumps at most, as a fraction of the monitor height."),
+                None,
+                |ui, ctx| slider(ui, ctx, &p, w.amplitude, AMPLITUDE_RANGE, ""),
+            );
+            let p = path.key("color");
+            let current = ctx.value(&p).or_else(|| Some(Value::String(w.color.to_hex())));
+            widgets::row(ui, ctx, &p, "Colour", None, |ui, ctx| widgets::edit_color(ui, ctx, &p, current.as_ref()));
+            let p = path.key("thickness");
+            widgets::row(ui, ctx, &p, "Thickness", Some("Pixels at 100 % scaling."), |ui, ctx| {
+                slider(ui, ctx, &p, w.thickness, THICKNESS_RANGE, " px");
+            });
+            let p = path.key("glow");
+            widgets::row(ui, ctx, &p, "Glow", Some("0 = no glow."), |ui, ctx| slider(ui, ctx, &p, w.glow, UNIT, ""));
+            let p = path.key("dot_size");
+            widgets::row(
+                ui,
+                ctx,
+                &p,
+                "Dot size",
+                Some("Diameter in pixels at 100 % scaling; 0 = no dot."),
+                |ui, ctx| {
+                    slider(ui, ctx, &p, w.dot_size, DOT_SIZE_RANGE, " px");
+                },
+            );
+            let p = path.key("opacity");
+            widgets::row(ui, ctx, &p, "Opacity", None, |ui, ctx| slider(ui, ctx, &p, w.opacity, UNIT, ""));
+        });
+    });
+
+    super::kit::section(ui, "Music", None, |ui| {
+        widgets::grid(ui, (path, "music"), |ui| {
+            let p = path.key("mode");
+            let mode = match w.mode {
+                TraceMode::Beat => "beat",
+                TraceMode::Level => "level",
+            };
+            widgets::row_with_help(
+                ui,
+                ctx,
+                &p,
+                "Reacts to",
+                Some(
+                    "Beat: a heart beat pulse per beat. Loudness: the dot follows the loudness; better for music whose \
+                 pulses do not match the beat (trap, trance with an off-beat bass).",
+                ),
+                None,
                 |ui, ctx| {
                     widgets::edit_choice(
                         ui,
                         ctx,
                         &p,
-                        dot,
-                        &[("keep", "stays"), ("fade", "fades out"), ("hide", "disappears")],
-                    );
+                        mode,
+                        &[("beat", "the beat (heart beats)"), ("level", "the loudness")],
+                    )
                 },
             );
-        }
-        output_device_row(ui, ctx);
+            let p = path.key("band");
+            widgets::row_with_help(
+                ui,
+                ctx,
+                &p,
+                "Listens to",
+                Some(
+                    "Which part of the sound drives the line. A band pulses on every clear rise in it: bass on kick \
+                 drums, mids on snares and claps (and the click of a kick), treble on hi-hats. The whole spectrum \
+                 uses the beat detection of the analysis.",
+                ),
+                Some(
+                    "Bass is 40–260 Hz, mids 260 Hz–3.6 kHz, treble 3.6–16 kHz. For the treble a sensitivity of 0.7–0.8 \
+                 is recommended (soft hi-hats come out weak); a bass line of its own pulses only in part.",
+                ),
+                |ui, ctx| widgets::edit_choice(ui, ctx, &p, w.band.as_str(), BAND_CHOICES),
+            );
+            // The rows of the mode; values the mode hides stay in the file (see `music_rows`).
+            for row in music_rows(w.mode, w.jitter, ctx.value(&path.key("smoothing")).is_some()) {
+                let p = path.key(row.key());
+                let (label, help, value) = match row {
+                    MusicRow::Sensitivity => ("Sensitivity", row.help(w.mode), w.sensitivity),
+                    MusicRow::Jitter => ("Jitter", row.help(w.mode), w.jitter),
+                    MusicRow::Smoothing => ("Smoothing", row.help(w.mode), w.smoothing),
+                };
+                widgets::row_with_help(ui, ctx, &p, label, Some(help), None, |ui, ctx| {
+                    slider(ui, ctx, &p, value, UNIT, "");
+                });
+            }
+            let p = path.key("silence_threshold");
+            widgets::row_with_help(
+                ui,
+                ctx,
+                &p,
+                "Silence below",
+                Some("Loudness under which it counts as silence (0.08 ≈ -55 dB)."),
+                None,
+                |ui, ctx| slider(ui, ctx, &p, w.silence_threshold, UNIT, ""),
+            );
+            let p = path.key("silence_timeout");
+            widgets::row_with_help(
+                ui,
+                ctx,
+                &p,
+                "Stop after",
+                Some("Seconds of silence until no new line is drawn; the rest runs out. 3–5 s look best."),
+                None,
+                |ui, ctx| slider(ui, ctx, &p, w.silence_timeout, SILENCE_TIMEOUT_RANGE, " s"),
+            );
+            // Only with a dot (dot size above 0), unless it is set anyway.
+            let p = path.key("dot_after_silence");
+            if w.dot_size > 0.0 || ctx.value(&p).is_some() {
+                let dot = match w.dot_after_silence {
+                    DotAfterSilence::Keep => "keep",
+                    DotAfterSilence::Fade => "fade",
+                    DotAfterSilence::Hide => "hide",
+                };
+                widgets::row(
+                    ui,
+                    ctx,
+                    &p,
+                    "Dot after silence",
+                    Some("What the dot does once the line stopped."),
+                    |ui, ctx| {
+                        widgets::edit_choice(
+                            ui,
+                            ctx,
+                            &p,
+                            dot,
+                            &[("keep", "stays"), ("fade", "fades out"), ("hide", "disappears")],
+                        );
+                    },
+                );
+            }
+            output_device_row(ui, ctx);
+        });
     });
 }
 
@@ -1023,7 +1030,7 @@ mod tests {
         let mut d = doc("[[wallpaper.widgets]]\nkind = \"audio-trace\"\n");
         let mut state = UiState::default();
         let c = egui::Context::default();
-        theme::install(&c);
+        crate::ui::theme::install(&c);
         let mut texts = Vec::new();
         for _ in 0..3 {
             texts = tab_frame(&c, Vec::new(), &mut d, &mut state);

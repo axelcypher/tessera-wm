@@ -196,8 +196,6 @@ pub(crate) struct UiState {
     pub community_filter: String,
     /// Selected bar widget.
     pub bar_widget: Option<String>,
-    /// The tab of the wallpaper page.
-    pub wallpaper_tab: super::fx::WallpaperTab,
     /// The scene editor of the wallpaper page.
     pub scene: super::scene::SceneEditor,
     /// The widgets tab of the wallpaper page.

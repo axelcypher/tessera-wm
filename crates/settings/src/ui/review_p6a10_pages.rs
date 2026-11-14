@@ -37,23 +37,14 @@ const RICH: &str = "[general]\nresize_delta = 40\n\
 
 type PageFn = fn(&mut eframe::egui::Ui, &mut Ctx<'_>);
 /// A page view: its name, the page's drawing, the page, a setting to open (the subpage that
-/// shows it opens, as a jump from the search or the problem list does), the tab of the
-/// wallpaper page.
-type Case = (&'static str, PageFn, pages::Page, Option<&'static str>, Option<fx::WallpaperTab>);
+/// shows it opens, as a jump from the search or the problem list does), a subpage to open (its
+/// id).
+type Case = (&'static str, PageFn, pages::Page, Option<&'static str>, Option<&'static str>);
 
-fn state(
-    doc: &crate::document::Document,
-    page: pages::Page,
-    open: Option<&str>,
-    tab: Option<fx::WallpaperTab>,
-) -> UiState {
+fn state(doc: &crate::document::Document, page: pages::Page, open: Option<&str>, sub: Option<&'static str>) -> UiState {
     let highlight = open.map(KeyPath::parse);
-    let sub = highlight.as_ref().and_then(|h| page.locate(h, doc));
-    let mut s = UiState { highlight, sub, ..UiState::default() };
-    if let Some(t) = tab {
-        s.wallpaper_tab = t;
-    }
-    s
+    let located = highlight.as_ref().and_then(|h| page.locate(h, doc));
+    UiState { highlight, sub: sub.map(pages::Sub::of).or(located), ..UiState::default() }
 }
 
 /// The drawing of the pages that need nothing but the page context.
@@ -124,16 +115,10 @@ fn every_page_renders_without_changes() {
         ("bar", bar::page, P::Bar, None, None),
         ("bar-override", bar::page, P::Bar, Some("bar.overrides[0].height"), None),
         ("wallpaper", fx::wallpaper, P::Wallpaper, None, None),
-        ("wallpaper-scenes", fx::wallpaper, P::Wallpaper, None, Some(fx::WallpaperTab::Scenes)),
-        ("wallpaper-widgets", fx::wallpaper, P::Wallpaper, None, Some(fx::WallpaperTab::Widgets)),
-        (
-            "wallpaper-options",
-            fx::wallpaper,
-            P::Wallpaper,
-            Some("wallpaper.schedule[0].from"),
-            Some(fx::WallpaperTab::Options),
-        ),
-        ("wallpaper-icons", fx::wallpaper, P::Wallpaper, None, Some(fx::WallpaperTab::DesktopIcons)),
+        ("wallpaper-scenes", fx::wallpaper, P::Wallpaper, None, Some("scenes")),
+        ("wallpaper-widgets", fx::wallpaper, P::Wallpaper, None, Some("widgets")),
+        ("wallpaper-options", fx::wallpaper, P::Wallpaper, Some("wallpaper.schedule[0].from"), Some("options")),
+        ("wallpaper-icons", fx::wallpaper, P::Wallpaper, None, Some(fx::WALLPAPER_ICONS)),
         ("widgets", widget_editor::editor, P::Wallpaper, None, None),
         ("desktop-icons", desktop_icons::editor, P::Wallpaper, None, None),
         ("rgb", fx::rgb, P::Rgb, None, None),

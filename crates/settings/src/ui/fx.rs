@@ -1,5 +1,7 @@
 //! Animated wallpapers and RGB lighting: package selection (per monitor), the parameters the
-//! packages declare and the scene editor (on its own tab, see [`super::scene`]).
+//! packages declare, and the Wallpaper page: how the wallpaper covers the monitors as its quick
+//! choice, and tiles that open its subpages (the wallpaper and its parameters, the scene editor of
+//! [`super::scene`], the widgets, performance and pausing, the desktop icons).
 
 use eframe::egui::{self, RichText, Ui};
 use toml::{Table, Value};
@@ -32,15 +34,80 @@ pub(crate) fn rgb_sub_title(sub: &super::pages::Sub, doc: &crate::document::Docu
     None
 }
 
-/// The subpages of the Wallpaper page of which there is only one, with the settings they show (see
-/// [`super::pages::SubDef`]).
-pub(crate) const WALLPAPER_SUBPAGES: &[super::pages::SubDef] = &[];
+/// The id of the Wallpaper page's subpage with the desktop icons (`[desktop_icons]`).
+pub(crate) const WALLPAPER_ICONS: &str = "desktop-icons";
 
-/// The subpage of the Wallpaper page that shows `path`, for subpages of list elements (`None`: the static
-/// subpages decide, see [`super::pages::Page::locate`]).
+/// The keys of `[wallpaper]` the Wallpaper page itself edits (its quick choice).
+const WALLPAPER_MAIN_KEYS: [&str; 2] = ["enabled", "span"];
+
+/// The sections of the subpage "Performance and pausing": title, explanation and keys of
+/// `[wallpaper]`.
+const WALLPAPER_OPTION_GROUPS: [(&str, Option<&str>, &[&str]); 5] = [
+    (
+        "Performance",
+        Some("Fewer frames and a lower resolution cost less GPU time."),
+        &["fps", "max_render_height", "render_scale"],
+    ),
+    (
+        "Pausing",
+        Some("The wallpaper stops while one of these applies."),
+        &["pause_on_battery", "pause_on_fullscreen", "pause_on_lock", "pause_when_covered"],
+    ),
+    ("Audio", Some("The sound audio reactive wallpapers and widgets follow."), &["audio", "audio_device"]),
+    ("Schedules", Some("Other wallpapers or playlists at certain times of the day."), &["schedule"]),
+    ("Package folders", Some("More folders with wallpaper and effect packages."), &["directories"]),
+];
+
+/// The subpages of the Wallpaper page. Keys of `[wallpaper]` no subpage lists (newer settings) are
+/// on "Performance and pausing" too (see [`wallpaper_locate`]).
+pub(crate) const WALLPAPER_SUBPAGES: &[super::pages::SubDef] = &[
+    super::pages::SubDef {
+        id: "wallpaper",
+        title: "Wallpaper and parameters",
+        keys: &["wallpaper.default", "wallpaper.monitors", "wallpaper.params"],
+    },
+    super::pages::SubDef { id: "scenes", title: "Scenes", keys: &["wallpaper.scenes"] },
+    super::pages::SubDef { id: "widgets", title: "Widgets", keys: &["wallpaper.widgets"] },
+    super::pages::SubDef {
+        id: "options",
+        title: "Performance and pausing",
+        keys: &[
+            "wallpaper.fps",
+            "wallpaper.max_render_height",
+            "wallpaper.render_scale",
+            "wallpaper.pause_on_battery",
+            "wallpaper.pause_on_fullscreen",
+            "wallpaper.pause_on_lock",
+            "wallpaper.pause_when_covered",
+            "wallpaper.audio",
+            "wallpaper.audio_device",
+            "wallpaper.schedule",
+            "wallpaper.directories",
+        ],
+    },
+    super::pages::SubDef { id: WALLPAPER_ICONS, title: "Desktop icons", keys: &["desktop_icons"] },
+];
+
+/// The subpage of the Wallpaper page that shows `path` when no subpage lists it: a key of
+/// `[wallpaper]` newer than this page is on "Performance and pausing" (its last section shows
+/// every key no other place shows); `enabled` and `span` are on the page itself.
 pub(crate) fn wallpaper_locate(path: &KeyPath, doc: &crate::document::Document) -> Option<super::pages::Sub> {
-    let _ = (path, doc);
-    None
+    let _ = doc;
+    let keys = path.without_indices();
+    if keys.first().copied() != Some("wallpaper") {
+        return None;
+    }
+    let key = keys.get(1).copied()?;
+    if WALLPAPER_MAIN_KEYS.contains(&key) || super::pages::locate_in(WALLPAPER_SUBPAGES, path).is_some() {
+        return None;
+    }
+    Some(super::pages::Sub::of("options"))
+}
+
+/// Whether the subpage with the desktop icons is shown (their status line is asked for while it
+/// is, see `App::icons_tick`).
+pub(crate) fn shows_desktop_icons(page: super::pages::Page, sub: Option<&super::pages::Sub>) -> bool {
+    page == super::pages::Page::Wallpaper && sub.is_some_and(|s| s.id == WALLPAPER_ICONS)
 }
 
 /// The title of a subpage of the Wallpaper page that shows a list element (`None`: the title of its
@@ -106,7 +173,7 @@ pub(crate) fn package_combo_with(
         }
         for name in scenes {
             let resp = ui.selectable_label(*name == current, format!("{name} (scene)"));
-            if resp.on_hover_text("A scene: a background with layers (Scenes tab)").clicked() && *name != current {
+            if resp.on_hover_text("A scene: a background with layers (see Scenes)").clicked() && *name != current {
                 ctx.set(path, Value::String(name.clone()));
             }
         }
@@ -326,21 +393,23 @@ pub(crate) fn param_value_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath,
     }
 }
 
-/// How `[wallpaper] span` is explained (the tooltip of its row).
-const SPAN_HELP: &str = "A wallpaper per monitor: every monitor shows a complete picture (span = false).\n\
-     One canvas over the desktop: every monitor renders its part of one picture, so wallpapers, \
-     scene layers and their animation continue across the edges (span = \"desktop\").\n\
-     One window over all monitors: the original span mode, one surface over the bounding box of \
-     all monitors (span = true).";
-
 /// A choice of a span selector: its label and the value written (`None` removes the key).
 type SpanChoice = (&'static str, Option<fn() -> Value>);
 
-/// The choices of `[wallpaper] span`.
+/// The choices of `[wallpaper] span` (the options of the Wallpaper page's quick choice after
+/// "Off").
 const GLOBAL_SPANS: [SpanChoice; 3] = [
-    ("A wallpaper per monitor", Some(|| Value::Boolean(false))),
+    ("One per monitor", Some(|| Value::Boolean(false))),
     ("One canvas over the desktop", Some(|| Value::String("desktop".into()))),
     ("One window over all monitors", Some(|| Value::Boolean(true))),
+];
+
+/// The descriptions of the quick choice: "Off", then those of [`GLOBAL_SPANS`].
+const COVER_DESCRIPTIONS: [&str; 4] = [
+    "No animated wallpaper: the desktop shows its usual background.",
+    "Every monitor shows a complete picture (span = false).",
+    "Every monitor renders its part of one picture: the animation continues across the edges.",
+    "The original span mode: one surface over the bounding box of all monitors (span = true).",
 ];
 
 /// The choices of the `span` of a `[[wallpaper.monitors]]` entry.
@@ -371,7 +440,7 @@ fn span_choice(choices: &[SpanChoice], value: Option<&Value>) -> Option<usize> {
     }
 }
 
-/// A selector of a span value (`[wallpaper] span` or a monitor's override).
+/// A selector of a span value (a monitor's override; the tests also use `[wallpaper] span`).
 fn span_combo(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, choices: &[SpanChoice]) {
     let current = ctx.value(path);
     let selected = span_choice(choices, current.as_ref());
@@ -390,82 +459,230 @@ fn span_combo(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, choices: &[SpanCho
     });
 }
 
-/// The tabs of the wallpaper page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum WallpaperTab {
-    /// What is shown where, and parameters.
-    #[default]
-    Wallpaper,
-    /// The scene editor.
-    Scenes,
-    /// Widgets over the wallpaper.
-    Widgets,
-    /// Frame rate, resolution, pausing, schedules, package folders.
-    Options,
-    /// The icons on the desktop (`[desktop_icons]`).
-    DesktopIcons,
+/// How the wallpaper covers the monitors, the quick choice of the Wallpaper page: 0 is off, 1 to 3
+/// the entries of [`GLOBAL_SPANS`] (by `[wallpaper] enabled` and `span`, their defaults when the
+/// file does not set them); `None` for a span value it does not know.
+pub(crate) fn wallpaper_cover(ctx: &Ctx<'_>) -> Option<usize> {
+    let wp = KeyPath::parse("wallpaper");
+    if !ctx.value(&wp.key("enabled")).and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Some(0);
+    }
+    span_choice(&GLOBAL_SPANS, ctx.value(&wp.key("span")).as_ref()).map(|i| i + 1)
 }
 
-/// The tab that shows `path` (a field of the wallpaper section), with the scene it belongs to.
-fn tab_for(path: &KeyPath) -> (WallpaperTab, Option<String>) {
-    let keys = path.without_indices();
-    if keys.first().copied() == Some(super::desktop_icons::SECTION) {
-        return (WallpaperTab::DesktopIcons, None);
+/// Stores the quick choice: off turns wallpapers off (the span stays); the others turn them on
+/// and set the span. Only what changes is written, as one undo step; the spans of the monitor
+/// entries stay as they are.
+pub(crate) fn set_wallpaper_cover(ctx: &mut Ctx<'_>, to: usize) {
+    let wp = KeyPath::parse("wallpaper");
+    let enabled = ctx.value(&wp.key("enabled")).and_then(|v| v.as_bool()).unwrap_or(false);
+    ctx.doc.end_edit();
+    let mark = ctx.doc.undo_mark();
+    if to == 0 {
+        if enabled {
+            ctx.set(&wp.key("enabled"), Value::Boolean(false));
+        }
+    } else if let Some((_, Some(value))) = GLOBAL_SPANS.get(to - 1) {
+        if !enabled {
+            ctx.set(&wp.key("enabled"), Value::Boolean(true));
+        }
+        if span_choice(&GLOBAL_SPANS, ctx.value(&wp.key("span")).as_ref()) != Some(to - 1) {
+            ctx.set(&wp.key("span"), value());
+        }
     }
-    match keys.get(1).copied() {
-        Some("scenes") => (WallpaperTab::Scenes, keys.get(2).map(|s| (*s).to_owned())),
-        Some("widgets") => (WallpaperTab::Widgets, None),
-        Some("enabled" | "default" | "monitors" | "params" | "span") => (WallpaperTab::Wallpaper, None),
-        _ => (WallpaperTab::Options, None),
-    }
+    ctx.doc.join_since(mark);
+    ctx.doc.end_edit();
 }
+
+/// The description in the header of the Wallpaper page.
+const WALLPAPER_DESCRIPTION: &str =
+    "Animated wallpapers, scenes and widgets on the desktop, when they pause, and the desktop icons.";
 
 pub(crate) fn wallpaper(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::page_title(
-        ui,
-        s::PAGE_WALLPAPER,
-        Some("Animated shader wallpapers (tessera-fx). See docs/wallpapers.md."),
-    );
+    use super::kit::{self, Icon, Part};
+    use super::pages::{Page, Sub, short};
+    let packages = ctx.live.packages.wallpapers.clone();
+    if let Some(sub) = ctx.state.sub.clone() {
+        wallpaper_subpage(ui, ctx, &sub, &packages);
+        return;
+    }
+    kit::page_header(ui, ctx, Page::Wallpaper, WALLPAPER_DESCRIPTION);
     let wp = KeyPath::parse("wallpaper");
-    let icons = KeyPath::parse(super::desktop_icons::SECTION);
-    // A problem picked from the list opens the tab that shows it.
-    if let Some(target) = ctx.state.highlight.clone().filter(|h| h.starts_with(&wp) || h.starts_with(&icons)) {
-        let (tab, scene) = tab_for(&target);
-        ctx.state.wallpaper_tab = tab;
-        if scene.is_some() {
-            ctx.state.scene.selected = scene;
+    let titles: Vec<&str> = std::iter::once("Off").chain(GLOBAL_SPANS.iter().map(|c| c.0)).collect();
+    let choices: Vec<kit::Choice<'_, usize>> = titles
+        .iter()
+        .zip(COVER_DESCRIPTIONS)
+        .enumerate()
+        .map(|(value, (title, description))| kit::Choice { value, title, description })
+        .collect();
+    let current = wallpaper_cover(ctx);
+    let locked = WALLPAPER_MAIN_KEYS.iter().any(|k| ctx.locked(&wp.key(*k)));
+    let picked = ui.add_enabled_ui(!locked, |ui| kit::quick_choice(ui, &choices, current.as_ref())).inner;
+    if let Some(to) = picked {
+        set_wallpaper_cover(ctx, to);
+    }
+    cover_defaults_line(ui, ctx, &wp);
+    let count = |path: &KeyPath, one: &str, many: &str| -> Part {
+        let n = ctx.value(path).map_or(0, |v| match v {
+            Value::Array(a) => a.len(),
+            Value::Table(t) => t.len(),
+            _ => 0,
+        });
+        match n {
+            0 => Part::unset("none yet"),
+            1 => Part::set(format!("1 {one}")),
+            n => Part::set(format!("{n} {many}")),
+        }
+    };
+    let scenes = count(&wp.key("scenes"), "scene", "scenes");
+    let widgets_count = count(&wp.key("widgets"), "widget", "widgets");
+    let schedules = count(&wp.key("schedule"), "schedule", "schedules");
+    let own = ctx.doc.own_items(&wp.key("monitors")).len();
+    kit::tiles(ui, |ui| {
+        let mut summary = vec![Part::of(ctx, &wp.key("default"), short, "not set")];
+        if own > 0 {
+            summary.push(Part::set(if own == 1 {
+                "1 monitor with its own".to_owned()
+            } else {
+                format!("{own} monitors with their own")
+            }));
+        }
+        kit::open_tile(
+            ui,
+            ctx,
+            Page::Wallpaper,
+            Sub::of("wallpaper"),
+            Icon::Image,
+            "Wallpaper and parameters",
+            &summary,
+        );
+        kit::open_tile(ui, ctx, Page::Wallpaper, Sub::of("scenes"), Icon::Scene, "Scenes", &[scenes]);
+        kit::open_tile(ui, ctx, Page::Wallpaper, Sub::of("widgets"), Icon::Widget, "Widgets", &[widgets_count]);
+        let mut options = vec![Part::of(ctx, &wp.key("fps"), |v| format!("{} fps", short(v)), "frame rate not set")];
+        options.push(pause_summary(ctx, &wp));
+        if ctx.value(&wp.key("audio")).and_then(|v| v.as_bool()) == Some(false) {
+            options.push(Part::set("no audio"));
+        }
+        if !schedules.unset {
+            options.push(schedules);
+        }
+        kit::open_tile(ui, ctx, Page::Wallpaper, Sub::of("options"), Icon::Speed, "Performance and pausing", &options);
+        let icons = KeyPath::parse(super::desktop_icons::SECTION);
+        let flag = |on: &'static str, off: &'static str| {
+            move |v: &Value| (if v.as_bool() == Some(true) { on } else { off }).to_owned()
+        };
+        let summary = [
+            Part::of(ctx, &icons.key("opacity"), |v| format!("opacity {} %", short(v)), "opacity not set"),
+            Part::of(ctx, &icons.key("hidden"), flag("hidden", "shown"), ""),
+            Part::of(ctx, &icons.key("auto_hide"), flag("auto-hide", "no auto-hide"), ""),
+        ];
+        kit::open_tile(ui, ctx, Page::Wallpaper, Sub::of(WALLPAPER_ICONS), Icon::Desktop, "Desktop icons", &summary);
+    });
+}
+
+/// "pauses on battery, while locked" (grey italics while the file sets none of the four).
+fn pause_summary(ctx: &Ctx<'_>, wp: &KeyPath) -> super::kit::Part {
+    const PAUSES: [(&str, &str); 4] = [
+        ("pause_on_battery", "on battery"),
+        ("pause_on_fullscreen", "for fullscreen apps"),
+        ("pause_on_lock", "while locked"),
+        ("pause_when_covered", "when covered"),
+    ];
+    let on: Vec<&str> = PAUSES
+        .iter()
+        .filter(|(k, _)| ctx.value(&wp.key(*k)).and_then(|v| v.as_bool()).unwrap_or(false))
+        .map(|(_, label)| *label)
+        .collect();
+    let text = if on.is_empty() { "never pauses".to_owned() } else { format!("pauses {}", on.join(", ")) };
+    if PAUSES.iter().all(|(k, _)| widgets::is_unset(ctx, &wp.key(*k))) {
+        super::kit::Part::unset(text)
+    } else {
+        super::kit::Part::set(text)
+    }
+}
+
+/// Below the quick choice: the defaults it shows while the file does not set `enabled` or
+/// `span` (grey italics), so that an unset choice differs from a set one.
+fn cover_defaults_line(ui: &mut Ui, ctx: &Ctx<'_>, wp: &KeyPath) {
+    let mut unset = Vec::new();
+    let enabled = ctx.value(&wp.key("enabled")).and_then(|v| v.as_bool()).unwrap_or(false);
+    if widgets::is_unset(ctx, &wp.key("enabled")) {
+        unset.push(if enabled { "wallpapers on" } else { "wallpapers off" }.to_owned());
+    }
+    if enabled && widgets::is_unset(ctx, &wp.key("span")) {
+        let span = span_choice(&GLOBAL_SPANS, ctx.value(&wp.key("span")).as_ref());
+        if let Some((label, _)) = span.and_then(|i| GLOBAL_SPANS.get(i)) {
+            unset.push(label.to_lowercase());
         }
     }
-    ui.horizontal(|ui| {
-        for (tab, label) in [
-            (WallpaperTab::Wallpaper, "Wallpaper"),
-            (WallpaperTab::Scenes, "Scenes (parallax)"),
-            (WallpaperTab::Widgets, "Widgets"),
-            (WallpaperTab::Options, "Options"),
-            (WallpaperTab::DesktopIcons, "Desktop icons"),
-        ] {
-            ui.selectable_value(&mut ctx.state.wallpaper_tab, tab, RichText::new(label).strong());
-        }
-    });
-    ui.separator();
-    request_packages(ui, ctx);
-    let packages = ctx.live.packages.wallpapers.clone();
-    match ctx.state.wallpaper_tab {
-        WallpaperTab::Wallpaper => wallpaper_tab(ui, ctx, &wp, &packages),
-        WallpaperTab::Scenes => super::scene::editor(ui, ctx, &packages),
-        WallpaperTab::Widgets => super::widget_editor::editor(ui, ctx),
-        WallpaperTab::DesktopIcons => super::desktop_icons::editor(ui, ctx),
-        WallpaperTab::Options => {
-            generic::section(
+    if !unset.is_empty() {
+        ui.label(widgets::unset_text(format!("Not set in the file: {}", unset.join(", "))));
+        ui.add_space(super::theme::GAP_L);
+    }
+}
+
+/// A subpage of the Wallpaper page.
+fn wallpaper_subpage(ui: &mut Ui, ctx: &mut Ctx<'_>, sub: &super::pages::Sub, packages: &[Package]) {
+    use super::kit;
+    use super::pages::Page;
+    let wp = KeyPath::parse("wallpaper");
+    match sub.id {
+        "wallpaper" => {
+            kit::sub_header(
                 ui,
                 ctx,
-                &wp,
-                &["enabled", "default", "monitors", "params", "scenes", "widgets", "directories", "span"],
+                Page::Wallpaper,
+                sub,
+                Some("The wallpaper, the monitors that show another one and the parameters of the wallpapers."),
             );
-            ui.separator();
-            generic::fields(ui, ctx, &wp, &["directories"]);
+            request_packages(ui, ctx);
+            wallpaper_tab(ui, ctx, &wp, packages);
+        }
+        "scenes" => {
+            kit::sub_header(ui, ctx, Page::Wallpaper, sub, Some(super::scene::DESCRIPTION));
+            request_packages(ui, ctx);
+            super::scene::editor(ui, ctx, packages);
+        }
+        "widgets" => {
+            kit::sub_header(ui, ctx, Page::Wallpaper, sub, Some(super::widget_editor::DESCRIPTION));
+            super::widget_editor::editor(ui, ctx);
+        }
+        WALLPAPER_ICONS => {
+            kit::sub_header(ui, ctx, Page::Wallpaper, sub, Some(super::desktop_icons::DESCRIPTION));
+            super::desktop_icons::editor(ui, ctx);
+        }
+        _ => {
+            kit::sub_header(
+                ui,
+                ctx,
+                Page::Wallpaper,
+                sub,
+                Some("How smooth and sharp the wallpaper is drawn, when it pauses, its sound, schedules and folders."),
+            );
+            for (title, intro, keys) in WALLPAPER_OPTION_GROUPS {
+                kit::section(ui, title, intro, |ui| {
+                    generic::fields(ui, ctx, &wp, keys);
+                    if keys.contains(&"directories") {
+                        request_packages(ui, ctx);
+                    }
+                });
+            }
+            // Settings newer than this page.
+            let shown = wallpaper_shown_keys();
+            if !generic::section_keys(ctx, &wp, &shown).is_empty() {
+                kit::section(ui, s::MORE_OPTIONS, None, |ui| generic::section(ui, ctx, &wp, &shown));
+            }
         }
     }
+}
+
+/// The keys of `[wallpaper]` the page and its subpages show (every other key is under "More
+/// options" of "Performance and pausing").
+fn wallpaper_shown_keys() -> Vec<&'static str> {
+    let mut shown: Vec<&str> = vec!["default", "monitors", "params", "scenes", "widgets"];
+    shown.extend(WALLPAPER_MAIN_KEYS);
+    shown.extend(WALLPAPER_OPTION_GROUPS.iter().flat_map(|(_, _, keys)| keys.iter().copied()));
+    shown
 }
 
 /// The monitor of a new `[[wallpaper.monitors]]` entry: the first connected monitor (`known`, the
@@ -481,94 +698,101 @@ fn next_monitor(known: &crate::choices::Choices, entries: &[Value]) -> i64 {
         .unwrap_or_else(|| (0..).find(|i| !used.contains(i)).unwrap_or(0))
 }
 
+/// The subpage "Wallpaper and parameters": the default wallpaper, the monitors with another one
+/// (and their span) and the parameters of the wallpapers shown.
 fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Package]) {
+    use super::kit;
     let scenes: Vec<String> = ctx
         .value(&wp.key("scenes"))
         .and_then(|v| v.as_table().map(|t| t.keys().cloned().collect()))
         .unwrap_or_default();
-    generic::fields(ui, ctx, wp, &["enabled"]);
-    widgets::grid(ui, "wallpaper-default", |ui| {
-        let p = wp.key("default");
-        widgets::row(ui, ctx, &p, "Wallpaper", Some("Used on monitors without an assignment below."), |ui, ctx| {
-            package_combo(ui, ctx, &p, packages, &scenes);
+    kit::section(ui, "Wallpaper", None, |ui| {
+        widgets::grid(ui, "wallpaper-default", |ui| {
+            let p = wp.key("default");
+            widgets::row(ui, ctx, &p, "Wallpaper", Some("Used on monitors without an assignment below."), |ui, ctx| {
+                package_combo(ui, ctx, &p, packages, &scenes);
+            });
         });
-        let p = wp.key("span");
-        widgets::row_with_help(
-            ui,
-            ctx,
-            &p,
-            "Several monitors",
-            Some("\"One canvas\" lets wallpapers flow seamlessly from one monitor to the next."),
-            Some(SPAN_HELP),
-            |ui, ctx| span_combo(ui, ctx, &p, &GLOBAL_SPANS),
-        );
     });
-    widgets::section_title(ui, "Per monitor", Some("A different wallpaper (and parameters) for single monitors."));
     let list = wp.key("monitors");
     let own = ctx.doc.own_items(&list);
     let len = own.len();
     let schema = ctx.doc.schema_arc();
-    ui.add_enabled_ui(!ctx.locked(&list), |ui| {
-        for i in 0..len {
-            let p = list.index(i);
-            ui.horizontal(|ui| {
-                ui.label("Monitor");
-                // Required by the schema (the entry is for this monitor).
-                if widgets::is_required(ctx, &p.key("monitor")) {
-                    widgets::required_mark(ui, s::REQUIRED_HINT);
-                }
-                // The connected monitors by index and name ("Other value…" for another index).
-                let monitor = p.key("monitor");
-                match schema.node_at(&monitor, Some(ctx.doc.user())) {
-                    Some(node) => generic::simple_editor(ui, ctx, &monitor, node),
-                    None => {
-                        let m = ctx.value(&monitor).and_then(|v| v.as_integer()).unwrap_or(0);
-                        widgets::edit_int(ui, ctx, &monitor, m, Some(0), None);
-                    }
-                }
-                ui.label("shows");
-                package_combo_with(ui, ctx, &p.key("wallpaper"), packages, &scenes, Some("the default"));
-                span_combo(ui, ctx, &p.key("span"), &MONITOR_SPANS);
-                widgets::problem_icon(ui, ctx, &p);
-                if let Some(op) = widgets::menu(ui, &widgets::element_items(i, len, "Remove this assignment")) {
-                    widgets::apply_element_op(ctx, &list, i, op);
-                }
-            });
-            let name = ctx.value(&p.key("wallpaper")).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-            // Parameters per monitor apply to the entry's own wallpaper only; an entry with the
-            // default wallpaper has none (set ones are listed, they are ignored).
-            if name.trim().is_empty() && ctx.value(&p.key("params")).is_none() {
-                ui.indent((&p, "no-params"), |ui| {
-                    widgets::hint(ui, "Choose a wallpaper for this monitor to set parameters for it alone.");
-                });
-                continue;
-            }
-            // A scene's parameters belong to its background package.
-            let package = ctx
-                .value(&wp.key("scenes").key(name.clone()))
-                .map_or_else(|| name.clone(), |scene| super::scene::background_package(&scene));
-            widgets::accordion(ui, format!("Parameters on this monitor ({name})"), (&p, "params")).show(ui, |ui| {
-                params(ui, ctx, &p.key("params"), packages.iter().find(|x| x.name == package));
-            });
-        }
-        if ui
-            .button(format!("{} monitor assignment", s::ADD))
-            .on_hover_text("For the first connected monitor without an assignment; choose another one in its row.")
-            .clicked()
-        {
-            let mut t = Table::new();
-            let known = crate::choices::choices(Source::MonitorIndex, &list.index(len).key("monitor"), &ctx.known());
-            t.insert("monitor".into(), Value::Integer(next_monitor(&known, &own)));
-            if let Some(default) = ctx.value(&wp.key("default")) {
-                t.insert("wallpaper".into(), default);
-            }
-            ctx.insert(&list, len, Value::Table(t));
-        }
-    });
-    widgets::section_title(
+    kit::section_at(
         ui,
-        "Parameters",
-        Some("Parameter overrides per wallpaper, for every monitor that shows it."),
+        ctx,
+        &list,
+        "Per monitor",
+        Some("A different wallpaper (and parameters) for single monitors, or another way to take part in the span."),
+        |ui, ctx| {
+            ui.add_enabled_ui(!ctx.locked(&list), |ui| {
+                for i in 0..len {
+                    let p = list.index(i);
+                    ui.horizontal(|ui| {
+                        ui.label("Monitor");
+                        // Required by the schema (the entry is for this monitor).
+                        if widgets::is_required(ctx, &p.key("monitor")) {
+                            widgets::required_mark(ui, s::REQUIRED_HINT);
+                        }
+                        // The connected monitors by index and name ("Other value…" for another index).
+                        let monitor = p.key("monitor");
+                        match schema.node_at(&monitor, Some(ctx.doc.user())) {
+                            Some(node) => generic::simple_editor(ui, ctx, &monitor, node),
+                            None => {
+                                let m = ctx.value(&monitor).and_then(|v| v.as_integer()).unwrap_or(0);
+                                widgets::edit_int(ui, ctx, &monitor, m, Some(0), None);
+                            }
+                        }
+                        ui.label("shows");
+                        package_combo_with(ui, ctx, &p.key("wallpaper"), packages, &scenes, Some("the default"));
+                        span_combo(ui, ctx, &p.key("span"), &MONITOR_SPANS);
+                        widgets::problem_icon(ui, ctx, &p);
+                        if let Some(op) = widgets::menu(ui, &widgets::element_items(i, len, "Remove this assignment")) {
+                            widgets::apply_element_op(ctx, &list, i, op);
+                        }
+                    });
+                    let name =
+                        ctx.value(&p.key("wallpaper")).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+                    // Parameters per monitor apply to the entry's own wallpaper only; an entry with the
+                    // default wallpaper has none (set ones are listed, they are ignored).
+                    if name.trim().is_empty() && ctx.value(&p.key("params")).is_none() {
+                        ui.indent((&p, "no-params"), |ui| {
+                            widgets::hint(ui, "Choose a wallpaper for this monitor to set parameters for it alone.");
+                        });
+                        continue;
+                    }
+                    // A scene's parameters belong to its background package.
+                    let package = ctx
+                        .value(&wp.key("scenes").key(name.clone()))
+                        .map_or_else(|| name.clone(), |scene| super::scene::background_package(&scene));
+                    widgets::accordion(ui, format!("Parameters on this monitor ({name})"), (&p, "params")).show(
+                        ui,
+                        |ui| {
+                            params(ui, ctx, &p.key("params"), packages.iter().find(|x| x.name == package));
+                        },
+                    );
+                }
+                if len == 0 {
+                    widgets::hint(ui, "Every monitor shows the wallpaper above.");
+                }
+                if ui
+                    .button(format!("{} monitor assignment", s::ADD))
+                    .on_hover_text(
+                        "For the first connected monitor without an assignment; choose another one in its row.",
+                    )
+                    .clicked()
+                {
+                    let mut t = Table::new();
+                    let known =
+                        crate::choices::choices(Source::MonitorIndex, &list.index(len).key("monitor"), &ctx.known());
+                    t.insert("monitor".into(), Value::Integer(next_monitor(&known, &own)));
+                    if let Some(default) = ctx.value(&wp.key("default")) {
+                        t.insert("wallpaper".into(), default);
+                    }
+                    ctx.insert(&list, len, Value::Table(t));
+                }
+            });
+        },
     );
     let default = ctx.value(&wp.key("default")).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
     let mut shown: Vec<String> = vec![default];
@@ -584,15 +808,30 @@ fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Packa
             shown.push(name);
         }
     }
-    // Scenes have their own parameters (Scenes tab).
-    for name in shown.iter().filter(|n| !n.is_empty() && !scenes.contains(n)) {
-        let table = wp.key("params").key(name.clone());
-        widgets::accordion(ui, name.as_str(), &table).default_open(true).show(ui, |ui| {
-            ui.add_enabled_ui(!ctx.locked(&table), |ui| {
-                params(ui, ctx, &table, packages.iter().find(|p| p.name == *name))
-            });
-        });
-    }
+    let params_path = wp.key("params");
+    kit::section_at(
+        ui,
+        ctx,
+        &params_path,
+        "Parameters",
+        Some("Parameter overrides per wallpaper, for every monitor that shows it. Scenes have theirs under Scenes."),
+        |ui, ctx| {
+            // Scenes have their own parameters (subpage "Scenes").
+            let mut any = false;
+            for name in shown.iter().filter(|n| !n.is_empty() && !scenes.contains(n)) {
+                any = true;
+                let table = params_path.key(name.clone());
+                widgets::accordion(ui, name.as_str(), &table).default_open(true).show(ui, |ui| {
+                    ui.add_enabled_ui(!ctx.locked(&table), |ui| {
+                        params(ui, ctx, &table, packages.iter().find(|p| p.name == *name))
+                    });
+                });
+            }
+            if !any {
+                widgets::hint(ui, "The wallpapers shown are scenes: their parameters are under Scenes.");
+            }
+        },
+    );
 }
 
 pub(crate) fn rgb(ui: &mut Ui, ctx: &mut Ctx<'_>) {
@@ -681,6 +920,11 @@ mod tests {
     use crate::ui::test_support::{doc, render, shows, shows_part, snapshot};
     use crate::ui::widgets::{Live, UiState};
 
+    /// The state with the subpage `id` of the Wallpaper page open.
+    fn wallpaper_sub(id: &'static str) -> UiState {
+        UiState { sub: Some(super::super::pages::Sub::of(id)), ..UiState::default() }
+    }
+
     fn spec(id: &str, ty: ParamType, range: Option<(f64, f64)>) -> ParamSpec {
         ParamSpec {
             id: id.into(),
@@ -729,7 +973,7 @@ mod tests {
         let mut d = doc(PARAMS);
         let live = live();
         let mut state = UiState::default();
-        let texts = render(&mut d, &mut state, &live, wallpaper);
+        let texts = render(&mut d, &mut wallpaper_sub("wallpaper"), &live, wallpaper);
         assert!(shows(&texts, "speed") || shows(&texts, "Speed"), "{texts:?}");
         render(&mut d, &mut state, &live, rgb);
         render(&mut d, &mut state, &live, super::super::pages::all);
@@ -781,7 +1025,7 @@ mod tests {
             "[wallpaper]\ndefault = \"neon\"\n[[wallpaper.monitors]]\nmonitor = 1\n[[wallpaper.monitors]]\nmonitor = 9\n",
         );
         let live = Live { snapshot: Some(snapshot(&["DELL", "LG"])), ..live() };
-        let texts = render(&mut d, &mut UiState::default(), &live, wallpaper);
+        let texts = render(&mut d, &mut wallpaper_sub("wallpaper"), &live, wallpaper);
         assert!(shows(&texts, "1: LG"), "the monitor by index and name: {texts:?}");
         assert!(shows(&texts, crate::strings::OTHER_VALUE), "an index that is not connected is kept");
         assert!(!d.is_dirty());
@@ -793,8 +1037,11 @@ mod tests {
         let mut d = doc(
             "[wallpaper]\nmax_render_height = 1080\n[[wallpaper.schedule]]\nfrom = \"22:00\"\nto = \"06:30\"\nwallpaper = \"neon\"\n",
         );
-        // A jump to the schedule's time opens its entry (and the tab).
-        let mut state = UiState { highlight: Some(KeyPath::parse("wallpaper.schedule[0].from")), ..UiState::default() };
+        // A jump to the schedule's time opens its subpage and its entry.
+        let highlight = KeyPath::parse("wallpaper.schedule[0].from");
+        let sub = super::super::pages::Page::Wallpaper.locate(&highlight, &d);
+        assert_eq!(sub.as_ref().map(|s| s.id), Some("options"));
+        let mut state = UiState { highlight: Some(highlight), sub, ..UiState::default() };
         let texts = render(&mut d, &mut state, &live(), wallpaper);
         assert!(shows(&texts, "1080 px (default)"), "{texts:?}");
         assert!(shows(&texts, "22:00") && shows(&texts, "06:30"), "{texts:?}");
@@ -851,6 +1098,153 @@ mod tests {
         assert_eq!(span_choice(&MONITOR_SPANS, Some(&s("desktop"))), Some(2));
         assert_eq!(GLOBAL_SPANS[1].1.map(|f| f()), Some(s("desktop")), "written as in the docs");
         assert!(MONITOR_SPANS[0].1.is_none(), "removes the override");
+    }
+
+    /// Every key of `[wallpaper]` and `[desktop_icons]` is on the Wallpaper page (the quick
+    /// choice) or on exactly the subpage `locate` returns for it, and that subpage shows it; newer
+    /// keys go to "Performance and pausing".
+    #[test]
+    fn every_wallpaper_key_has_its_place() {
+        use super::super::pages::Page;
+        let d = doc("");
+        let at = |p: &str| Page::Wallpaper.locate(&KeyPath::parse(p), &d).map(|s| s.id);
+        assert_eq!(at("wallpaper.enabled"), None);
+        assert_eq!(at("wallpaper.span"), None);
+        assert_eq!(at("wallpaper.default"), Some("wallpaper"));
+        assert_eq!(at("wallpaper.monitors[0].span"), Some("wallpaper"), "the spans of single monitors");
+        assert_eq!(at("wallpaper.params.neon.speed"), Some("wallpaper"));
+        assert_eq!(at("wallpaper.scenes.lake.layers[1].depth"), Some("scenes"));
+        assert_eq!(at("wallpaper.widgets[0].color"), Some("widgets"));
+        assert_eq!(at("wallpaper.fps"), Some("options"));
+        assert_eq!(at("wallpaper.schedule[0].from"), Some("options"));
+        assert_eq!(at("wallpaper.audio_device"), Some("options"));
+        assert_eq!(at("wallpaper.from_a_newer_version"), Some("options"), "shown under More options there");
+        assert_eq!(at("desktop_icons.auto_hide"), Some(WALLPAPER_ICONS));
+        let schema = crate::schema::Schema::new(crate::backend::config::schema_json());
+        let Some(crate::schema::Kind::Object { fields, .. }) =
+            schema.node_at(&KeyPath::parse("wallpaper"), None).map(|n| n.non_null().kind())
+        else {
+            panic!("[wallpaper] is a table");
+        };
+        let shown = wallpaper_shown_keys();
+        for (name, _) in &fields {
+            assert_eq!(shown.iter().filter(|k| *k == name).count(), 1, "wallpaper.{name} is shown once");
+            match at(&format!("wallpaper.{name}")) {
+                None => assert!(WALLPAPER_MAIN_KEYS.contains(name), "wallpaper.{name}"),
+                Some("options") => {
+                    assert!(WALLPAPER_OPTION_GROUPS.iter().any(|(_, _, k)| k.contains(name)), "wallpaper.{name}");
+                }
+                Some(other) => assert!(WALLPAPER_SUBPAGES.iter().any(|d| d.id == other), "{name}: {other}"),
+            }
+        }
+        assert_eq!(shown.len(), fields.len(), "{shown:?}");
+        // The status of the desktop icons is asked for only while their subpage is shown.
+        let icons = super::super::pages::Sub::of(WALLPAPER_ICONS);
+        assert!(shows_desktop_icons(Page::Wallpaper, Some(&icons)));
+        assert!(!shows_desktop_icons(Page::Wallpaper, None));
+        assert!(!shows_desktop_icons(Page::Wallpaper, Some(&super::super::pages::Sub::of("scenes"))));
+        assert!(!shows_desktop_icons(Page::Bar, Some(&icons)));
+    }
+
+    /// The quick choice reads and writes `enabled` and `span` (only what changes, one undo step);
+    /// the spans of single monitors stay.
+    #[test]
+    fn the_wallpaper_quick_choice_writes_enabled_and_span() {
+        let live = Live::default();
+        let mut state = UiState::default();
+        let at = |d: &crate::document::Document, p: &str| d.user_value(&KeyPath::parse(p)).cloned();
+        let mut d = doc("[[wallpaper.monitors]]\nmonitor = 1\nspan = \"monitor\"\n");
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        assert_eq!(wallpaper_cover(&ctx), Some(0), "off by default");
+        set_wallpaper_cover(&mut ctx, 1);
+        assert_eq!(wallpaper_cover(&ctx), Some(1));
+        assert_eq!(at(&d, "wallpaper.enabled"), Some(Value::Boolean(true)));
+        assert_eq!(at(&d, "wallpaper.span"), None, "one per monitor is the default");
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        set_wallpaper_cover(&mut ctx, 2);
+        assert_eq!(at(&d, "wallpaper.span"), Some(Value::String("desktop".into())));
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        set_wallpaper_cover(&mut ctx, 3);
+        assert_eq!(at(&d, "wallpaper.span"), Some(Value::Boolean(true)));
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        set_wallpaper_cover(&mut ctx, 0);
+        assert_eq!(wallpaper_cover(&ctx), Some(0));
+        assert_eq!(at(&d, "wallpaper.enabled"), Some(Value::Boolean(false)));
+        assert_eq!(at(&d, "wallpaper.span"), Some(Value::Boolean(true)), "kept while off");
+        assert_eq!(at(&d, "wallpaper.monitors[0].span"), Some(Value::String("monitor".into())));
+        assert!(d.undo());
+        assert_eq!(at(&d, "wallpaper.enabled"), Some(Value::Boolean(true)));
+        // Off to a span: one undo step for both keys.
+        let mut d = doc("");
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        set_wallpaper_cover(&mut ctx, 2);
+        assert!(d.undo() && !d.is_dirty(), "one step");
+        // "monitor" and false are the same choice; an unknown value is none of them.
+        let mut d = doc("[wallpaper]\nenabled = true\nspan = \"monitor\"\n");
+        assert_eq!(wallpaper_cover(&Ctx { doc: &mut d, state: &mut state, live: &live }), Some(1));
+        let mut d = doc("[wallpaper]\nenabled = true\nspan = \"sideways\"\n");
+        assert_eq!(wallpaper_cover(&Ctx { doc: &mut d, state: &mut state, live: &live }), None);
+    }
+
+    /// The main page shows the tiles with their summaries (unset parts in grey italics) and the
+    /// defaults of the quick choice; every subpage renders with a rich file without changes.
+    #[test]
+    fn the_wallpaper_page_summarizes_its_subpages() {
+        use crate::ui::test_support::{frame, shapes};
+        let summary = |text: &str, wanted: &str| -> (bool, String) {
+            let mut d = doc(text);
+            let mut state = UiState::default();
+            let live = live();
+            let c = egui::Context::default();
+            crate::ui::theme::install(&c);
+            let mut out = None;
+            for _ in 0..3 {
+                out = Some(frame(&c, Vec::new(), |ui| {
+                    let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+                    wallpaper(ui, &mut ctx);
+                }));
+            }
+            assert!(!d.is_dirty(), "rendering changes nothing");
+            let found = shapes(&out.unwrap())
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Text(t) if t.galley.text().starts_with(wanted) => Some(t.galley.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{wanted} in {text:?}"));
+            (found.job.sections.iter().any(|s| s.format.italics), found.text().to_owned())
+        };
+        let (italic, text) = summary("", "30 fps");
+        assert!(italic, "unset: {text}");
+        let (italic, text) = summary("", "Not set in the file");
+        assert!(italic && text.contains("wallpapers off"), "{text}");
+        let (italic, _) = summary("", "none yet");
+        assert!(italic, "no scenes yet");
+        let (italic, text) = summary("[wallpaper]\nfps = 60\npause_on_battery = false\n", "60 fps");
+        assert!(!italic, "set: {text}");
+        assert_eq!(text, "60 fps · pauses for fullscreen apps, while locked, when covered");
+        let (italic, text) = summary("[wallpaper]\ndefault = \"neon\"\n[[wallpaper.monitors]]\nmonitor = 1\n", "neon");
+        assert!(!italic && text.ends_with("1 monitor with its own"), "{text}");
+        let (_, text) = summary(PARAMS, "1 scene");
+        assert_eq!(text, "1 scene");
+        let (italic, text) = summary("[desktop_icons]\nopacity = 80\nauto_hide = true\n", "opacity 80 %");
+        assert!(italic, "hidden is not set: {text}");
+        assert!(text.ends_with("auto-hide"), "{text}");
+
+        for sub in WALLPAPER_SUBPAGES {
+            let mut d = doc(PARAMS);
+            let mut state = wallpaper_sub(sub.id);
+            let texts = render(&mut d, &mut state, &live(), wallpaper);
+            assert!(shows(&texts, sub.title), "{}: {texts:?}", sub.id);
+            assert!(!d.is_dirty(), "{}: rendering changes nothing", sub.id);
+        }
+        // A jump into a scene selects it.
+        let mut d =
+            doc("[wallpaper.scenes.a]\nbackground = \"neon\"\n[wallpaper.scenes.lake]\nbackground = \"neon\"\n");
+        let mut state =
+            UiState { highlight: Some(KeyPath::parse("wallpaper.scenes.lake.background")), ..wallpaper_sub("scenes") };
+        render(&mut d, &mut state, &live(), wallpaper);
+        assert_eq!(state.scene.selected.as_deref(), Some("lake"));
     }
 
     /// A package with one decimal parameter `speed` (default 0.25, no range: a number field) and
@@ -920,7 +1314,7 @@ mod tests {
     fn required_keys_of_the_fx_pages_are_marked() {
         let mut d = doc("[[wallpaper.monitors]]\nmonitor = 0\nwallpaper = \"aurora\"\n");
         let mut state = UiState::default();
-        let texts = render(&mut d, &mut state, &Live::default(), wallpaper);
+        let texts = render(&mut d, &mut wallpaper_sub("wallpaper"), &Live::default(), wallpaper);
         assert!(shows(&texts, "Monitor") && shows(&texts, crate::strings::REQUIRED_MARK), "{texts:?}");
         assert!(!d.is_dirty());
         let mut d = doc("[[rgb.devices]]\nname = \"strip\"\nbackend = \"wled\"\nhost = \"10.0.0.2\"\n");

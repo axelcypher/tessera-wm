@@ -569,12 +569,10 @@ impl App {
         }
     }
 
-    /// Asks for the status of the desktop icons while their tab is shown (see
+    /// Asks for the status of the desktop icons while their subpage is shown (see
     /// [`desktop_icons::StatusRefresh`]).
     fn icons_tick(&mut self, ctx: &egui::Context) {
-        let shown = self.page == Page::Wallpaper
-            && self.state.wallpaper_tab == fx::WallpaperTab::DesktopIcons
-            && self.live.running();
+        let shown = fx::shows_desktop_icons(self.page, self.state.sub.as_ref()) && self.live.running();
         match self.icons_refresh.poll(shown, Instant::now()) {
             desktop_icons::Refresh::Ask => self.worker.send(Job::DesktopIconsStatus),
             desktop_icons::Refresh::After(wait) => ctx.request_repaint_after(wait),
