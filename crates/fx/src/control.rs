@@ -27,6 +27,7 @@ use tessera_ipc::{Client, FxRequest, Notification, Reply, Request, Response, SER
 use tokio::sync::{broadcast, oneshot};
 
 use crate::audio::SharedAudio;
+use crate::lyrics::LyricsRun;
 use crate::plan::{RenderPlan, SharedTelemetry, WindowConfig};
 use crate::service::{DaemonUpdate, Input, Outputs, RuntimeInfo, Service};
 use crate::watch::PackageWatcher;
@@ -75,6 +76,11 @@ pub trait Platform {
     /// Platforms without RGB ignore it.
     fn rgb_retry(&mut self, device: Option<&str>) {
         let _ = device;
+    }
+    /// Start, change, pause or stop (`None`) the lyrics source of the lyrics widgets. Platforms
+    /// without a media session ignore it.
+    fn lyrics(&mut self, run: Option<LyricsRun>) {
+        let _ = run;
     }
 }
 
@@ -287,6 +293,9 @@ impl<P: Platform> Controller<P> {
         }
         if let Some(audio) = outputs.audio {
             self.platform.audio(audio);
+        }
+        if let Some(lyrics) = outputs.lyrics {
+            self.platform.lyrics(lyrics);
         }
         if let Some(device) = outputs.rgb_retry {
             self.platform.rgb_retry(device.as_deref());

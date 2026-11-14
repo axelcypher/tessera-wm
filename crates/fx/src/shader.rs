@@ -643,6 +643,18 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 }
 ";
 
+/// Draws the picture of a lyrics widget's text (premultiplied alpha) as it is; the viewport is
+/// the picture's place on the surface, at its own size, and the blend state draws it over the
+/// frame.
+pub const TEXT_PS: &str = r"
+Texture2D src : register(t0);
+SamplerState samp : register(s0);
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    return src.SampleLevel(samp, uv, 0);
+}
+";
+
 /// Box-filters a region of a large texture into the small RGB canvas: 4x4 bilinear taps
 /// spread over the footprint of the destination pixel, so thin details are averaged instead of
 /// aliased. `region` selects the sampled part of the source (`xy` = offset, `zw` = size in

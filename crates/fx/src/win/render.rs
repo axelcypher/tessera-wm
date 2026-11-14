@@ -27,6 +27,7 @@ use tessera_config::RgbConfig;
 use tessera_config::fx::MediaKind;
 use tessera_config::{media, parallax};
 use tessera_core::Rect;
+use tessera_lyrics::{LyricsInfo, LyricsQuery};
 use tessera_rgb::DeviceManager;
 use windows::Win32::Foundation::{POINT, WAIT_FAILED};
 use windows::Win32::Graphics::Direct3D11::{
@@ -41,6 +42,7 @@ use super::gpu::{
     AdapterId, CompositeTextures, Gpu, GpuError, GpuTimer, Probe, Readback, RenderTexture, STALLED_SWAP_CHAIN,
     SwapTarget, hardware_adapters,
 };
+use super::text::TextRasterizer;
 use super::util::{Event, WaitableTimer, hwnd_from_isize, msg, post_to_ui};
 use super::video::{VideoPlayer, VideoStatus};
 use crate::audio::SharedAudio;
@@ -48,6 +50,7 @@ use crate::canvas::{CANVAS_HEIGHT, CANVAS_WIDTH, CpuImage, Flash, blend_flash};
 use crate::control::ControlEvent;
 use crate::gpu_guard::{self, GpuGuard, HardwareRecheck, LossCause, PROBE_SIZE, PROBE_TIMEOUT, ProgramRun};
 use crate::layers::{LayerMotion, TickInputs, composite_constants, plan_tick};
+use crate::lyrics::TextRequest;
 use crate::package::params::PackedParams;
 use crate::package::{Origin, PackageKind, Program};
 use crate::plan::{
@@ -131,6 +134,11 @@ pub(crate) enum RenderCommand {
     /// The display configuration changed (also during a driver installation): look for a
     /// hardware GPU while rendering in software, and end a GPU lockout if the GPUs changed.
     DisplayChanged,
+    /// The lyrics source has a new result for the lyrics widgets with this query (`None`:
+    /// nothing plays).
+    Lyrics(LyricsQuery, Option<LyricsInfo>),
+    /// The lyrics source stopped: the lyrics widgets show nothing.
+    LyricsStopped,
     /// Turn the LEDs off, release everything and exit.
     Shutdown,
 }
@@ -570,6 +578,35 @@ struct WidgetTargets {
     capacity: usize,
 }
 
+/// The picture of a lyrics widget's text on the GPU.
+#[derive(Debug)]
+struct TextSlot {
+    /// What it shows.
+    request: TextRequest,
+    /// The texture and where it is drawn (`[x, y, width, height]`); `None`: nothing visible.
+    picture: Option<(ID3D11ShaderResourceView, [f32; 4])>,
+}
+
+/// The latest results of the lyrics source and the rasterizer of the lyrics widgets.
+#[derive(Debug, Default)]
+struct LyricsState {
+    infos: HashMap<LyricsQuery, Option<LyricsInfo>>,
+    /// Counts the changes of `infos`.
+    serial: u64,
+    /// Created with the first picture; `Err` once it could not be (logged then).
+    rasterizer: Option<Result<TextRasterizer, String>>,
+}
+
+impl LyricsState {
+    /// The rasterizer, created on first use (`None` if that failed).
+    fn rasterizer(&mut self) -> Option<&TextRasterizer> {
+        let r = self.rasterizer.get_or_insert_with(|| {
+            TextRasterizer::new().inspect_err(|e| tracing::error!("lyrics widgets are unavailable: {e}"))
+        });
+        r.as_ref().ok()
+    }
+}
+
 /// Inputs every frame of this loop iteration shares.
 struct FrameInputs<'a> {
     now: Instant,
@@ -609,6 +646,12 @@ struct Surface {
     draws: Vec<WidgetDraw>,
     /// The last error drawing the widgets (logged once).
     widget_error: Option<String>,
+    /// The pictures of the lyrics widgets as drawn.
+    texts: Vec<TextSlot>,
+    /// The pictures the lyrics widgets want ([`TextRequest`]s); drawn with the next frame.
+    wanted_texts: Vec<TextRequest>,
+    /// The [`LyricsState::serial`] the widgets last took their text from.
+    lyrics_seen: u64,
     /// Render one frame even while paused (new or resized swap chain, new program).
     needs_frame: bool,
     /// We hold a frame slot of the latency waitable object (waited but not yet presented).
@@ -639,6 +682,9 @@ impl Surface {
             capsules: Vec::new(),
             draws: Vec::new(),
             widget_error: None,
+            texts: Vec::new(),
+            wanted_texts: Vec::new(),
+            lyrics_seen: 0,
             needs_frame: true,
             token: false,
             not_ready_since: None,
@@ -852,9 +898,51 @@ impl Surface {
         Ok(())
     }
 
-    /// Draws the widgets over the finished frame in `backbuffer`. Their GPU objects are created
-    /// when they draw anything and released when they draw nothing.
-    fn draw_widgets(&mut self, gpu: &Gpu, backbuffer: &ID3D11RenderTargetView) -> Result<(), GpuError> {
+    /// Draws the widgets over the finished frame in `backbuffer`: the audio traces, then the
+    /// text of the lyrics widgets.
+    fn draw_widgets(
+        &mut self,
+        gpu: &Gpu,
+        backbuffer: &ID3D11RenderTargetView,
+        lyrics: &mut LyricsState,
+    ) -> Result<(), GpuError> {
+        self.draw_traces(gpu, backbuffer)?;
+        self.update_texts(gpu, lyrics)?;
+        for slot in &self.texts {
+            if let Some((picture, rect)) = &slot.picture {
+                gpu.draw_text(backbuffer, picture, *rect)?;
+            }
+        }
+        self.widget_error = None;
+        Ok(())
+    }
+
+    /// Brings the pictures of the lyrics widgets up to date: unchanged ones stay, new ones are
+    /// rasterized and uploaded ([`TextRasterizer`]), the others go.
+    fn update_texts(&mut self, gpu: &Gpu, lyrics: &mut LyricsState) -> Result<(), GpuError> {
+        let mut old = std::mem::take(&mut self.texts);
+        for request in &self.wanted_texts {
+            if let Some(i) = old.iter().position(|s| s.request == *request) {
+                self.texts.push(old.swap_remove(i));
+                continue;
+            }
+            let Some(rasterizer) = lyrics.rasterizer() else { continue };
+            let picture = match rasterizer.render(request) {
+                Ok(Some(image)) => {
+                    let texture = gpu.text_texture(image.width, image.height, &image.rgba)?;
+                    Some((texture, [image.at[0], image.at[1], image.width as f32, image.height as f32]))
+                }
+                Ok(None) => None,
+                Err(e) => return Err(GpuError::Failed(format!("lyrics: {e}"))),
+            };
+            self.texts.push(TextSlot { request: request.clone(), picture });
+        }
+        Ok(())
+    }
+
+    /// Draws the audio traces. Their GPU objects are created when they draw anything and
+    /// released when they draw nothing.
+    fn draw_traces(&mut self, gpu: &Gpu, backbuffer: &ID3D11RenderTargetView) -> Result<(), GpuError> {
         self.capsules.clear();
         self.draws.clear();
         if gpu.can_draw_widgets() {
@@ -885,7 +973,6 @@ impl Surface {
         };
         gpu.draw_widgets(backbuffer, &coverage, &instances, &self.capsules, &self.draws)?;
         self.widget_targets = Some(WidgetTargets { coverage, instances, capacity });
-        self.widget_error = None;
         Ok(())
     }
 
@@ -917,6 +1004,7 @@ impl Surface {
         self.holding = false;
         self.timer = None;
         self.widget_targets = None;
+        self.texts.clear();
         if let Some(layers) = self.layers.as_mut() {
             layers.release();
         }
@@ -1056,6 +1144,8 @@ struct Renderer {
     /// Images and videos whose failure was reported (once per file version; a video again once
     /// it played for [`VIDEO_STABLE`] in between).
     media_reported: HashSet<ImageKey>,
+    /// What the lyrics widgets show.
+    lyrics: LyricsState,
 }
 
 impl Renderer {
@@ -1109,6 +1199,7 @@ impl Renderer {
             videos: HashMap::new(),
             video_retry: HashMap::new(),
             media_reported: HashSet::new(),
+            lyrics: LyricsState::default(),
         }
     }
 
@@ -1146,6 +1237,20 @@ impl Renderer {
     // ---- commands ------------------------------------------------------------------------
 
     fn command(&mut self, command: RenderCommand) {
+        // Lyrics come at word times and change no telemetry.
+        match command {
+            RenderCommand::Lyrics(query, info) => {
+                self.lyrics.infos.insert(query, info);
+                self.lyrics.serial += 1;
+                return;
+            }
+            RenderCommand::LyricsStopped => {
+                self.lyrics.infos.clear();
+                self.lyrics.serial += 1;
+                return;
+            }
+            _ => {}
+        }
         match command {
             RenderCommand::Plan(plan) => self.apply_plan(*plan),
             RenderCommand::Windows(windows) => self.apply_windows(windows),
@@ -1172,7 +1277,7 @@ impl Renderer {
                 }
             }
             RenderCommand::DisplayChanged => self.display_changed(Instant::now()),
-            RenderCommand::Shutdown => {}
+            RenderCommand::Shutdown | RenderCommand::Lyrics(..) | RenderCommand::LyricsStopped => {}
         }
         self.telemetry_dirty = true;
     }
@@ -2092,15 +2197,21 @@ impl Renderer {
 
     #[allow(clippy::too_many_lines)]
     fn render_surface(&mut self, index: usize, now: Instant) -> Result<(), GpuError> {
-        let Self { gpu, surfaces, programs, plan, canvas, audio, local, images, clocks, epoch, videos, .. } = self;
+        let Self { gpu, surfaces, programs, plan, canvas, audio, local, images, clocks, epoch, videos, lyrics, .. } =
+            self;
         let Some(gpu) = gpu.as_ref() else { return Ok(()) };
         let Some(surface) = surfaces.get_mut(index) else { return Ok(()) };
         let Some(sp) = plan.surfaces.iter().find(|p| p.key == surface.window.key) else { return Ok(()) };
         // The surfaces of the desktop canvas render on a common grid with a common time base.
         let anchor = sp.canvas.is_some().then_some(*epoch);
 
-        surface.widgets.sync(&sp.widgets);
+        let resynced = surface.widgets.sync(&sp.widgets);
         surface.widgets.set_audio(sp.widget_audio);
+        // The lyrics widgets take the newest result of the lyrics source.
+        if resynced || surface.lyrics_seen != lyrics.serial {
+            surface.lyrics_seen = lyrics.serial;
+            surface.widgets.set_lyrics(&lyrics.infos);
+        }
 
         // An image or video: the picture once it is ready; when it cannot be shown, the
         // fallback package (the program switches below) or the background colour.
@@ -2176,6 +2287,21 @@ impl Renderer {
                 surface.pacer.reset();
             }
             _ => {}
+        }
+        // A new text of a lyrics widget (a word, a line, a setting) needs one frame; between
+        // words nothing is drawn for it (with layers: one composite without a new background).
+        let wanted_texts: Vec<TextRequest> = if gpu.can_draw_text() && !sp.paused {
+            surface.widgets.texts().map(|(p, t)| TextRequest::of(p, t)).collect()
+        } else {
+            Vec::new()
+        };
+        // A paused surface keeps its last frame until it resumes.
+        if !sp.paused && wanted_texts != surface.wanted_texts {
+            surface.wanted_texts = wanted_texts;
+            match surface.layers.as_mut() {
+                Some(layers) => layers.dirty = true,
+                None => surface.needs_frame = true,
+            }
         }
 
         // Pause transitions.
@@ -2405,7 +2531,7 @@ impl Renderer {
         } else {
             surface.draw(gpu, sp, target, scale, rgb, &inputs, shared)
         };
-        let drawn = drawn.and_then(|()| match surface.draw_widgets(gpu, &backbuffer) {
+        let drawn = drawn.and_then(|()| match surface.draw_widgets(gpu, &backbuffer, lyrics) {
             Err(GpuError::Failed(e)) => {
                 surface.widgets_failed(&e);
                 Ok(())

@@ -32,6 +32,8 @@
 //! * [`widgets`] — widgets over the wallpaper (`[[wallpaper.widgets]]`): their placement per
 //!   monitor, their simulation per frame and their draw lists (the audio trace itself is
 //!   `tessera_config::trace`).
+//! * [`lyrics`] — the `lyrics` wallpaper widget: the text it shows for the latest result of the
+//!   lyrics source (`tessera-lyrics`), its layout on a monitor and its picture with the shadow.
 //! * [`control`] — the controller thread, IPC routing and the daemon subscription.
 //!
 //! The Windows layer (`win`, only compiled on Windows) executes the plan.
@@ -45,6 +47,7 @@
 //! | `fx-render` | the D3D11 device, swap chains, RGB canvas, `tessera_rgb::DeviceManager` | controller (shader status), UI (window released) |
 //! | `fx-shaders` | `D3DCompile`, the bytecode cache, WIC decoding | render (prepared programs) |
 //! | `fx-audio` | WASAPI loopback (MTA), only while needed | controller (status); shared analysis |
+//! | `fx-lyrics`, `fx-lyrics-fetch` | the media session reader and the LRCLIB requests of `tessera-lyrics` (MTA), only while a lyrics widget is planned; paused with its surfaces | render (the text at each word) |
 //! | `fx-ipc` | tokio `current_thread` runtime with the named pipe server | controller |
 //! | `fx-daemon` | subscription to the window manager (0.5 s → 5 s reconnect) | controller |
 //! | `fx-config`, `fx-packages`, `fx-file-versions` | the file system work of the controller ([`offload`]): loading the configuration, scanning and watching the packages, the versions of image and video files | controller |
@@ -70,7 +73,10 @@
 //! consumer is paused the render thread sleeps without a timer. Without wallpapers and RGB no
 //! GPU device exists. Frames are paced by a high resolution waitable timer at
 //! `min(config fps, package fps)` with at most one queued frame, and audio capture only runs
-//! while an audio reactive package or an audio widget is visible.
+//! while an audio reactive package or an audio widget is visible. The lyrics source only runs
+//! while a lyrics widget is planned and sleeps until the next word; a lyrics widget is rasterized
+//! (DirectWrite into a bitmap in memory) only when its text or settings change and costs one
+//! textured quad per frame, and a still wallpaper draws one frame per word.
 
 #![warn(missing_docs)]
 
@@ -82,6 +88,7 @@ pub mod control;
 pub mod gpu_guard;
 pub mod host;
 pub mod layers;
+pub mod lyrics;
 pub mod monitors;
 pub mod offload;
 pub mod package;

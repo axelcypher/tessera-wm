@@ -4,8 +4,8 @@
 //! package registries, runtime overrides (`tesserac fx wallpaper/effect/pause`), the monitor
 //! list, pause inputs, the daemon snapshot and the latest errors. It consumes [`Input`]s and
 //! IPC requests and produces [`Outputs`]: a new [`RenderPlan`] for the render thread, a new
-//! [`WindowConfig`] for the UI thread, whether audio capture should run, which package files
-//! to watch for hot reload, and notifications for subscribers. Outputs are only emitted when
+//! [`WindowConfig`] for the UI thread, whether audio capture and the lyrics source should run,
+//! which package files to watch for hot reload, and notifications for subscribers. Outputs are only emitted when
 //! they change.
 //!
 //! Nothing here touches Windows, which keeps the complete service behaviour testable.
@@ -28,6 +28,7 @@ use tessera_core::{MonitorInfo, Rect, StateSnapshot};
 use tessera_ipc::{FxRequest, Notification, Response};
 
 use crate::audio::{AudioFrame, AudioStatus};
+use crate::lyrics::{LyricsRun, lyrics_run};
 use crate::monitors::{
     OrderedMonitor, bounding_box, covered_by_workspace, focused_workspace_index, order_monitors, region_in,
     workspace_switched,
@@ -125,6 +126,8 @@ pub struct Outputs {
     /// The output device to capture (`[wallpaper] audio_device`, trimmed; empty = the default
     /// one).
     pub audio_device: Option<String>,
+    /// How the lyrics source runs (`Some(None)`: it stops; see [`crate::lyrics::lyrics_run`]).
+    pub lyrics: Option<Option<LyricsRun>>,
     /// Package search directories to watch for hot reload (recursively; directories that do
     /// not exist yet are watched for their creation).
     pub watch: Option<Vec<PathBuf>>,
@@ -159,6 +162,7 @@ struct Emitted {
     windows: Option<WindowConfig>,
     audio: Option<bool>,
     audio_device: Option<String>,
+    lyrics: Option<Option<LyricsRun>>,
     watch: Option<Vec<PathBuf>>,
     wallpapers: Option<Vec<(usize, String)>>,
     effect: Option<Option<String>>,
@@ -1263,6 +1267,8 @@ impl Service {
                 .iter()
                 .any(|s| !s.paused && (shows_audio_program(s) || s.widgets.iter().any(|w| w.widget.uses_audio())))
                 || canvas_audio);
+        // The lyrics source runs while a lyrics widget is planned, paused with its surfaces.
+        let lyrics = lyrics_run(&plan.surfaces);
 
         let watch = self.watch_dirs.clone();
 
@@ -1325,6 +1331,10 @@ impl Service {
         if self.emitted.audio != Some(audio) {
             self.emitted.audio = Some(audio);
             out.audio = Some(audio);
+        }
+        if self.emitted.lyrics.as_ref() != Some(&lyrics) {
+            self.emitted.lyrics = Some(lyrics.clone());
+            out.lyrics = Some(lyrics);
         }
         if self.emitted.watch.as_ref() != Some(&watch) {
             self.emitted.watch = Some(watch.clone());

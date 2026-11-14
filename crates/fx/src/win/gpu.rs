@@ -30,7 +30,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_INPUT_PER_INSTANCE_DATA, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, ID3D11BlendState,
     ID3D11DeviceContext1, ID3D11InputLayout, ID3D11RasterizerState,
 };
-use windows::Win32::Graphics::Direct3D11::{D3D11_BOX, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, ID3D11Multithread};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BOX, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SUBRESOURCE_DATA, D3D11_USAGE_IMMUTABLE, ID3D11Multithread,
+};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
     DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
@@ -52,8 +54,8 @@ use crate::canvas::CpuImage;
 use crate::gpu_guard::LossCause;
 use crate::shader::{
     BLIT_PS, COMPOSITE_PS, DOWNSAMPLE_PS, DownsampleConstants, FULLSCREEN_VS, FrameConstants, LayerConstants,
-    MAX_LAYERS, MEDIA_PS, MediaConstants, PIXEL_TARGET, TRACE_COMPOSITE_PS, TRACE_PS, TRACE_VS, TraceConstants,
-    VERTEX_TARGET,
+    MAX_LAYERS, MEDIA_PS, MediaConstants, PIXEL_TARGET, TEXT_PS, TRACE_COMPOSITE_PS, TRACE_PS, TRACE_VS,
+    TraceConstants, VERTEX_TARGET,
 };
 use crate::widgets::{Capsule, WidgetDraw};
 
@@ -314,6 +316,8 @@ pub(crate) struct Gpu {
     trace: Option<TracePipeline>,
     /// `None` if it could not be created: image and video backgrounds show their fallback.
     media_ps: Option<ID3D11PixelShader>,
+    /// `None` if it could not be created: no lyrics widgets then.
+    text: Option<TextPipeline>,
     wrap: ID3D11SamplerState,
     clamp: ID3D11SamplerState,
     frame_cb: ID3D11Buffer,
@@ -346,6 +350,23 @@ struct TracePipeline {
     /// The Direct3D 11.1 context, for clearing a part of the coverage target (`ClearView`);
     /// without it the whole target is cleared.
     context1: Option<ID3D11DeviceContext1>,
+}
+
+/// The objects that draw the pictures of lyrics widgets: [`TEXT_PS`] with premultiplied "over"
+/// blending.
+#[derive(Debug)]
+struct TextPipeline {
+    ps: ID3D11PixelShader,
+    over_blend: ID3D11BlendState,
+}
+
+impl TextPipeline {
+    fn new(cache: &ShaderCache, device: &ID3D11Device) -> Result<Self, GpuError> {
+        Ok(Self {
+            ps: internal_shader(cache, TEXT_PS, PIXEL_TARGET, |b| create_pixel_shader(device, b))?,
+            over_blend: blend_state(device, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA)?,
+        })
+    }
 }
 
 /// Restores the blend and rasterizer states and unbinds the shader input of the widget passes
@@ -710,7 +731,16 @@ impl Gpu {
             }
             Err(lost) => return Err(lost),
         };
+        let text = match TextPipeline::new(cache, &device) {
+            Ok(pipeline) => Some(pipeline),
+            Err(GpuError::Failed(e)) => {
+                tracing::error!("lyrics widgets are unavailable: {e}");
+                None
+            }
+            Err(lost) => return Err(lost),
+        };
         let gpu = Self {
+            text,
             wrap: sampler(&device, D3D11_TEXTURE_ADDRESS_WRAP)?,
             clamp: sampler(&device, D3D11_TEXTURE_ADDRESS_CLAMP)?,
             frame_cb: constant_buffer(&device, std::mem::size_of::<FrameConstants>())?,
@@ -1378,6 +1408,89 @@ impl Gpu {
                 ctx.Draw(3, 0);
                 ctx.PSSetShaderResources(0, Some(&unbind));
             }
+        }
+        Ok(())
+    }
+
+    /// Whether the pictures of lyrics widgets can be drawn ([`Self::draw_text`]).
+    pub(crate) const fn can_draw_text(&self) -> bool {
+        self.text.is_some()
+    }
+
+    /// An immutable texture with the picture of a lyrics widget's text (premultiplied RGBA8,
+    /// `width` × `height`).
+    pub(crate) fn text_texture(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<ID3D11ShaderResourceView, GpuError> {
+        let pitch = width as usize * 4;
+        if width == 0 || height == 0 || rgba.len() < pitch * height as usize {
+            return Err(GpuError::Failed("texture data does not match its size".into()));
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_IMMUTABLE,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: rgba.as_ptr().cast(),
+            SysMemPitch: u32::try_from(pitch).unwrap_or(u32::MAX),
+            SysMemSlicePitch: 0,
+        };
+        let mut texture = None;
+        // SAFETY: `desc` is fully initialized; `data` points to `height` rows of `pitch` bytes
+        // (checked above) that outlive the call; `texture` receives the result.
+        unsafe { self.device.CreateTexture2D(&raw const desc, Some(&raw const data), Some(&raw mut texture)) }
+            .map_err(|e| gpu_error("CreateTexture2D (text)", &e))?;
+        let texture = texture.ok_or_else(|| GpuError::Failed("CreateTexture2D returned nothing".into()))?;
+        self.shader_view(&texture)
+    }
+
+    /// Draws the picture of a lyrics widget's text over `target` at `rect` (`[x, y, width,
+    /// height]` in pixels, the picture's own size, so it is sampled one to one).
+    pub(crate) fn draw_text(
+        &self,
+        target: &ID3D11RenderTargetView,
+        picture: &ID3D11ShaderResourceView,
+        rect: [f32; 4],
+    ) -> Result<(), GpuError> {
+        let Some(t) = self.text.as_ref() else {
+            return Err(GpuError::Failed("lyrics widgets are unavailable".into()));
+        };
+        let viewport = D3D11_VIEWPORT {
+            TopLeftX: rect[0],
+            TopLeftY: rect[1],
+            Width: rect[2].max(1.0),
+            Height: rect[3].max(1.0),
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        // The blend state and the shader input are restored however this ends.
+        let _restore = RestoreStates(&self.context);
+        // SAFETY: all objects belong to this device and are used on the render thread; the
+        // vertex shader generates the triangle from SV_VertexID, so no input layout is needed.
+        unsafe {
+            let ctx = &self.context;
+            ctx.OMSetRenderTargets(Some(&[Some(target.clone())]), None::<&ID3D11DepthStencilView>);
+            ctx.OMSetBlendState(&t.over_blend, None, u32::MAX);
+            ctx.RSSetState(None);
+            ctx.RSSetViewports(Some(&[viewport]));
+            ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.IASetInputLayout(None);
+            ctx.VSSetShader(&self.vs, None);
+            ctx.PSSetShader(&t.ps, None);
+            ctx.PSSetSamplers(0, Some(&[Some(self.clamp.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[Some(picture.clone())]));
+            ctx.Draw(3, 0);
         }
         Ok(())
     }

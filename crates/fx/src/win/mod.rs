@@ -34,6 +34,7 @@ mod review_p11;
 mod review_p11a2;
 #[cfg(test)]
 mod review_p11a3;
+mod text;
 mod ui;
 mod util;
 mod video;
@@ -46,6 +47,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
 use tessera_common::logging::{self, LogOptions};
 use tessera_config::{Config, Sources};
+use tessera_lyrics::{LyricsInfo, LyricsQuery, LyricsSink, LyricsThread, SourceOptions};
 use tokio::sync::{broadcast, oneshot};
 use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
@@ -55,6 +57,7 @@ use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetP
 use crate::audio::SharedAudio;
 use crate::cli::Args;
 use crate::control::{self, ControlEvent, Controller, Platform};
+use crate::lyrics::LyricsRun;
 use crate::plan::{RenderPlan, SharedTelemetry, WindowConfig};
 use crate::service::{Service, standard_search};
 use audio::AudioCapture;
@@ -70,6 +73,19 @@ struct WinPlatform {
     render: RenderSender,
     ui: UiHandle,
     audio: AudioCapture,
+    /// The lyrics source of the lyrics widgets and how it runs, while one is planned.
+    lyrics: Option<(LyricsThread, LyricsRun)>,
+}
+
+/// Hands the results of the lyrics source to the render thread (which wakes up for them).
+struct RenderSink(RenderSender);
+
+impl LyricsSink for RenderSink {
+    fn post(&self, query: LyricsQuery, info: Option<LyricsInfo>) {
+        if !self.0.send(RenderCommand::Lyrics(query, info)) {
+            tracing::debug!("render thread is gone; lyrics dropped");
+        }
+    }
 }
 
 impl Platform for WinPlatform {
@@ -94,6 +110,45 @@ impl Platform for WinPlatform {
     fn rgb_retry(&mut self, device: Option<&str>) {
         if !self.render.send(RenderCommand::RgbRetry(device.map(str::to_owned))) {
             tracing::debug!("render thread is gone; retry dropped");
+        }
+    }
+
+    fn lyrics(&mut self, run: Option<LyricsRun>) {
+        match (run, self.lyrics.as_mut()) {
+            (None, _) => {
+                // Dropping the thread stops it; the widgets show nothing any more.
+                if self.lyrics.take().is_some() {
+                    tracing::debug!("lyrics source stopped");
+                    self.render.send(RenderCommand::LyricsStopped);
+                }
+            }
+            (Some(run), Some((thread, current))) => {
+                if run.plan != current.plan {
+                    thread.plan(run.plan.clone());
+                }
+                if run.paused != current.paused {
+                    thread.pause(run.paused);
+                }
+                *current = run;
+            }
+            (Some(run), None) => {
+                let options = SourceOptions {
+                    thread_prefix: "fx".to_owned(),
+                    // LRCLIB asks clients to name themselves.
+                    user_agent: format!(
+                        "tessera-fx/{} (https://github.com/axelcypher/windowmanager)",
+                        env!("CARGO_PKG_VERSION")
+                    ),
+                };
+                let sink = Arc::new(RenderSink(self.render.clone()));
+                match LyricsThread::spawn(options, sink, run.plan.clone(), run.paused) {
+                    Ok(thread) => {
+                        tracing::debug!(queries = run.plan.queries.len(), paused = run.paused, "lyrics source started");
+                        self.lyrics = Some((thread, run));
+                    }
+                    Err(e) => tracing::error!("cannot start the lyrics source: {e}"),
+                }
+            }
         }
     }
 }
@@ -240,6 +295,7 @@ fn serve(args: &Args, config: &Config, locked_keys: Vec<String>, config_error: O
         render: render.sender.clone(),
         ui: ui_handle,
         audio: AudioCapture::new(shared_audio.clone(), control_tx.clone()),
+        lyrics: None,
     };
     let mut service = Service::new(config, sources.user.clone(), config_error, standard_search());
     service.set_locked_keys(locked_keys);

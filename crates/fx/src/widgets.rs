@@ -2,9 +2,11 @@
 //!
 //! The service decides which widget is drawn on which monitor ([`WidgetPlan`], part of a
 //! surface's plan). The render thread keeps a [`Widgets`] per surface: it runs the simulation of
-//! every widget (the audio trace of [`tessera_config::trace`]) once per frame with the latest
-//! audio analysis and turns it into a draw list of [`Capsule`]s (line segments with round ends,
-//! and the dot) per widget, which the GPU draws over the composed wallpaper.
+//! every audio trace ([`tessera_config::trace`]) once per frame with the latest audio analysis
+//! and turns it into a draw list of [`Capsule`]s (line segments with round ends, and the dot)
+//! per widget, which the GPU draws over the composed wallpaper. Lyrics widgets take the latest
+//! result of the lyrics source instead ([`Widgets::set_lyrics`]) and are drawn as text
+//! ([`Widgets::texts`], [`crate::lyrics`]); they change only at word times and never animate.
 //!
 //! While a widget animates, a surface without image layers composites like a scene
 //! ([`overlay_layers`]), so the widgets animate at `[wallpaper] fps` while the background
@@ -16,6 +18,7 @@
 //! straight capsule are merged into it (flat stretches become a few long capsules), which keeps
 //! the overdraw of the coverage pass low.
 
+use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::ops::Range;
 use std::sync::Arc;
@@ -26,8 +29,11 @@ use tessera_config::fx::Parallax;
 use tessera_config::trace::{AudioInput, Trace, TraceSettings, TraceState, glow_radius};
 use tessera_config::widget::{DOT_SIZE_RANGE, THICKNESS_RANGE, WallpaperWidget, WidgetKind};
 
+use tessera_lyrics::{LyricsInfo, LyricsQuery};
+
 use crate::audio::AudioFrame;
 use crate::layers::IDLE_POLL_FPS;
+use crate::lyrics::{ShownText, query_of, shown_text};
 use crate::plan::LayerPlan;
 
 /// How far a merged capsule may stray from the points of the line it replaces, in pixels.
@@ -102,7 +108,8 @@ pub struct WidgetTelemetry {
     pub index: usize,
     /// The monitor it is drawn on.
     pub monitor: usize,
-    /// `drawing`, `silent`, `stopped` or `idle` (see [`TraceState`]).
+    /// `drawing`, `silent`, `stopped` or `idle` (see [`TraceState`]); a lyrics widget is
+    /// `drawing` while it shows text, else `idle`.
     pub state: TraceState,
     /// Points of the line.
     pub samples: usize,
@@ -112,6 +119,18 @@ pub struct WidgetTelemetry {
 struct Running {
     plan: WidgetPlan,
     trace: Trace,
+    /// What a lyrics widget shows (`None`: nothing).
+    text: Option<ShownText>,
+}
+
+impl Running {
+    fn is_trace(&self) -> bool {
+        self.plan.widget.kind == WidgetKind::AudioTrace
+    }
+
+    fn is_lyrics(&self) -> bool {
+        self.plan.widget.enabled && self.plan.widget.uses_lyrics()
+    }
 }
 
 /// Appends the capsules of a line given as segments (`[x0, y0, x1, y1]`, consecutive segments
@@ -205,11 +224,11 @@ impl Widgets {
     }
 
     /// Follows the plan: widgets that stay keep their state (with new settings), new ones start
-    /// idle, the others go.
-    pub fn sync(&mut self, plans: &[WidgetPlan]) {
+    /// idle, the others go. Returns whether anything changed.
+    pub fn sync(&mut self, plans: &[WidgetPlan]) -> bool {
         let same = self.running.len() == plans.len() && self.running.iter().zip(plans).all(|(r, p)| r.plan == *p);
         if same {
-            return;
+            return false;
         }
         let mut old = std::mem::take(&mut self.running);
         for plan in plans {
@@ -217,16 +236,17 @@ impl Widgets {
             let kept = old.iter().position(|r| {
                 (r.plan.index, r.plan.monitor, r.plan.widget.kind) == (plan.index, plan.monitor, plan.widget.kind)
             });
-            let trace = match kept {
+            let (trace, text) = match kept {
                 Some(i) => {
-                    let mut trace = old.swap_remove(i).trace;
+                    let Running { mut trace, text, .. } = old.swap_remove(i);
                     trace.set_settings(settings);
-                    trace
+                    (trace, text)
                 }
-                None => Trace::new(settings),
+                None => (Trace::new(settings), None),
             };
-            self.running.push(Running { plan: plan.clone(), trace });
+            self.running.push(Running { plan: plan.clone(), trace, text });
         }
+        true
     }
 
     /// Whether the surface has no widgets.
@@ -250,7 +270,7 @@ impl Widgets {
             band_beats: audio.band_beats,
             band_beat: audio.band_beat,
         };
-        for r in &mut self.running {
+        for r in self.running.iter_mut().filter(|r| r.is_trace()) {
             let size = [r.plan.area[2], r.plan.area[3]];
             r.trace.step(dt, &input, size);
         }
@@ -266,7 +286,40 @@ impl Widgets {
     /// rate).
     #[must_use]
     pub fn animating(&self) -> bool {
-        self.running.iter().any(|r| r.plan.widget.enabled && r.trace.animating())
+        self.running.iter().any(|r| r.plan.widget.enabled && r.is_trace() && r.trace.animating())
+    }
+
+    /// Takes the latest results of the lyrics source (per query; a query without a result shows
+    /// nothing). Returns whether the text of any lyrics widget changed (it must be drawn anew).
+    pub fn set_lyrics(&mut self, infos: &HashMap<LyricsQuery, Option<LyricsInfo>>) -> bool {
+        let mut changed = false;
+        for r in &mut self.running {
+            let text = if r.is_lyrics() {
+                let info = infos.get(&query_of(&r.plan.widget)).and_then(Option::as_ref);
+                shown_text(info, &r.plan.widget)
+            } else {
+                None
+            };
+            if r.text != text {
+                r.text = text;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Whether the surface has an enabled lyrics widget.
+    #[must_use]
+    pub fn has_lyrics(&self) -> bool {
+        self.running.iter().any(Running::is_lyrics)
+    }
+
+    /// The lyrics widgets that show anything, with their text.
+    pub fn texts(&self) -> impl Iterator<Item = (&WidgetPlan, &ShownText)> {
+        self.running
+            .iter()
+            .filter(|r| r.is_lyrics())
+            .filter_map(|r| r.text.as_ref().filter(|t| !t.is_blank()).map(|t| (&r.plan, t)))
     }
 
     /// Whether a widget waits for audio (the surface keeps looking at the audio analysis now
@@ -330,7 +383,7 @@ impl Widgets {
                         capsules.push(Capsule { a: p, b: p, radius: dot, alpha: a });
                     }
                 }
-                // Lyrics are text, drawn from their own texture (not yet).
+                // Lyrics are text, drawn from a texture of their own (`texts`).
                 WidgetKind::Lyrics => continue,
             }
             let mine = &capsules[start..];
@@ -372,8 +425,12 @@ impl Widgets {
             .map(|r| WidgetTelemetry {
                 index: r.plan.index,
                 monitor: r.plan.monitor,
-                state: r.trace.state(),
-                samples: r.trace.len(),
+                state: match (r.plan.widget.kind, &r.text) {
+                    (WidgetKind::AudioTrace, _) => r.trace.state(),
+                    (WidgetKind::Lyrics, Some(t)) if !t.is_blank() => TraceState::Drawing,
+                    (WidgetKind::Lyrics, _) => TraceState::Idle,
+                },
+                samples: if r.is_trace() { r.trace.len() } else { 0 },
             })
             .collect()
     }
@@ -592,6 +649,67 @@ mod tests {
         let (capsules, _) = drawn(&mut widgets);
         let dot = capsules.last().unwrap();
         assert!((dot.a[1] - (540.0 - 0.8 * 0.12 * 1080.0)).abs() < 0.5, "{dot:?}");
+    }
+
+    fn lyrics_plan(index: usize, monitor: usize, f: impl FnOnce(&mut WallpaperWidget)) -> WidgetPlan {
+        plan(index, monitor, [0.0, 0.0, 1920.0, 1080.0], |w| {
+            w.kind = WidgetKind::Lyrics;
+            f(w);
+        })
+    }
+
+    fn sung(words: &str) -> Option<LyricsInfo> {
+        Some(LyricsInfo {
+            title: "Song".into(),
+            artist: "Band".into(),
+            album: String::new(),
+            playing: true,
+            status: tessera_lyrics::LyricsStatus::Ready {
+                source: tessera_lyrics::LyricsSource::Cache,
+                estimated: false,
+                music: false,
+            },
+            sung: words.into(),
+            line: "Hello there world".into(),
+            next: String::new(),
+        })
+    }
+
+    /// Lyrics widgets show the result of their query, change only with it, never animate and
+    /// draw no capsules.
+    #[test]
+    fn lyrics_widgets_follow_the_lyrics_source() {
+        let mut widgets = Widgets::default();
+        widgets.sync(&[
+            lyrics_plan(0, 0, |_| {}),
+            lyrics_plan(1, 0, |w| w.offset_ms = 500),
+            lyrics_plan(2, 0, |w| w.enabled = false),
+            plan(3, 0, [0.0, 0.0, 1920.0, 1080.0], |_| {}),
+        ]);
+        assert!(widgets.has_lyrics());
+        let mut infos = HashMap::new();
+        assert!(!widgets.set_lyrics(&infos), "nothing plays: nothing shown, nothing changed");
+        assert_eq!(widgets.texts().count(), 0);
+        infos.insert(LyricsQuery::new(None, None, None), sung("Hello"));
+        infos.insert(LyricsQuery::new(Some(500), None, None), sung(""));
+        assert!(widgets.set_lyrics(&infos));
+        let texts: Vec<_> = widgets.texts().map(|(p, t)| (p.index, t.text[..t.visible].to_owned())).collect();
+        assert_eq!(texts, [(0, "Hello".to_owned())], "the other one has no sung word yet, the third is off");
+        assert!(!widgets.set_lyrics(&infos), "the same result changes nothing");
+        infos.insert(LyricsQuery::new(None, None, None), sung("Hello there"));
+        assert!(widgets.set_lyrics(&infos));
+        // Lyrics never animate, do not listen for audio and draw no capsules.
+        widgets.sync(&[lyrics_plan(0, 0, |_| {})]);
+        let mut now = Instant::now();
+        run(&mut widgets, &mut now, 0.5, &AudioFrame::default());
+        assert!(!widgets.animating() && !widgets.listening() && !widgets.wants_overlay(None));
+        assert_eq!(drawn(&mut widgets), (Vec::new(), Vec::new()));
+        assert_eq!(widgets.texts().count(), 1, "new settings keep the text");
+        let t = widgets.telemetry();
+        assert_eq!((t[0].state, t[0].samples), (TraceState::Drawing, 0));
+        // The source stopped: hidden.
+        assert!(widgets.set_lyrics(&HashMap::new()));
+        assert_eq!(widgets.telemetry()[0].state, TraceState::Idle);
     }
 
     #[test]

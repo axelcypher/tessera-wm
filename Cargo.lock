@@ -3294,12 +3294,14 @@ dependencies = [
  "tessera-config",
  "tessera-core",
  "tessera-ipc",
+ "tessera-lyrics",
  "tessera-rgb",
  "thiserror 2.0.21",
  "tokio",
  "toml",
  "tracing",
  "windows 0.62.2",
+ "windows-numerics 0.3.1",
 ]
 
 [[package]]

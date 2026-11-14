@@ -1170,6 +1170,42 @@ fn widgets_are_planned_on_their_monitors() {
     assert_eq!(f.status()["wallpaper"]["monitors"][0]["widgets"][0]["state"], "paused");
 }
 
+/// Lyrics widgets are planned like the trace, start the lyrics source (one for all of them,
+/// one query per distinct setting) without audio capture, pause it with their surfaces and stop
+/// it when the last one goes.
+#[test]
+fn lyrics_widgets_run_the_lyrics_source() {
+    use tessera_lyrics::LyricsQuery;
+    let text = "[wallpaper]\nenabled = true\ndefault = \"plasma\"\n\
+                [[wallpaper.widgets]]\nkind = \"lyrics\"\nmonitors = [\"monitor b\"]\noffset_ms = 300\n\
+                [[wallpaper.widgets]]\nkind = \"lyrics\"\nonline = false\n\
+                [[wallpaper.widgets]]\nkind = \"lyrics\"\nenabled = false\nlyrics_dir = 'D:\\Lyrics'\n";
+    let mut f = Fixture::new(text);
+    let plan = f.plan().clone();
+    let on = |i: usize| plan.surfaces[i].widgets.iter().map(|w| (w.index, w.widget.kind)).collect::<Vec<_>>();
+    let lyrics = tessera_config::widget::WidgetKind::Lyrics;
+    assert_eq!(on(0), [(1, lyrics)], "monitor A: the widget for every monitor; the disabled one nowhere");
+    assert_eq!(on(1), [(0, lyrics), (1, lyrics)], "monitor B also shows the first");
+    assert_eq!(f.service.emitted.audio, Some(false), "lyrics need no audio capture");
+    let run = f.service.emitted.lyrics.clone().flatten().expect("the lyrics source runs");
+    let mut queries = vec![LyricsQuery::new(None, None, Some(false)), LyricsQuery::new(Some(300), None, None)];
+    queries.sort();
+    assert_eq!(run.plan.queries, queries, "the disabled widget asks for nothing");
+    assert_eq!((run.plan.interval, run.paused), (crate::lyrics::READ_INTERVAL, false));
+
+    // A paused wallpaper pauses the source; resumed, it reads again.
+    let out = f.ok(FxRequest::SetPaused { paused: true });
+    assert_eq!(out.lyrics.flatten().map(|r| r.paused), Some(true));
+    let out = f.ok(FxRequest::SetPaused { paused: false });
+    assert_eq!(out.lyrics.flatten().map(|r| r.paused), Some(false));
+
+    // Without enabled lyrics widgets it stops.
+    let out =
+        f.input(Input::Config(Ok(Box::new(config(&text.replace("kind = \"lyrics\"\n", "kind = \"audio-trace\"\n"))))));
+    assert_eq!(out.lyrics, Some(None));
+    assert_eq!(out.audio, Some(true));
+}
+
 #[test]
 fn spanned_wallpapers_draw_widgets_in_each_monitor_area() {
     let f = Fixture::new(
