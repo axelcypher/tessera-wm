@@ -22,11 +22,19 @@ pub(crate) struct Controls {
 }
 
 pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>, autostart: &Autostart) -> Controls {
-    widgets::section_title(ui, s::STARTUP, None);
     let state = autostart.state();
     let available = !matches!(state, State::Unavailable);
     let mut on = state.is_on();
-    let toggle = ui.add_enabled_ui(available, |ui| widgets::checkbox(ui, &mut on, s::AUTOSTART)).inner;
+    let toggle = ui
+        .add_enabled_ui(available, |ui| {
+            ui.horizontal(|ui| {
+                let toggle = super::kit::switch(ui, &mut on);
+                ui.label(s::AUTOSTART);
+                toggle
+            })
+            .inner
+        })
+        .inner;
     if toggle.changed() {
         ctx.act(Action::Autostart(if on { Request::Enable } else { Request::Disable }));
     }

@@ -10,7 +10,7 @@ use super::theme::Syntax as Palette;
 use super::widgets::{self, Ctx};
 
 pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>, raw: &mut RawText) {
-    widgets::page_title(ui, s::PAGE_ADVANCED, Some(s::RAW_INTRO));
+    super::kit::page_header(ui, ctx, super::pages::Page::Advanced, s::RAW_INTRO);
     raw.sync(ctx.doc);
     let check = raw.check();
     let stale = raw.is_stale(ctx.doc);

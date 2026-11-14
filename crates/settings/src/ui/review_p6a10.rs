@@ -237,10 +237,10 @@ fn keyboard_focus_is_visible() {
     assert!(missing.is_empty(), "no focus outline: {missing:?}");
 }
 
-/// The sign-in check box (Daemon page) is drawn like the other check boxes of true/false
-/// settings: an 18 px box (Scry's `input.toggle`), not egui's own.
+/// The sign-in switch (System › Tessera › Start at sign-in) is drawn like the switches of the
+/// true/false settings.
 #[test]
-fn the_autostart_check_box_is_the_accent_check_box() {
+fn the_autostart_switch_is_the_settings_switch() {
     let target = Target {
         exe: r"C:\Program Files\Tessera\tessera.exe".into(),
         config: None,
@@ -258,18 +258,14 @@ fn the_autostart_check_box_is_the_accent_check_box() {
             let _ = startup::section(ui, &mut c, &autostart);
         }));
     }
-    let boxes: Vec<egui::Rect> = t::shapes(&out.unwrap())
+    let tracks: Vec<egui::Rect> = t::shapes(&out.unwrap())
         .iter()
         .filter_map(|s| match s {
-            Shape::Rect(r) if (r.rect.width() - r.rect.height()).abs() < 0.5 && r.rect.width() < 24.0 => Some(r.rect),
+            Shape::Rect(r) if r.rect.size() == theme::SWITCH_SIZE => Some(r.rect),
             _ => None,
         })
         .collect();
-    assert!(
-        boxes.iter().any(|r| (r.width() - theme::CHECKBOX_SIZE).abs() < 0.5),
-        "the check box is {boxes:?}, the others {} px",
-        theme::CHECKBOX_SIZE
-    );
+    assert_eq!(tracks.len(), 1, "one switch of {:?}: {tracks:?}", theme::SWITCH_SIZE);
 }
 
 /// What a page draws: the lines between the rows of its grids of fields (y positions), the y

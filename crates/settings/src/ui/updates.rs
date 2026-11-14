@@ -75,26 +75,98 @@ fn open_page(ctx: &mut Ctx<'_>, url: &str) {
 }
 
 /// The Updates section.
-/// System › Updates.
-pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::page_title(ui, crate::strings::PAGE_UPDATES, None);
-    section(ui, ctx);
+/// Which releases the automatic updates offer: the quick choice of the Updates page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Offer {
+    Off,
+    Releases,
+    Prereleases,
 }
 
-pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+/// The offer the values of `[update]` make.
+pub(crate) fn offer(ctx: &Ctx<'_>) -> Offer {
     let path = KeyPath::parse("update");
-    widgets::section_title_at(
+    let enabled = ctx.doc.effective_value(&path.key("enabled")).and_then(toml::Value::as_bool).unwrap_or(true);
+    let channel = ctx.doc.effective_value(&path.key("channel")).and_then(toml::Value::as_str).unwrap_or("stable");
+    match (enabled, channel) {
+        (false, _) => Offer::Off,
+        (true, "prerelease") => Offer::Prereleases,
+        (true, _) => Offer::Releases,
+    }
+}
+
+/// Sets `path` to `value`, or removes it from the file when that is what applies without it
+/// (so that choosing the default does not write it).
+fn set_or_reset(ctx: &mut Ctx<'_>, path: &KeyPath, value: toml::Value) {
+    let inherited = ctx.doc.inherited_value(path).cloned();
+    if inherited.as_ref() == Some(&value) {
+        if ctx.doc.user_value(path).is_some() {
+            ctx.reset(path);
+        }
+    } else if ctx.doc.effective_value(path) != Some(&value) {
+        ctx.set(path, value);
+    }
+}
+
+/// Writes the values of `offer` (one undo step).
+pub(crate) fn choose(ctx: &mut Ctx<'_>, offer: Offer) {
+    let path = KeyPath::parse("update");
+    ctx.doc.end_edit();
+    match offer {
+        Offer::Off => set_or_reset(ctx, &path.key("enabled"), toml::Value::Boolean(false)),
+        Offer::Releases | Offer::Prereleases => {
+            set_or_reset(ctx, &path.key("enabled"), toml::Value::Boolean(true));
+            let channel = if offer == Offer::Releases { "stable" } else { "prerelease" };
+            set_or_reset(ctx, &path.key("channel"), toml::Value::String(channel.to_owned()));
+        }
+    }
+    ctx.doc.end_edit();
+}
+
+/// System › Updates.
+pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    let path = KeyPath::parse("update");
+    super::kit::page_header(
         ui,
-        Some((ctx, &path)),
-        "Updates",
-        Some(
-            "Tessera looks for a new version on GitHub shortly after it starts and then regularly, tells you in the \
-             tray when it found one and installs it only after you confirm.",
-        ),
+        ctx,
+        super::pages::Page::Updates,
+        "Tessera looks for a new version on GitHub regularly, tells you in the tray and installs it only after you confirm.",
     );
+    let choices = [
+        super::kit::Choice { value: Offer::Off, title: "Off", description: "Never look for new versions." },
+        super::kit::Choice { value: Offer::Releases, title: "Releases", description: "Offer every new release." },
+        super::kit::Choice {
+            value: Offer::Prereleases,
+            title: "Prereleases",
+            description: "Also release candidates and test builds.",
+        },
+    ];
+    let locked = ctx.locked(&path.key("enabled")) || ctx.locked(&path.key("channel"));
+    let current = offer(ctx);
+    let picked = ui.add_enabled_ui(!locked, |ui| super::kit::quick_choice(ui, &choices, Some(&current))).inner;
+    if let Some(offer) = picked {
+        choose(ctx, offer);
+    }
+    super::kit::section_title(ui, None, "Status", None);
+    super::kit::card(ui, |ui| status(ui, ctx));
+    super::kit::section_at(ui, ctx, &path, "Settings", None, |ui, ctx| {
+        super::generic::fields(ui, ctx, &path, &KEYS);
+    });
+    let status = ctx.live.update.clone();
+    if let Some(version) = ctx.state.update_confirm.clone() {
+        let release = status.as_ref().and_then(|s| s.available.clone()).filter(|r| r.version == version);
+        match release {
+            Some(r) => confirm(ui, ctx, &r, status.as_ref().map_or("", |s| s.current.as_str())),
+            None => ctx.state.update_confirm = None,
+        }
+    }
+}
+
+/// What the running Tessera says about the updates, with "Check now" and "Install".
+fn status(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let running = ctx.live.running();
     let status = ctx.live.update.clone();
-    ui.group(|ui| {
+    {
         let Some(s) = status.as_ref().filter(|_| running) else {
             let text = if running {
                 ctx.live.update_error.clone().unwrap_or_else(|| "Asking Tessera…".to_owned())
@@ -125,7 +197,7 @@ pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             ui.label(RichText::new(format!("The last check failed: {e}")).color(widgets::warning()));
             ui.horizontal(|ui| {
                 widgets::hint(ui, "A proxy or firewall may block it. The installers are also on the");
-                if ui.link("release page").clicked() {
+                if super::kit::link(ui, "release page").clicked() {
                     open_page(ctx, &s.releases_page);
                 }
             });
@@ -167,7 +239,7 @@ pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                 {
                     open_page(ctx, &r.page);
                 }
-                if s.installable && ui.link("Release page").clicked() {
+                if s.installable && super::kit::link(ui, "Release page").clicked() {
                     open_page(ctx, &r.page);
                 }
             }
@@ -176,14 +248,6 @@ pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             widgets::hint(ui, "The machine policy switched the updates off.");
         } else if tray_only && s.available.is_some() && s.installable {
             widgets::hint(ui, "Tessera runs elevated: install the update from its tray menu.");
-        }
-    });
-    super::generic::fields(ui, ctx, &path, &KEYS);
-    if let Some(version) = ctx.state.update_confirm.clone() {
-        let release = status.as_ref().and_then(|s| s.available.clone()).filter(|r| r.version == version);
-        match release {
-            Some(r) => confirm(ui, ctx, &r, status.as_ref().map_or("", |s| s.current.as_str())),
-            None => ctx.state.update_confirm = None,
         }
     }
 }

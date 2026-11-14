@@ -714,14 +714,29 @@ pub(crate) fn appearance(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     });
 }
 
-/// The subpages of the Tessera page (System › Tessera).
-const DAEMON_SUBPAGES: &[SubDef] = &[];
+/// The subpages of the Tessera page (System › Tessera): the sign-in entry, the groups of
+/// [`DAEMON_GROUPS`], the keys of `[daemon]` no group lists and the machine configuration.
+const DAEMON_SUBPAGES: &[SubDef] = &[
+    SubDef { id: "startup", title: "Start at sign-in", keys: &[] },
+    SubDef { id: "logs", title: "Logs", keys: &["daemon.log_level", "daemon.log_retention_days"] },
+    SubDef { id: "session", title: "Session", keys: &["daemon.restore_session", "daemon.watch_config"] },
+    SubDef { id: "tray", title: "Tray and notifications", keys: &["daemon.tray_icon", "daemon.notify_errors"] },
+    SubDef { id: "companions", title: "Companion programs", keys: &["daemon.start_bar", "daemon.start_fx"] },
+    SubDef { id: "more", title: s::MORE_OPTIONS, keys: &["daemon"] },
+    SubDef { id: "machine", title: "Machine configuration", keys: &[] },
+];
 
 /// The Daemon page in groups: logs, the session, how Tessera tells you about itself, and the
-/// programs it starts. Keys of `[daemon]` that no group lists are shown below.
+/// programs it starts, each a subpage. Keys of `[daemon]` that no group lists are under "More
+/// options".
 pub(crate) const DAEMON_GROUPS: [Group; 4] = [
     Group { id: "logs", title: "Logs", intro: None, keys: &["log_level", "log_retention_days"] },
-    Group { id: "session", title: "Session", intro: None, keys: &["restore_session", "watch_config"] },
+    Group {
+        id: "session",
+        title: "Session",
+        intro: Some("Restoring the windows after a restart and reloading the file when it changes."),
+        keys: &["restore_session", "watch_config"],
+    },
     Group { id: "tray", title: "Tray and notifications", intro: None, keys: &["tray_icon", "notify_errors"] },
     Group {
         id: "companions",
@@ -734,75 +749,169 @@ pub(crate) const DAEMON_GROUPS: [Group; 4] = [
     },
 ];
 
+/// Whether there are machine configuration files (defaults, policy) or notes about them.
+fn has_machine_files(ctx: &Ctx<'_>) -> bool {
+    let layers = ctx.doc.layers();
+    layers.defaults_file.is_some() || layers.policy_file.is_some() || !layers.notes.is_empty()
+}
+
 pub(crate) fn daemon(
     ui: &mut Ui,
     ctx: &mut Ctx<'_>,
     config_arg: Option<&std::path::Path>,
     autostart: &crate::autostart::Autostart,
 ) {
-    widgets::page_title(
+    let daemon = KeyPath::parse("daemon");
+    let listed: Vec<&str> = DAEMON_GROUPS.iter().flat_map(|g| g.keys.iter().copied()).collect();
+    if let Some(sub) = ctx.state.sub.clone() {
+        match sub.id {
+            "startup" => {
+                kit::sub_header(
+                    ui,
+                    ctx,
+                    Page::Daemon,
+                    &sub,
+                    Some("Start Tessera automatically when you sign in to Windows."),
+                );
+                kit::card(ui, |ui| {
+                    super::startup::section(ui, ctx, autostart);
+                });
+            }
+            "machine" => {
+                kit::sub_header(
+                    ui,
+                    ctx,
+                    Page::Daemon,
+                    &sub,
+                    Some("Files of your administrator: defaults and locked values."),
+                );
+                kit::card(ui, |ui| machine_files(ui, ctx));
+            }
+            "more" => {
+                kit::sub_header(ui, ctx, Page::Daemon, &sub, Some("Settings of the process newer than this page."));
+                kit::card(ui, |ui| generic::section(ui, ctx, &daemon, &listed));
+            }
+            id => match DAEMON_GROUPS.iter().find(|g| g.id == id) {
+                Some(group) => {
+                    kit::sub_header(ui, ctx, Page::Daemon, &sub, group.intro);
+                    kit::card(ui, |ui| generic::fields(ui, ctx, &daemon, group.keys));
+                }
+                None => ctx.state.sub = None,
+            },
+        }
+        return;
+    }
+    kit::page_header(
         ui,
-        s::PAGE_DAEMON,
-        Some("Process settings of tessera.exe: logging, session, tray, companions."),
+        ctx,
+        Page::Daemon,
+        "The window manager process: starting and stopping it, signing in, logs, session, tray and companions.",
     );
-    ui.group(|ui| {
+    kit::card(ui, |ui| {
         ui.horizontal(|ui| {
             super::status_badge(ui, ctx.live);
-            let running = ctx.live.running();
-            if ui.add_enabled(!running, eframe::egui::Button::new(s::START)).on_hover_text(s::START_HINT).clicked() {
-                ctx.act(Action::Job(Job::StartDaemon { config: config_arg.map(std::path::Path::to_path_buf) }));
-            }
-            if ui.add_enabled(running, eframe::egui::Button::new(s::STOP)).on_hover_text(s::STOP_HINT).clicked() {
-                ctx.act(Action::Job(Job::StopDaemon));
-            }
-            if ui.button(s::OPEN_LOGS).clicked() {
-                ctx.act(Action::OpenPath(crate::backend::config::log_dir()));
-            }
+            ui.with_layout(eframe::egui::Layout::right_to_left(eframe::egui::Align::Center), |ui| {
+                if ui.button(s::OPEN_LOGS).clicked() {
+                    ctx.act(Action::OpenPath(crate::backend::config::log_dir()));
+                }
+                let running = ctx.live.running();
+                if ui.add_enabled(running, eframe::egui::Button::new(s::STOP)).on_hover_text(s::STOP_HINT).clicked() {
+                    ctx.act(Action::Job(Job::StopDaemon));
+                }
+                if ui.add_enabled(!running, eframe::egui::Button::new(s::START)).on_hover_text(s::START_HINT).clicked()
+                {
+                    ctx.act(Action::Job(Job::StartDaemon { config: config_arg.map(std::path::Path::to_path_buf) }));
+                }
+            });
         });
     });
-    super::startup::section(ui, ctx, autostart);
-    let daemon = KeyPath::parse("daemon");
-    for group in &DAEMON_GROUPS {
-        widgets::section_title(ui, group.title, group.intro);
-        generic::fields(ui, ctx, &daemon, group.keys);
-    }
-    // Settings newer than this page.
-    let listed: Vec<&str> = DAEMON_GROUPS.iter().flat_map(|g| g.keys.iter().copied()).collect();
-    if !generic::section_keys(ctx, &daemon, &listed).is_empty() {
-        widgets::section_title(ui, s::MORE_OPTIONS, None);
-        generic::section(ui, ctx, &daemon, &listed);
-    }
+    ui.add_space(theme::GAP_XL);
+    let key = |k: &str| daemon.key(k);
+    kit::tiles(ui, |ui| {
+        let on = autostart.state().is_on();
+        let startup = if on { kit::Part::set("on") } else { kit::Part::unset("off") };
+        kit::open_tile(
+            ui,
+            ctx,
+            Page::Daemon,
+            Sub::of("startup"),
+            kit::Icon::Startup,
+            "Start at sign-in",
+            &[startup, kit::Part::set(autostart.status_text())],
+        );
+        let summaries: [Vec<kit::Part>; 4] = [
+            vec![
+                kit::Part::of(ctx, &key("log_level"), |v| format!("level {}", short(v)), "level not set"),
+                kit::Part::of(ctx, &key("log_retention_days"), |v| format!("kept {} days", short(v)), ""),
+            ],
+            vec![
+                kit::Part::of(ctx, &key("restore_session"), |v| format!("restore windows: {}", short(v)), ""),
+                kit::Part::of(ctx, &key("watch_config"), |v| format!("reload on change: {}", short(v)), ""),
+            ],
+            vec![
+                kit::Part::of(ctx, &key("tray_icon"), |v| format!("tray icon: {}", short(v)), ""),
+                kit::Part::of(ctx, &key("notify_errors"), |v| format!("notify errors: {}", short(v)), ""),
+            ],
+            vec![
+                kit::Part::of(ctx, &key("start_bar"), |v| format!("bar: {}", short(v)), ""),
+                kit::Part::of(ctx, &key("start_fx"), |v| format!("wallpaper and RGB service: {}", short(v)), ""),
+            ],
+        ];
+        let icons = [kit::Icon::Log, kit::Icon::Session, kit::Icon::Bell, kit::Icon::Gear];
+        for ((group, summary), icon) in DAEMON_GROUPS.iter().zip(&summaries).zip(icons) {
+            kit::open_tile(ui, ctx, Page::Daemon, Sub::of(group.id), icon, group.title, summary);
+        }
+        if !generic::section_keys(ctx, &daemon, &listed).is_empty() {
+            kit::more_tile(ui, ctx, Page::Daemon, Sub::of("more"), "Settings newer than this page");
+        }
+        if has_machine_files(ctx) {
+            let locked = ctx.doc.layers().locked.len();
+            let summary = [kit::Part::set(format!("{locked} locked values"))];
+            kit::open_tile(
+                ui,
+                ctx,
+                Page::Daemon,
+                Sub::of("machine"),
+                kit::Icon::Lock,
+                "Machine configuration",
+                &summary,
+            );
+        }
+    });
+}
+
+/// The machine configuration files and their notes.
+fn machine_files(ui: &mut Ui, ctx: &Ctx<'_>) {
     let layers = ctx.doc.layers();
-    if layers.defaults_file.is_some() || layers.policy_file.is_some() || !layers.notes.is_empty() {
-        widgets::section_title(ui, "Machine configuration", None);
-        if let Some(p) = &layers.defaults_file {
-            ui.label(format!("{} Machine defaults: {}", s::MACHINE, p.display()));
-        }
-        if let Some(p) = &layers.policy_file {
-            ui.label(format!("{} Policy: {} ({} locked values)", s::LOCKED, p.display(), layers.locked.len()));
-        }
-        for n in &layers.notes {
-            ui.label(RichText::new(n).color(widgets::warning()));
-        }
+    if !has_machine_files(ctx) {
+        ui.label(widgets::unset_text("There are no machine configuration files."));
+    }
+    if let Some(p) = &layers.defaults_file {
+        ui.label(format!("{} Machine defaults: {}", s::MACHINE, p.display()));
+    }
+    if let Some(p) = &layers.policy_file {
+        ui.label(format!("{} Policy: {} ({} locked values)", s::LOCKED, p.display(), layers.locked.len()));
+    }
+    for n in &layers.notes {
+        ui.label(RichText::new(n).color(widgets::warning()));
     }
 }
 
 pub(crate) fn other(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::page_title(ui, s::PAGE_OTHER, Some("Settings without a dedicated page."));
+    kit::page_header(ui, ctx, Page::Other, "Settings without a page of their own (for example after an update).");
     let sections = uncovered_sections(ctx);
     if sections.is_empty() {
-        widgets::hint(ui, "Every setting has a dedicated page.");
+        ui.label(widgets::unset_text("Every setting has a page of its own."));
     }
     generic::everything(ui, ctx, &sections);
 }
 
 pub(crate) fn all(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::page_title(
+    kit::page_header(
         ui,
-        s::PAGE_ALL,
-        Some(
-            "Every key of tessera.toml, generated from the configuration schema. Changes here are the same as on the other pages.",
-        ),
+        ctx,
+        Page::All,
+        "Every key of tessera.toml, generated from the configuration schema. Changes here are the same as on the other pages.",
     );
     let sections = all_sections(ctx);
     generic::everything(ui, ctx, &sections);
@@ -853,6 +962,59 @@ mod tests {
         assert_eq!(general("general.slow_start_delay_ms"), Some("more"), "keys no group lists are under More options");
         assert_eq!(Page::for_path(&KeyPath::parse("future_section.x")), Page::Other);
         assert_eq!(Page::for_path(&KeyPath::root()), Page::Advanced);
+    }
+
+    /// The Tessera page and each of its subpages draw their title and change nothing, also with
+    /// machine files missing (the "machine" subpage then says so).
+    #[test]
+    fn tessera_subpages_render_without_changes() {
+        use crate::ui::test_support::{doc, render};
+        use crate::ui::widgets::{Live, UiState};
+        use tessera_common::autostart::{MemoryRunKey, Target};
+        let target = Target {
+            exe: r"C:\Program Files\Tessera\tessera.exe".into(),
+            config: None,
+            default_config: r"C:\Users\me\.config\tessera\tessera.toml".into(),
+        };
+        let autostart = crate::autostart::Autostart::new(Box::new(MemoryRunKey::default()), target);
+        let subs = std::iter::once(None).chain(DAEMON_SUBPAGES.iter().map(|d| Some(d.sub())));
+        for sub in subs {
+            for text in ["", "[daemon]\nlog_level = \"debug\"\nfuture_key = 1\n"] {
+                let mut d = doc(text);
+                let mut state = UiState { sub: sub.clone(), ..UiState::default() };
+                let texts = render(&mut d, &mut state, &Live::default(), |ui, ctx| daemon(ui, ctx, None, &autostart));
+                assert!(!d.is_dirty(), "{sub:?}: rendering changes nothing");
+                let title = sub.as_ref().map_or_else(|| s::PAGE_DAEMON.to_owned(), |s| Page::Daemon.sub_title(s, &d));
+                assert!(texts.contains(&title), "{sub:?}: {title:?} in {texts:?}");
+            }
+        }
+        let d = doc("");
+        let locate = |k: &str| Page::Daemon.locate(&KeyPath::parse(k), &d).map(|s| s.id);
+        assert_eq!(locate("daemon.log_level"), Some("logs"));
+        assert_eq!(locate("daemon.start_fx"), Some("companions"));
+        assert_eq!(locate("daemon.something_new"), Some("more"));
+    }
+
+    /// The quick choice of the Updates page writes only what differs from the defaults.
+    #[test]
+    fn update_offers_write_only_what_differs() {
+        use crate::ui::test_support::doc;
+        use crate::ui::updates::{Offer, choose, offer};
+        use crate::ui::widgets::{Live, UiState};
+        let live = Live::default();
+        let mut d = doc("");
+        let mut state = UiState::default();
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        assert_eq!(offer(&ctx), Offer::Releases, "the default");
+        choose(&mut ctx, Offer::Prereleases);
+        assert_eq!(offer(&ctx), Offer::Prereleases);
+        assert_eq!(ctx.doc.user_value(&KeyPath::parse("update.enabled")), None, "on is the default");
+        choose(&mut ctx, Offer::Off);
+        assert_eq!(offer(&ctx), Offer::Off);
+        choose(&mut ctx, Offer::Releases);
+        assert_eq!(offer(&ctx), Offer::Releases);
+        assert_eq!(ctx.doc.user_value(&KeyPath::parse("update.enabled")), None);
+        assert_eq!(ctx.doc.user_value(&KeyPath::parse("update.channel")), None, "stable is the default");
     }
 
     /// Pages render without changing the document, with unset values everywhere and with some
