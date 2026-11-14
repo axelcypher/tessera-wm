@@ -79,6 +79,7 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung (Nachprüfung: P6v12-M1, P6v12-N1 bis N3) | 13 | 8.9 | **bestanden** | [phase-6-attempt-13.md](phase-6-attempt-13.md) |
 | 6 – Einstellungsanwendung (Nachtrag, kurz: Lyrics-Widget auffindbar, Audio-Trace nach Modus gruppiert, Ausgabegerät) | 14 | 8.7 | **bestanden** | [phase-6-attempt-14.md](phase-6-attempt-14.md) |
 | 6 – Einstellungsanwendung (Nachtrag: Neugestaltung – monochrom, Kacheln und Unterseiten, eigene Titelleiste, neutraler Import) | 15 | 8.7 | **bestanden** | [phase-6-attempt-15.md](phase-6-attempt-15.md) |
+| 6 – Einstellungsanwendung (Nachtrag: Befunde von Versuch 15, Zusammenführung des RGB-Status) | 16 | 8.9 | **bestanden** | [phase-6-attempt-16.md](phase-6-attempt-16.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
@@ -140,18 +141,20 @@ abgelegt und begründet die vergebene Note.
   im Handshake verloren ihre Art) danach behoben, nicht nachgeprüft. Die Review-Tests beider
   Versuche sind in `tests/status.rs`, `tests/qmk.rs` und `tests/roccat.rs` übernommen. Live-Test
   am WLED „Regal“ (schwaches WLAN) und an den USB-Geräten steht aus.
-- **Phase 6, Nachtrag Neugestaltung der Einstellungen (Versuch 15, Branch `settings-redesign`,
-  `98685b4`):** Monochromes Theme, Bereiche und Seiten als Tabs, Kacheln mit Unterseiten, eigene
-  Titelleiste (Subclass mit `HTMAXBUTTON` für die Snap-Layouts) und neutraler Import mit 8.7
-  bestanden. Offen: P6v15-M1 (Mittel: `Page::locate` leitet `layout.default` auf die meist leere
-  Unterseite „More options“, mit falschem Chip und Problem-Marker dort), P6v15-N1 (Schnellwahl
-  von Bar/Wallpaper nimmt die Sprung-Markierung nicht auf), N2 (Updates-Schnellwahl sind zwei
-  Undo-Schritte), N3 (Maximieren-Knopf per Tastatur wirkungslos), N4 (Doku-Satz „The client
-  chose …“, doppelte Schlüssellisten). Die Review-Tests (`review-tests/phase-6-attempt-15.rs`,
-  darunter ein Test, der für jeden Suchtreffer und jeden Schlüssel prüft, dass er dort steht, wo
-  `locate` hinzeigt) sind in die Suite zu übernehmen. Das Verhalten der Titelleiste am echten
-  Bildschirm (Ziehen, Einrasten, Snap-Flyout, Windows 10, Monitore mit anderer Skalierung) prüft
-  der Auftraggeber.
+- **Phase 6, Nachtrag Neugestaltung der Einstellungen (Versuche 15/16, Branch `settings-redesign`):**
+  Monochromes Theme, Bereiche und Seiten als Tabs, Kacheln mit Unterseiten, eigene Titelleiste
+  (Subclass mit `HTMAXBUTTON` für die Snap-Layouts) und neutraler Import in Versuch 15 mit 8.7
+  bestanden. P6v15-M1 (Sprung auf `layout.default`) und N1 bis N4 behoben und zusammen mit dem
+  Merge des RGB-Status von `dev` (`rgb_status::view`, `panel` auf der Unterseite, `mark` auf der
+  Kachel) in Versuch 16 (`88bcf8b`) mit 8.9 nachgeprüft. Die Review-Tests aus Versuch 15 laufen
+  als `ui/review_p6a15.rs`. Offen, beide niedrig: P6v16-N1 (eine Tabelle, die neu in die Datei
+  kommt, meldet `changes()` als einen Pfad: Chip „1 changed“ auf „More options“ nach einer
+  Layout-Schnellwahl ohne `[layout]`, auf General/Daemon fehlt dann der Chip der Unterseite),
+  P6v16-N2 (der Merge-Test prüft den Fehlertext und das fehlende „Retry now“ nicht mehr, toter
+  Zweig in `mark`, kein Suite-Test für den Maximieren-Knopf). Die Tests dazu stehen in
+  `review-tests/phase-6-attempt-16.rs`. Das Verhalten der Titelleiste am echten Bildschirm (Ziehen,
+  Einrasten, Snap-Flyout, Maximieren, Windows 10, Monitore mit anderer Skalierung) prüft der
+  Auftraggeber.
 - **Phase 6, Nachtrag Lyrics-Widget und Audio-Trace in den Einstellungen (Versuch 14):** Auf die
   Rückmeldung zu 0.3.0 („Lyrics-Widget nicht zu sehen, beim Heartbeat nur Beat/Lautstärke“) mit
   8.7 bestanden. P6v14-N1 (Mittel: Namensvorschlag übersah platzierte eingebaute Widgets), N2
