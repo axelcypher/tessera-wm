@@ -348,7 +348,8 @@ fn new_widget_row(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor, lis
         .collect();
     let mut add = false;
     widgets::card(ui, |ui| {
-        ui.horizontal(|ui| {
+        // Wraps on a narrow window (or a zoomed one), so that Add widget stays in view (P6v19-N1).
+        ui.horizontal_wrapped(|ui| {
             ui.label("New widget:");
             // Each kind with what it shows: a weak line below it and as its tooltip.
             widgets::combo("new-widget-kind").selected_text(kind_label(editor.new_kind)).width(220.0).show_ui(
