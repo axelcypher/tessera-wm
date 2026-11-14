@@ -82,6 +82,7 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung (Nachtrag: Befunde von Versuch 15, Zusammenführung des RGB-Status) | 16 | 8.9 | **bestanden** | [phase-6-attempt-16.md](phase-6-attempt-16.md) |
 | 6 – Einstellungsanwendung (Nachtrag, kurz: Layout Device layout, Auswahlkacheln, Apps-Seite scrollt getrennt) | 17 | 8.3 | nicht bestanden | [phase-6-attempt-17.md](phase-6-attempt-17.md) |
 | 6 – Einstellungsanwendung (Nachprüfung: P6v17-M1/N1) | 18 | 9.0 | **bestanden** | [phase-6-attempt-18.md](phase-6-attempt-18.md) |
+| 6 – Einstellungsanwendung (Nachtrag, kurz: Lyrics-Widget auf der Wallpaper-Seite) | 19 | 9.0 | **bestanden** | [phase-6-attempt-19.md](phase-6-attempt-19.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
@@ -134,8 +135,13 @@ abgelegt und begründet die vergebene Note.
 | 15 – App-Regeln (Nachprüfung: P15v4-M1, P15v4-N1) | 5 | 9.35 | **bestanden** | [phase-15-attempt-5.md](phase-15-attempt-5.md) |
 | 15 – App-Regeln (Nachtrag: App-Gruppen) | 6 | 9.1 | **bestanden** | [phase-15-attempt-6.md](phase-15-attempt-6.md) |
 
-## Offene Punkte (Stand 14.11.2026)
+## Offene Punkte (Stand 15.11.2026)
 
+- **Phase 6, Nachtrag Lyrics-Widget auf der Wallpaper-Seite (Versuch 19):** Mit 9.0 bestanden.
+  P6v19-N1 (niedrig: die Zeile „New widget“ brach nicht um, **Add widget** fiel bei schmalem
+  oder vergrößertem Fenster heraus) danach behoben, nicht nachgeprüft. Die Review-Tests sind als
+  `crates/settings/src/ui/review_p6a19.rs` übernommen, mit einem zusätzlichen Fall für 560 pt
+  Breite. Am echten Bildschirm nicht geprüft.
 - **Phase 6, Nachtrag Layout (Versuch 17):** Auf die Rückmeldung zu 0.4.0 (Geräteliste der Seite
   *Device layout* als Zeile über die halbe Seite, Zoom 2 %; abgeschnittene Beschreibungen der
   Auswahlkacheln; Wunsch: Liste und App auf *App rules* getrennt scrollbar) mit 8.3 nicht
