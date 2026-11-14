@@ -80,6 +80,8 @@ const fn behaviour_description(b: Behaviour) -> &'static str {
 
 /// Width of the app list.
 const LIST_WIDTH: f32 = 260.0;
+/// The list and the app are at least this high, even in a very low window.
+const SPLIT_MIN_HEIGHT: f32 = 240.0;
 /// Height of an entry of the app list.
 const ROW_HEIGHT: f32 = 38.0;
 /// Size of an app's icon.
@@ -87,6 +89,13 @@ const ICON: f32 = 22.0;
 
 fn rules_path() -> KeyPath {
     KeyPath::parse("rules")
+}
+
+/// Whether the page shows the app list and an app (`sub` is the subpage shown): then the list
+/// and the app scroll on their own and the page is not put into the scroll area of the other
+/// pages. The community rules subpage scrolls like any page.
+pub(crate) fn scrolls_itself(sub: Option<&Sub>) -> bool {
+    sub.is_none_or(|s| s.id != COMMUNITY)
 }
 
 pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
@@ -107,20 +116,48 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let windows: &[rules::OpenWindow] = if ctx.live.running() { &ctx.live.windows } else { &[] };
     let wanted = super::app_icons::requests(&own, &apps, windows);
     ctx.state.app_icons.update(ui.ctx(), &wanted);
+    // The list and the app scroll on their own, each down to the bottom of the window (this
+    // page is not inside the scroll area of the other pages, see [`scrolls_itself`]). Every app
+    // keeps its own place, a newly chosen one starts at the top.
+    let height = ui.available_height().max(SPLIT_MIN_HEIGHT);
+    let shown_app = ctx.state.rule_app.clone();
     let split = ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(LIST_WIDTH);
-            app_list(ui, ctx, &own, &apps);
-            ui.add_space(theme::GROUP_GAP);
-            let summary = community_summary(ctx);
-            kit::open_tile(ui, ctx, Page::Rules, Sub::of(COMMUNITY), kit::Icon::Rules, COMMUNITY_TITLE, &summary);
+            egui::ScrollArea::vertical().id_salt("rules-app-list").max_height(height).auto_shrink([true, false]).show(
+                ui,
+                |ui| {
+                    app_list(ui, ctx, &own, &apps);
+                    ui.add_space(theme::GROUP_GAP);
+                    let summary = community_summary(ctx);
+                    kit::open_tile(
+                        ui,
+                        ctx,
+                        Page::Rules,
+                        Sub::of(COMMUNITY),
+                        kit::Icon::Rules,
+                        COMMUNITY_TITLE,
+                        &summary,
+                    );
+                    ui.add_space(theme::PAGE_END);
+                },
+            );
         });
         // A line between the list and the app, as high as the taller of both (a separator would
         // take the whole height of the page).
         ui.add_space(theme::GAP_L);
         let x = ui.cursor().left();
         ui.add_space(theme::GAP_L);
-        ui.vertical(|ui| detail(ui, ctx, &own, &apps));
+        ui.vertical(|ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("rules-app-detail", shown_app))
+                .max_height(height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    detail(ui, ctx, &own, &apps);
+                    ui.add_space(theme::PAGE_END);
+                });
+        });
         x
     });
     let border = theme::of(theme::theme_of(ui.visuals())).border;
@@ -2213,6 +2250,15 @@ mod tests {
             text: text.into(),
         };
         CommunityList::from_cache(&cache).unwrap()
+    }
+
+    /// The app list and the app scroll on their own: the page is not put into the scroll area
+    /// of the other pages, except its community rules subpage.
+    #[test]
+    fn the_app_list_and_the_app_scroll_on_their_own() {
+        assert!(scrolls_itself(None));
+        assert!(scrolls_itself(Some(&Sub::of("something else"))));
+        assert!(!scrolls_itself(Some(&Sub::of(COMMUNITY))));
     }
 
     /// The page with the community section renders in every state (running or not, with and
