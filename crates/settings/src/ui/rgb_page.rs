@@ -466,8 +466,9 @@ fn device_summary(ctx: &Ctx<'_>, device: &Value) -> Vec<Part> {
     let now = tessera_rgb::now_ms();
     match canvas::live_device(ctx, device) {
         Some(live) => {
-            let (sign, color) = rgb_status::mark(&live, now);
-            parts.push(Part::status(sign, color, rgb_status::headline(&live.summary(now))));
+            let view = rgb_status::view(Some(&live), now);
+            let (sign, color) = rgb_status::mark(&view);
+            parts.push(Part::status(sign, color, view.title));
         }
         None => parts.push(Part::unset("no status")),
     }
