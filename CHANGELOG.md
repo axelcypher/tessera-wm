@@ -22,6 +22,13 @@ such as `-rc.1`.
   stands. Going back to 0.3.0 with a group in the user file: 0.3.0 does not know `apps` and runs
   without the user file.
 
+### Changed
+
+* Settings, *App rules*: app groups: a *Groups* section above the apps (with the icons of their
+  apps, searchable by every app), **New group**, a group page with its apps and the usual editor,
+  **Add to group…** / **Remove from group** on an app, and **Make a group** for apps whose rules
+  have the same settings (only where the result behaves the same).
+
 ## [0.3.0] — 2026-11-12
 
 ### Configuration

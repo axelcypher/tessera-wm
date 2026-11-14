@@ -243,7 +243,8 @@ fn list_text(v: &Value, part: fn(&Value) -> String) -> Option<String> {
 }
 
 /// The conditions of a rule or variant in one line, e.g. `firefox.exe & title contains "x"`
-/// (`(no condition)` without any).
+/// (`(no condition)` without any); an app group lists its apps: `apps Discord.exe, slack.exe &
+/// class x` (`(no app)` without any).
 #[must_use]
 pub fn conditions_text(rule: &Table) -> String {
     let mut conditions = Vec::new();
@@ -251,6 +252,18 @@ pub fn conditions_text(rule: &Table) -> String {
         if let Some(v) = rule.get(key) {
             conditions.push(if key == "exe" { matcher_text(v) } else { format!("{key} {}", matcher_text(v)) });
         }
+    }
+    if conditions.is_empty()
+        && let Some(apps) = rule.get("apps").and_then(Value::as_array)
+    {
+        let apps: Vec<String> = apps
+            .iter()
+            .map(|m| match m {
+                Value::Table(t) => conditions_text(t),
+                other => matcher_text(other),
+            })
+            .collect();
+        return if apps.is_empty() { "(no app)".to_owned() } else { format!("apps {}", apps.join(", ")) };
     }
     if conditions.is_empty() { "(no condition)".to_owned() } else { conditions.join(" & ") }
 }
@@ -629,6 +642,16 @@ mod tests {
         assert_eq!(variant_condition_text(&v), "class is \"#32770\" or path contains \"x\"");
         let rule: Table = toml::from_str("exe = \"a.exe\"\ntitle = [\"x\", { ends_with = \"y\" }]").unwrap();
         assert_eq!(conditions_text(&rule), "a.exe & title (x and ends with \"y\")");
+        // An app group lists its apps.
+        let group: Table =
+            toml::from_str("apps = [\"Discord.exe\", { exe = \"slack.exe\", class = \"C\" }]\naction = \"tile\"")
+                .unwrap();
+        assert_eq!(conditions_text(&group), "apps Discord.exe, slack.exe & class C");
+        assert_eq!(summary(&group), "apps Discord.exe, slack.exe & class C ▶ tile");
+        assert_eq!(conditions_text(&toml::from_str("apps = []").unwrap()), "(no app)");
+        let windows = open_windows(&state());
+        let group: Table = toml::from_str("apps = [\"firefox.exe\", { class = \"PipClass\" }]").unwrap();
+        assert_eq!(matching_windows(&group, &windows).unwrap(), vec![1, 2, 3], "the windows of every app");
         // The live check of a variant with alternatives.
         let rule: Table = toml::from_str(
             "exe = \"firefox.exe\"\n[[windows]]\nmatch = \"any\"\nclass = \"MozillaDialogClass\"\ntitle = \"Mozilla Firefox\"\n",

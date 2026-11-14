@@ -149,6 +149,14 @@ pub const STACK_GROUP_HELP: &str = "Tiled windows of the same group share one st
                                     stack of the group instead of getting a tile of its own.";
 // App rules: conditions.
 pub const ADD_CONDITION_HINT: &str = "Another condition on the same property; all of them must match";
+// App rules: app groups.
+pub const GROUPS: &str = "Groups";
+pub const ADD_APP: &str = "➕ Add app";
+pub const NEW_GROUP: &str = "➕ New group";
+pub const NEW_GROUP_NAME: &str = "New group";
+pub const MAKE_GROUP: &str = "Make a group";
+pub const ADD_TO_GROUP: &str = "Add to group…";
+pub const SHOW_GROUP: &str = "Show group";
 
 // Problems.
 pub const PROBLEMS: &str = "Problems";

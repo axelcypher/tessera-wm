@@ -486,7 +486,30 @@ list (*2 rules*); each rule has its own card. **Combine into one app** turns the
 the rules without a class or title condition become its settings, the others its window
 variants (one undo step). It is offered only when the result behaves the same; otherwise the
 reason is shown (for example a rule of another app between them that sets the same key, or an
-`ignore` that would no longer win).
+`ignore` that would no longer win). App groups are never part of it.
+
+**App groups** (`[[rules]]` with `apps`, see [configuration.md](configuration.md)) are listed
+under *Groups* above the apps: the stacked icons of their first apps, the name (*Group 1* without
+one) and a line such as *Tile · Comms · 3 apps*. The search finds a group by its name or by the
+executable, class, title or path of one of its apps. An app that is only in a group (no rule of
+its own) appears only inside its group. **➕ New group** (next to **➕ Add app**) offers the
+executables of the open windows and of the listed apps and starts `{ name = "New group", apps =
+["…"] }`. A group's page has its name, **Apps** (one row per app: icon, executable, **⋯** to move
+or remove it, and *Conditions* under a fold for its class, title and path, which makes the plain
+executable a table; it is a plain string again once only the executable is left), **➕ Add app**
+(from the open windows or the list, or empty), the live check and then the same editor as an app:
+behaviour, where they go, more options and window variants. A group without apps is shown as an
+error.
+
+An app's own rule wins over its groups wherever it stands; its page says *Also in group Chat —
+its own rule wins* with **Show group**. Its **⋯** menu has **Add to group…** (it appends the
+app's conditions to the group; its own rule stays) and **Remove from group …**. When other
+single-app rules have the same settings and window variants (everything but the name and the
+conditions), the page offers *Apps with the same settings: Spotify, mpv* with **Make a group**:
+one group at the place of the first rule, one undo step. It is refused, with the reason, when it
+would behave differently: the settings or variants differ, or another rule could match the same
+windows (it names the same executable, a non-plain executable or none), since groups are applied
+before the rules of single apps.
 
 Windows that Tessera does not manage (for example because a rule ignores them) are not in the
 window list; type their executable or class instead.

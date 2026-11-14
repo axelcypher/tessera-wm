@@ -1,7 +1,8 @@
 //! The icons of the apps on the *App rules* page, read on a background thread (the files may be
-//! on a slow drive) and kept as textures. Every app of the list asks for its icon, whether it
-//! runs or not: the executable is looked for in the rule's own `path`, the running processes,
-//! the registry and the Start menu (`crate::platform::app_icons`). An app whose icon is not
+//! on a slow drive) and kept as textures. Every app of the list (and every app of a group) asks
+//! for its icon, whether it runs or not: the executable is looked for in the rule's own `path`,
+//! the running processes, the registry and the Start menu (`crate::platform::app_icons`). An app
+//! whose icon is not
 //! found gets a letter tile (drawn by the page) and is asked for again later: when it starts or
 //! its rule names another path, else after a wait that doubles with every attempt.
 
@@ -85,6 +86,11 @@ impl AppIcons {
     /// The texture of the app `app` (whose entries are in `own`), if it was read.
     pub(crate) fn of_app(&self, own: &[Value], app: &App) -> Option<&egui::TextureHandle> {
         icon_key(own, app).and_then(|k| self.get(&k))
+    }
+
+    /// The texture of the app `m` of a group, if it was read.
+    pub(crate) fn of_member(&self, m: &Value) -> Option<&egui::TextureHandle> {
+        member_icon_key(m).and_then(|k| self.get(&k))
     }
 
     /// Takes the icons the background thread has read, and starts reading the icons of `wanted`
@@ -200,13 +206,12 @@ fn retry_due(last: &Attempt, waited: Duration, now: &IconRequest) -> bool {
         || (last.failed < TIMED_ATTEMPTS && waited >= backoff(last.failed))
 }
 
-/// The icons the apps `apps` (whose entries are in `own`) ask for; `windows` are the open
-/// windows (empty while the daemon does not run).
+/// The icons the apps `apps` (whose entries are in `own`) ask for, for a group those of each of
+/// its apps; `windows` are the open windows (empty while the daemon does not run).
 pub(crate) fn requests(own: &[Value], apps: &[App], windows: &[OpenWindow]) -> Vec<IconRequest> {
     let mut out: Vec<IconRequest> = Vec::new();
-    for app in apps {
-        let Some(exe) = icon_key(own, app) else { continue };
-        let paths: Vec<String> = app_paths(own, app).into_iter().filter(|p| file_name_is(p, &exe)).collect();
+    let mut add = |exe: String, paths: Vec<String>| {
+        let paths: Vec<String> = paths.into_iter().filter(|p| file_name_is(p, &exe)).collect();
         let running = windows.iter().any(|w| w.exe.eq_ignore_ascii_case(&exe));
         match out.iter_mut().find(|r| r.exe == exe) {
             Some(r) => {
@@ -219,20 +224,42 @@ pub(crate) fn requests(own: &[Value], apps: &[App], windows: &[OpenWindow]) -> V
             }
             None => out.push(IconRequest { exe, paths, running }),
         }
+    };
+    for app in apps {
+        if app.is_group() {
+            let group = app.rules.first().and_then(|i| own.get(*i)).and_then(Value::as_table);
+            for m in group.map(app_rules::members).unwrap_or_default() {
+                if let Some(exe) = member_icon_key(m) {
+                    add(exe, rule_path(&app_rules::member_table(m)).into_iter().collect());
+                }
+            }
+            continue;
+        }
+        let Some(exe) = icon_key(own, app) else { continue };
+        add(exe, app_paths(own, app));
     }
     out
 }
 
 /// The key of the icon of `app`: its executable in lower case, else the file name of the full
-/// path its rule names.
+/// path its rule names (none for a group: its apps have icons of their own).
 pub(crate) fn icon_key(own: &[Value], app: &App) -> Option<String> {
     if let Some(exe) = app.exe.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
         return Some(exe.to_lowercase());
     }
-    if app.other {
+    if app.other || app.is_group() {
         return None;
     }
     app_paths(own, app).first().map(|p| file_name(p).to_lowercase()).filter(|n| !n.is_empty())
+}
+
+/// The key of the icon of the app `m` of a group: its plain executable in lower case, else the
+/// file name of the full path it names.
+pub(crate) fn member_icon_key(m: &Value) -> Option<String> {
+    if let Some(exe) = app_rules::member_exe(m).map(str::trim).filter(|e| !e.is_empty()) {
+        return Some(exe.to_lowercase());
+    }
+    rule_path(&app_rules::member_table(m)).map(|p| file_name(&p).to_lowercase()).filter(|n| !n.is_empty())
 }
 
 /// The full paths the entries of `app` name exactly, in file order.
