@@ -14,6 +14,42 @@ use crate::worker::Job;
 use super::generic;
 use super::widgets::{self, Action, Ctx};
 
+/// The subpages of the RGB pages (Lighting, Devices) of which there is only one, with the settings they show (see
+/// [`super::pages::SubDef`]).
+pub(crate) const RGB_SUBPAGES: &[super::pages::SubDef] = &[];
+
+/// The subpage of the RGB pages (Lighting, Devices) that shows `path`, for subpages of list elements (`None`: the static
+/// subpages decide, see [`super::pages::Page::locate`]).
+pub(crate) fn rgb_locate(path: &KeyPath, doc: &crate::document::Document) -> Option<super::pages::Sub> {
+    let _ = (path, doc);
+    None
+}
+
+/// The title of a subpage of the RGB pages (Lighting, Devices) that shows a list element (`None`: the title of its
+/// [`super::pages::SubDef`]).
+pub(crate) fn rgb_sub_title(sub: &super::pages::Sub, doc: &crate::document::Document) -> Option<String> {
+    let _ = (sub, doc);
+    None
+}
+
+/// The subpages of the Wallpaper page of which there is only one, with the settings they show (see
+/// [`super::pages::SubDef`]).
+pub(crate) const WALLPAPER_SUBPAGES: &[super::pages::SubDef] = &[];
+
+/// The subpage of the Wallpaper page that shows `path`, for subpages of list elements (`None`: the static
+/// subpages decide, see [`super::pages::Page::locate`]).
+pub(crate) fn wallpaper_locate(path: &KeyPath, doc: &crate::document::Document) -> Option<super::pages::Sub> {
+    let _ = (path, doc);
+    None
+}
+
+/// The title of a subpage of the Wallpaper page that shows a list element (`None`: the title of its
+/// [`super::pages::SubDef`]).
+pub(crate) fn wallpaper_sub_title(sub: &super::pages::Sub, doc: &crate::document::Document) -> Option<String> {
+    let _ = (sub, doc);
+    None
+}
+
 /// Asks for the package lists (once per visit of the page).
 fn request_packages(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     ui.horizontal(|ui| {

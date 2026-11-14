@@ -13,6 +13,24 @@ use super::generic;
 use super::theme;
 use super::widgets::{self, Action, Ctx};
 
+/// The subpages of the Monitors page of which there is only one, with the settings they show (see
+/// [`super::pages::SubDef`]).
+pub(crate) const SUBPAGES: &[super::pages::SubDef] = &[];
+
+/// The subpage of the Monitors page that shows `path`, for subpages of list elements (`None`: the static
+/// subpages decide, see [`super::pages::Page::locate`]).
+pub(crate) fn locate(path: &KeyPath, doc: &crate::document::Document) -> Option<super::pages::Sub> {
+    let _ = (path, doc);
+    None
+}
+
+/// The title of a subpage of the Monitors page that shows a list element (`None`: the title of its
+/// [`super::pages::SubDef`]).
+pub(crate) fn sub_title(sub: &super::pages::Sub, doc: &crate::document::Document) -> Option<String> {
+    let _ = (sub, doc);
+    None
+}
+
 fn monitors_path() -> KeyPath {
     KeyPath::parse("monitors")
 }

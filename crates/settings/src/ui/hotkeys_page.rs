@@ -19,6 +19,24 @@ use super::generic;
 use super::theme;
 use super::widgets::{self, BindingDraft, Capture, CaptureTarget, Ctx, MenuItem, PaletteTarget};
 
+/// The subpages of the Hotkeys page of which there is only one, with the settings they show (see
+/// [`super::pages::SubDef`]).
+pub(crate) const SUBPAGES: &[super::pages::SubDef] = &[];
+
+/// The subpage of the Hotkeys page that shows `path`, for subpages of list elements (`None`: the static
+/// subpages decide, see [`super::pages::Page::locate`]).
+pub(crate) fn locate(path: &KeyPath, doc: &crate::document::Document) -> Option<super::pages::Sub> {
+    let _ = (path, doc);
+    None
+}
+
+/// The title of a subpage of the Hotkeys page that shows a list element (`None`: the title of its
+/// [`super::pages::SubDef`]).
+pub(crate) fn sub_title(sub: &super::pages::Sub, doc: &crate::document::Document) -> Option<String> {
+    let _ = (sub, doc);
+    None
+}
+
 pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     widgets::page_title(
         ui,

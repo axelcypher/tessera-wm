@@ -279,24 +279,51 @@ impl Page {
         match self {
             Self::General => GENERAL_SUBPAGES,
             Self::Layout => LAYOUT_SUBPAGES,
+            Self::Monitors => super::monitors::SUBPAGES,
+            Self::Rules => super::rules_page::SUBPAGES,
+            Self::Hotkeys => super::hotkeys_page::SUBPAGES,
             Self::Appearance => APPEARANCE_SUBPAGES,
-            _ => &[],
+            Self::Bar => super::bar::SUBPAGES,
+            Self::Wallpaper => super::fx::WALLPAPER_SUBPAGES,
+            Self::Rgb | Self::Devices => super::fx::RGB_SUBPAGES,
+            Self::Daemon => DAEMON_SUBPAGES,
+            Self::DeviceLayout | Self::Updates | Self::All | Self::Advanced | Self::Other => &[],
         }
     }
 
-    /// The subpage of this page that shows `path` (`None`: the page itself).
+    /// The subpage of this page that shows `path` (`None`: the page itself): a subpage of a list
+    /// element (a device, a monitor entry) if the page has one for it, else the static subpage
+    /// with the longest key path that contains `path`.
     pub(crate) fn locate(self, path: &KeyPath, doc: &Document) -> Option<Sub> {
-        let _ = doc;
-        locate_in(self.subpages(), path)
+        let element = match self {
+            Self::Monitors => super::monitors::locate(path, doc),
+            Self::Rules => super::rules_page::locate(path, doc),
+            Self::Hotkeys => super::hotkeys_page::locate(path, doc),
+            Self::Bar => super::bar::locate(path, doc),
+            Self::Wallpaper => super::fx::wallpaper_locate(path, doc),
+            Self::Rgb | Self::Devices => super::fx::rgb_locate(path, doc),
+            _ => None,
+        };
+        element.or_else(|| locate_in(self.subpages(), path))
     }
 
     /// The title of a subpage of this page (the last part of its breadcrumb).
     pub(crate) fn sub_title(self, sub: &Sub, doc: &Document) -> String {
-        let _ = doc;
-        self.subpages()
-            .iter()
-            .find(|d| d.id == sub.id)
-            .map_or_else(|| sub.item.clone().unwrap_or_else(|| sub.id.to_owned()), |d| d.title.to_owned())
+        let element = match self {
+            Self::Monitors => super::monitors::sub_title(sub, doc),
+            Self::Rules => super::rules_page::sub_title(sub, doc),
+            Self::Hotkeys => super::hotkeys_page::sub_title(sub, doc),
+            Self::Bar => super::bar::sub_title(sub, doc),
+            Self::Wallpaper => super::fx::wallpaper_sub_title(sub, doc),
+            Self::Rgb | Self::Devices => super::fx::rgb_sub_title(sub, doc),
+            _ => None,
+        };
+        element.unwrap_or_else(|| {
+            self.subpages()
+                .iter()
+                .find(|d| d.id == sub.id)
+                .map_or_else(|| sub.item.clone().unwrap_or_else(|| sub.id.to_owned()), |d| d.title.to_owned())
+        })
     }
 }
 
@@ -687,7 +714,10 @@ pub(crate) fn appearance(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     });
 }
 
-// The Daemon page in groups: logs, the session, how Tessera tells you about itself, and the
+/// The subpages of the Tessera page (System › Tessera).
+const DAEMON_SUBPAGES: &[SubDef] = &[];
+
+/// The Daemon page in groups: logs, the session, how Tessera tells you about itself, and the
 /// programs it starts. Keys of `[daemon]` that no group lists are shown below.
 pub(crate) const DAEMON_GROUPS: [Group; 4] = [
     Group { id: "logs", title: "Logs", intro: None, keys: &["log_level", "log_retention_days"] },

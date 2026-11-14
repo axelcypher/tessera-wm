@@ -22,6 +22,24 @@ use super::generic;
 use super::theme;
 use super::widgets::{self, Action, Ctx, MenuItem, NoticeKind};
 
+/// The subpages of the App rules page of which there is only one, with the settings they show (see
+/// [`super::pages::SubDef`]).
+pub(crate) const SUBPAGES: &[super::pages::SubDef] = &[];
+
+/// The subpage of the App rules page that shows `path`, for subpages of list elements (`None`: the static
+/// subpages decide, see [`super::pages::Page::locate`]).
+pub(crate) fn locate(path: &KeyPath, doc: &crate::document::Document) -> Option<super::pages::Sub> {
+    let _ = (path, doc);
+    None
+}
+
+/// The title of a subpage of the App rules page that shows a list element (`None`: the title of its
+/// [`super::pages::SubDef`]).
+pub(crate) fn sub_title(sub: &super::pages::Sub, doc: &crate::document::Document) -> Option<String> {
+    let _ = (sub, doc);
+    None
+}
+
 /// Width of the app list.
 const LIST_WIDTH: f32 = 236.0;
 /// Height of an entry of the app list.
