@@ -410,10 +410,22 @@ fn the_layout_file_places_the_leds_of_a_signalrgb_keyboard() {
     // A file of another keyboard (other LED count) is refused with a clear message.
     let other = signalrgb_keyboard(10);
     let m = qmk_manager(Bus(vec![(device(0x6060, "Corne"), other)]), json!({ "layout_file": file.to_string_lossy() }));
-    let error = wait_for("the failure", T, || {
+    let failed = wait_for("the failure", T, || {
         let s = status(&m, "Keyboard");
-        (s.state == ConnectionState::Failed).then_some(s.error)
+        (s.state == ConnectionState::Failed).then_some(s)
     });
-    assert!(error.unwrap_or_default().contains("lists 4 LEDs, but the keyboard has 10"));
+    assert!(failed.error.unwrap_or_default().contains("lists 4 LEDs, but the keyboard has 10"));
+    // P5v12-M1: the file is the configuration's fault, not the keyboard's.
+    assert_eq!(failed.problem, Some(crate::Problem::Config));
+    // So is a file that is not there.
+    let missing = dir.join("missing.json");
+    let kb = signalrgb_keyboard(4);
+    let m = qmk_manager(Bus(vec![(device(0x6060, "Corne"), kb)]), json!({ "layout_file": missing.to_string_lossy() }));
+    let failed = wait_for("the failure", T, || {
+        let s = status(&m, "Keyboard");
+        (s.state == ConnectionState::Failed).then_some(s)
+    });
+    assert!(failed.error.unwrap_or_default().starts_with("layout_file '"), "{:?}", failed.problem);
+    assert_eq!(failed.problem.map(crate::Problem::cause), Some(crate::Cause::Configuration));
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -709,14 +709,18 @@ fn rgb_retry_goes_to_the_devices() {
         error: problem.map(|_| "no answer".to_owned()),
         controller: None,
         problem,
-        activity: Activity::default(),
+        activity: Activity { since: Some(1), ..Activity::default() },
     };
+    let mut no_host = status("No host", ConnectionState::Failed, Some(Problem::Config));
+    no_host.activity = Activity::default();
+    no_host.error = Some("WLED devices need a host".into());
     let info = RuntimeInfo {
         telemetry: Telemetry {
             devices: vec![
                 status("Strip", ConnectionState::Failed, Some(Problem::Unreachable)),
                 status("Desk", ConnectionState::Connected, Some(Problem::Unreachable)),
                 status("Fine", ConnectionState::Connected, None),
+                no_host,
             ],
             ..Telemetry::default()
         },
@@ -738,6 +742,9 @@ fn rgb_retry_goes_to_the_devices() {
         Response::Ok { message: Some("2 RGB device(s) with a problem try to connect again now".into()) }
     );
     assert_eq!(outputs.rgb_retry, Some(None));
+    let (response, outputs) = f.service.request(retry(Some("No host")), &info);
+    assert_eq!(response, Response::error("'No host' has no connection to retry: WLED devices need a host"));
+    assert_eq!(outputs.rgb_retry, None);
     let (response, outputs) = f.service.request(retry(Some("Ghost")), &info);
     assert!(matches!(response, Response::Error { ref message } if message.contains("no RGB device named 'Ghost'")));
     assert_eq!(outputs.rgb_retry, None);

@@ -292,15 +292,17 @@ pub(crate) struct Wled {
     host: String,
     port: u16,
     peer: String,
-    /// The problem of the last reachability check that was logged (logged once until it
-    /// changes or clears).
-    logged: Option<Problem>,
+    /// The verdict of the last reachability check (`None`: the controller answered and shows
+    /// Tessera's frames, or nothing was checked yet). Kept across sessions, so that a reconnect
+    /// ("Retry now") does not look like a success before the next check; not shown while the
+    /// LEDs are off (nothing is sent or checked then). Logged once until its kind changes.
+    verdict: Option<Failure>,
 }
 
 impl Wled {
     pub(crate) fn new(host: String, port: u16) -> Self {
         let peer = net::peer(&host, port);
-        Self { host, port, peer, logged: None }
+        Self { host, port, peer, verdict: None }
     }
 
     /// Whether the configuration leaves the LED count to the controller.
@@ -358,7 +360,10 @@ impl Wled {
             let result = handle.join().unwrap_or_else(|_| {
                 Err(Failure::new(Problem::Internal, "internal error: the reachability check stopped unexpectedly"))
             });
-            self.evaluate(session, ctx, result, timing);
+            // While the LEDs are off, nothing is sent: the check starts again when they are on.
+            if !session.off {
+                self.evaluate(session, ctx, result, timing);
+            }
         }
         let due = session.probe.next.is_some_and(|at| Instant::now() >= at);
         if session.probe.running.is_none() && due && !session.off {
@@ -445,15 +450,14 @@ impl Wled {
                 })
             }
         };
-        let problem = warning.as_ref().map(|w| w.problem);
-        if problem != self.logged {
+        if warning.as_ref().map(|w| w.problem) != self.verdict.as_ref().map(|v| v.problem) {
             match &warning {
                 Some(w) => warn!("WLED {}: {}", self.peer, w.message),
                 None => info!("WLED {}: answers again", self.peer),
             }
-            self.logged = problem;
         }
-        ctx.set_link(ConnectionState::Connected, warning);
+        self.verdict = warning;
+        ctx.set_link(ConnectionState::Connected, self.verdict.clone());
     }
 }
 
@@ -511,6 +515,13 @@ impl Backend for Wled {
             return Ok(()); // unchanged; the keepalive refreshes it (or nothing does, while off)
         }
         std::mem::swap(&mut session.next, &mut session.last);
+        if off && !session.off && self.verdict.is_some() {
+            // Nothing is sent or checked while off: "Tessera keeps sending" would not be true.
+            ctx.set_link(ConnectionState::Connected, None);
+        } else if !off && session.off && self.verdict.is_some() {
+            // The last verdict holds until the next check.
+            ctx.set_link(ConnectionState::Connected, self.verdict.clone());
+        }
         if off {
             session.active_since = None;
         } else if session.off || session.active_since.is_none() {
@@ -568,6 +579,10 @@ impl Backend for Wled {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
+    }
+
+    fn carried_problem(&self) -> Option<Failure> {
+        self.verdict.clone()
     }
 
     fn close(&mut self, mut session: Session, _ctx: &mut Ctx) {

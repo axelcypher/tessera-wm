@@ -309,9 +309,16 @@ Tessera has been sending for at least 3 s. The LED count a WLED controller repor
 across reconnects, so a controller on a weak Wi-Fi link has to answer HTTP only once (with
 `led_count` set, never); its HTTP requests wait up to 3 s.
 
+A connection that fails again within 10 s of opening (a flapping one) continues the row of
+failed attempts: the attempts add up and "since" keeps the time the row began, so after a minute
+it shows the problem instead of "Reconnecting". A WLED warning is not shown while the LEDs are
+off (nothing is sent or checked then); when they come back on, and after a reconnect, the last
+verdict holds until the next check.
+
 **Retry now** ends the wait of a failed connection (the next attempt follows at once and the
 wait starts over at 1 s); a working connection is opened anew (USB devices are set up again, a
-WLED controller is checked again).
+WLED controller is checked again). Devices without a connection (disabled, or left out for their
+configuration) have nothing to retry.
 
 ## Reference
 

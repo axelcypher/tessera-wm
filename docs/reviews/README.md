@@ -62,6 +62,7 @@ abgelegt und begründet die vergebene Note.
 | 5 – Animierte Wallpaper und RGB (Nachprüfung: Härtung der Mock-Tests) | 9 | 9.0 | **bestanden** | [phase-5-attempt-9.md](phase-5-attempt-9.md) |
 | 5 – Animierte Wallpaper und RGB (Nachprüfung: P5v9-N1/N2, OpenRGB-Client) | 10 | 9.1 | **bestanden** | [phase-5-attempt-10.md](phase-5-attempt-10.md) |
 | 5 – Animierte Wallpaper und RGB (Nachprüfung: P5v10-N1 bis N4, gestaffelte Verbindungen) | 11 | 9.1 | **bestanden** | [phase-5-attempt-11.md](phase-5-attempt-11.md) |
+| 5 – Animierte Wallpaper und RGB (Nachtrag: Gerätestatus, Retry, WLED-Erreichbarkeit) | 12 | 8.9 | **bestanden** | [phase-5-attempt-12.md](phase-5-attempt-12.md) |
 | 6 – Einstellungsanwendung | 1 | 7.4 | nicht bestanden | [phase-6-attempt-1.md](phase-6-attempt-1.md) |
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
 | 6 – Einstellungsanwendung | 3 | 8.6 | **bestanden** | [phase-6-attempt-3.md](phase-6-attempt-3.md) |
@@ -130,6 +131,13 @@ abgelegt und begründet die vergebene Note.
 
 ## Offene Punkte (Stand 14.11.2026)
 
+- **Phase 5, Nachtrag Gerätestatus (Versuch 12):** Auf den Wunsch des Auftraggebers („Status je
+  RGB-Gerät, damit ich sehe, ob es an Tessera oder am WLAN liegt“) mit 8.9 bestanden. P5v12-M1
+  (QMK-`layout_file`-Fehler als Gerätefehler statt als Konfiguration) und P5v12-N1 bis N5 (WLED-
+  Warnung bei ausgeschalteten LEDs, flatternde Verbindung setzte `since`/Versuche zurück, „Retry
+  now“ für Geräte ohne Verbindung, kurz grün nach „Retry now“, Corsair/Fusion 2 ohne „In use“)
+  danach behoben; die Review-Tests sind in `tests/status.rs`, `tests/qmk.rs` und
+  `tests/roccat.rs` übernommen. Nachprüfung wegen M1 folgt. Live-Test am WLED „Regal“ steht aus.
 - **Phase 6, Nachtrag Lyrics-Widget und Audio-Trace in den Einstellungen (Versuch 14):** Auf die
   Rückmeldung zu 0.3.0 („Lyrics-Widget nicht zu sehen, beim Heartbeat nur Beat/Lautstärke“) mit
   8.7 bestanden. P6v14-N1 (Mittel: Namensvorschlag übersah platzierte eingebaute Widgets), N2

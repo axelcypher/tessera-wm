@@ -37,7 +37,9 @@ use crate::color::Rgb;
 use crate::hid::{Claim, Claims, HidBus, HidDevice, HidFilter, HidLink, Selector, skipped_message};
 use crate::mapping::AutoGeometry;
 use crate::spec::DeviceSpec;
-use crate::worker::{Backend, Ctx, Derived, Discovered, Entry, Frame, Link, Sink, StatusKey, Target, WorkerError};
+use crate::worker::{
+    Backend, Ctx, Derived, Discovered, Entry, Failure, Frame, Link, Sink, StatusKey, Target, WorkerError,
+};
 
 /// Raw HID usage page of QMK's raw HID interface.
 pub(crate) const USAGE_PAGE: u16 = 0xFF60;
@@ -343,6 +345,7 @@ impl Qmk {
             .devices(&HidFilter { usage_page: Some(USAGE_PAGE), usage: Some(USAGE), ..HidFilter::default() })
             .map_err(|e| WorkerError::problem(crate::Problem::Internal, format!("cannot list the HID devices: {e}")))?;
         let mut problems = Vec::new();
+        let mut kinds = Vec::new();
         let mut skipped = Vec::new();
         for device in all.iter().filter(|d| self.select.wants(d)) {
             let claim = match self.select.claim(claims, device, owner) {
@@ -356,6 +359,7 @@ impl Qmk {
                 Ok((link, keyboard)) => return Ok((link, keyboard, claim)),
                 Err(e) => {
                     debug!("QMK keyboard {}: {e}", device.label());
+                    kinds.push(e.problem);
                     problems.push(format!("{}: {e}", device.label()));
                 }
             }
@@ -363,7 +367,7 @@ impl Qmk {
         let wanted = self.select.matcher.as_deref().map(|m| format!(" matching '{m}'")).unwrap_or_default();
         Err(if !problems.is_empty() {
             WorkerError::problem(
-                crate::Problem::NoReply,
+                crate::worker::found_but_failed(&kinds),
                 format!("no QMK keyboard{wanted} answered: {}", problems.join("; ")),
             )
         } else if let Some(skipped) = skipped_message(&skipped) {
@@ -437,15 +441,16 @@ fn handshake(
     bus: &dyn HidBus,
     device: &HidDevice,
     layout: Option<&[[f32; 2]]>,
-) -> Result<(Box<dyn HidLink>, Keyboard), String> {
+) -> Result<(Box<dyn HidLink>, Keyboard), Failure> {
     let min = u16::try_from(REPORT_LEN + 1).unwrap_or(u16::MAX);
     if device.input_len < min || device.output_len < min {
-        return Err(format!("unexpected report sizes {}/{}", device.input_len, device.output_len));
+        return Err(format!("unexpected report sizes {}/{}", device.input_len, device.output_len).into());
     }
-    let mut link = bus.open(device).map_err(|e| format!("cannot open it: {e}"))?;
+    let mut link =
+        bus.open(device).map_err(|e| Failure::new(crate::worker::usb_problem(&e), format!("cannot open it: {e}")))?;
     send_report(link.as_mut(), &hello()).map_err(|e| format!("cannot send to it: {e}"))?;
     if let Some(hello) = request(link.as_mut(), parse_hello)? {
-        return tessera_keyboard(link, device, hello);
+        return Ok(tessera_keyboard(link, device, hello)?);
     }
     send_report(link.as_mut(), &srgb_command(SRGB_PROTOCOL_VERSION)).map_err(|e| format!("cannot send to it: {e}"))?;
     if request(link.as_mut(), parse_srgb_version)?.is_some() {
@@ -453,14 +458,18 @@ fn handshake(
         let count = request(link.as_mut(), parse_srgb_total)?
             .ok_or_else(|| "its SignalRGB module did not report its LED count".to_owned())?;
         if count == 0 {
-            return Err("its SignalRGB module reports no LEDs".into());
+            return Err(String::from("its SignalRGB module reports no LEDs").into());
         }
         let points = match layout {
             Some(points) if points.len() == usize::from(count) => Some(points.to_vec()),
             Some(points) => {
-                return Err(format!(
-                    "layout_file lists {} LEDs, but the keyboard has {count}: is it the keyboard.json of this keyboard?",
-                    points.len()
+                return Err(Failure::new(
+                    crate::Problem::Config,
+                    format!(
+                        "layout_file lists {} LEDs, but the keyboard has {count}: is it the keyboard.json of this \
+                         keyboard?",
+                        points.len()
+                    ),
                 ));
             }
             None => None,
@@ -469,7 +478,7 @@ fn handshake(
             Keyboard { label: device.label(), protocol: Protocol::SignalRgb, led_count: usize::from(count), points };
         return Ok((link, keyboard));
     }
-    Err("no answer – neither Tessera's nor SignalRGB's RGB module is in its firmware".into())
+    Err(String::from("no answer – neither Tessera's nor SignalRGB's RGB module is in its firmware").into())
 }
 
 /// Completes the handshake with Tessera's module: checks the version and reads the positions.
@@ -531,7 +540,8 @@ const MAX_LAYOUT_FILE: u64 = 4 << 20;
 
 /// Reads the LED positions of the configured `layout_file`.
 fn read_layout_file(path: &str) -> Result<Vec<[f32; 2]>, WorkerError> {
-    let failed = |e: String| WorkerError::failed(format!("layout_file '{path}': {e}"));
+    // The file is the configuration's: a missing or broken one is not the keyboard's fault.
+    let failed = |e: String| WorkerError::problem(crate::Problem::Config, format!("layout_file '{path}': {e}"));
     let size = std::fs::metadata(path).map_err(|e| failed(e.to_string()))?.len();
     if size > MAX_LAYOUT_FILE {
         return Err(failed(format!("{size} bytes is too large for a keyboard.json")));

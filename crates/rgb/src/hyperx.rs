@@ -477,6 +477,7 @@ impl HyperxMic {
         // The known lighting collections first.
         candidates.sort_by_key(|(d, _)| d.usage_page != ZONES_USAGE_PAGE && d.usage_page != MATRIX_USAGE_PAGE);
         let mut problems = Vec::new();
+        let mut kinds = Vec::new();
         let mut skipped = Vec::new();
         for (device, lights) in candidates {
             let claim = match self.select.claim(claims, device, owner) {
@@ -490,6 +491,7 @@ impl HyperxMic {
                 Ok(link) => return Ok(Session::new(link, label(device), lights, claim)),
                 Err(e) => {
                     debug!("HyperX interface {} ({:04x}:{:04x}): {e}", device.path, device.usage_page, device.usage);
+                    kinds.push(crate::worker::usb_problem(&e));
                     problems.push(format!("{}: {e}", label(device)));
                 }
             }
@@ -497,7 +499,7 @@ impl HyperxMic {
         let matching = self.select.matcher.as_deref().map(|m| format!(" matching '{m}'")).unwrap_or_default();
         if !problems.is_empty() {
             return Err(WorkerError::problem(
-                crate::Problem::InUse,
+                crate::worker::found_but_failed(&kinds),
                 format!("the HyperX microphone{matching} cannot be opened: {}", problems.join("; ")),
             ));
         }

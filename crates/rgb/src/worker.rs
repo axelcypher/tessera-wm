@@ -154,6 +154,14 @@ impl Failure {
     }
 }
 
+/// A USB device that did not reply as expected during its handshake (the `?` of the handshakes'
+/// text errors).
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self::new(Problem::NoReply, message)
+    }
+}
+
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)
@@ -214,6 +222,22 @@ impl fmt::Display for WorkerError {
             Self::Stopped => f.write_str("stopped"),
             Self::Failed(m) => m.fmt(f),
         }
+    }
+}
+
+/// The kind of problem when matching USB devices were found but none could be opened and set up
+/// (`kinds`: the problem with each): the configuration if one did not fit it (a `layout_file`),
+/// another program if one is held, "not found" if all went away meanwhile, otherwise the device
+/// did not reply.
+pub(crate) fn found_but_failed(kinds: &[Problem]) -> Problem {
+    if kinds.contains(&Problem::Config) {
+        Problem::Config
+    } else if kinds.contains(&Problem::InUse) {
+        Problem::InUse
+    } else if !kinds.is_empty() && kinds.iter().all(|k| *k == Problem::NotFound) {
+        Problem::NotFound
+    } else {
+        Problem::NoReply
     }
 }
 
@@ -746,6 +770,12 @@ pub(crate) struct Ctx {
     warned: Option<String>,
     /// "Connected" was logged since the last warning.
     announced: bool,
+    /// Failed attempts in a row. A connection that fails again before it was stable
+    /// ([`Timing::stable_after`]) does not end the row (a flapping connection).
+    attempts: u32,
+    /// When the current row of failures began (ms since the Unix epoch): the `since` of the
+    /// status while it lasts, also across the short connections of a flapping one.
+    episode: Option<u64>,
 }
 
 impl Ctx {
@@ -759,6 +789,8 @@ impl Ctx {
             seen_off: None,
             warned: None,
             announced: false,
+            attempts: 0,
+            episode: None,
         }
     }
 
@@ -814,6 +846,38 @@ impl Ctx {
     /// The current connection proved stable: the next failure is logged as a warning again.
     fn connection_stable(&mut self) {
         self.warned = None;
+    }
+
+    /// A failed attempt: counts it, reports the failure and when the next attempt is due. While
+    /// a row of failures lasts (a flapping connection included), the status keeps the time it
+    /// began.
+    fn failed_attempt(&mut self, failure: Failure, retry_at: u64) {
+        self.attempts = self.attempts.saturating_add(1);
+        self.set_attempts(self.attempts, Some(retry_at));
+        self.set_link(ConnectionState::Failed, Some(failure));
+        let mut inner = lock(&self.shared.inner);
+        match self.episode {
+            Some(began) => inner.link_since = began,
+            None => self.episode = Some(inner.link_since),
+        }
+    }
+
+    /// The connection is open (`problem`: one the backend carries over, see
+    /// [`Backend::carried_problem`]). The count of failed attempts stays until it is stable.
+    fn connected_now(&mut self, problem: Option<Failure>) {
+        self.set_attempts(self.attempts, None);
+        self.set_link(ConnectionState::Connected, problem);
+    }
+
+    /// The connection proved stable: the next failure starts a new row (and is logged as a
+    /// warning again).
+    fn mark_stable(&mut self) {
+        if self.attempts > 0 || self.episode.is_some() {
+            self.attempts = 0;
+            self.episode = None;
+            self.set_attempts(0, None);
+        }
+        self.connection_stable();
     }
 
     /// Records the failed attempts in a row and when the next one is due (`None` once
@@ -1024,6 +1088,12 @@ pub(crate) trait Backend {
     fn abort(&mut self, session: Self::Session, ctx: &mut Ctx) {
         let _ = (session, ctx);
     }
+
+    /// A problem a new session starts with, until the backend knows better (WLED: the last
+    /// verdict of its reachability check, so that a reconnect does not look like a success).
+    fn carried_problem(&self) -> Option<Failure> {
+        None
+    }
 }
 
 /// Exponential reconnect delay.
@@ -1055,13 +1125,12 @@ pub(crate) fn run<B: Backend>(mut backend: B, mut ctx: Ctx) {
     let mut backoff = Backoff::new(ctx.timing.backoff_min, ctx.timing.backoff_max);
     let mut frame = Frame::default();
     let mut have_frame = false;
-    let mut attempts: u32 = 0;
     while !ctx.stopping() {
         let mut session = match backend.open(&mut ctx) {
             Ok(session) => session,
             Err(WorkerError::Stopped) => break,
             Err(WorkerError::Failed(e)) => {
-                if wait(&mut ctx, &mut backoff, &mut attempts, e) {
+                if wait(&mut ctx, &mut backoff, e) {
                     continue;
                 }
                 break;
@@ -1069,11 +1138,9 @@ pub(crate) fn run<B: Backend>(mut backend: B, mut ctx: Ctx) {
         };
         let since = Instant::now();
         ctx.new_session();
-        attempts = 0;
-        ctx.set_attempts(0, None);
-        ctx.set_link(ConnectionState::Connected, None);
+        ctx.connected_now(backend.carried_problem());
         ctx.set_active(true);
-        let result = stream(&mut backend, &mut session, &mut ctx, &mut frame, &mut have_frame);
+        let result = stream(&mut backend, &mut session, &mut ctx, &mut frame, &mut have_frame, since);
         ctx.set_active(false);
         match result {
             Ok(Ended::Reopen) => {
@@ -1085,7 +1152,7 @@ pub(crate) fn run<B: Backend>(mut backend: B, mut ctx: Ctx) {
                 // shortest wait, not the one left from the start-up.
                 if since.elapsed() >= ctx.timing.stable_after {
                     backoff.reset();
-                    ctx.connection_stable();
+                    ctx.mark_stable();
                 }
             }
             Ok(Ended::Stopped) | Err(WorkerError::Stopped) => {
@@ -1096,9 +1163,9 @@ pub(crate) fn run<B: Backend>(mut backend: B, mut ctx: Ctx) {
                 backend.abort(session, &mut ctx);
                 if since.elapsed() >= ctx.timing.stable_after {
                     backoff.reset();
-                    ctx.connection_stable();
+                    ctx.mark_stable();
                 }
-                if !wait(&mut ctx, &mut backoff, &mut attempts, e) {
+                if !wait(&mut ctx, &mut backoff, e) {
                     break;
                 }
             }
@@ -1108,12 +1175,10 @@ pub(crate) fn run<B: Backend>(mut backend: B, mut ctx: Ctx) {
 
 /// Reports a failed attempt and waits before the next one (the backoff, ended early by "Retry
 /// now", which also starts the backoff over). `false` when the worker is to stop.
-fn wait(ctx: &mut Ctx, backoff: &mut Backoff, attempts: &mut u32, failure: Failure) -> bool {
-    *attempts = attempts.saturating_add(1);
+fn wait(ctx: &mut Ctx, backoff: &mut Backoff, failure: Failure) -> bool {
     let delay = backoff.next();
     let due = now_ms().saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
-    ctx.set_attempts(*attempts, Some(due));
-    ctx.set_link(ConnectionState::Failed, Some(failure));
+    ctx.failed_attempt(failure, due);
     match ctx.backoff_wait(Instant::now() + delay) {
         None => false,
         Some(retry) => {
@@ -1143,13 +1208,20 @@ fn stream<B: Backend>(
     ctx: &mut Ctx,
     frame: &mut Frame,
     have_frame: &mut bool,
+    since: Instant,
 ) -> Result<Ended, WorkerError> {
     // A frame received before a reconnect is sent again right away (render may be paused).
     let mut resend = *have_frame;
     let mut next_send = Instant::now();
+    let mut stable = false;
     loop {
         if ctx.stopping() {
             return Ok(Ended::Stopped);
+        }
+        if !stable && since.elapsed() >= ctx.timing.stable_after {
+            // A working connection ends the row of failures, also while it keeps running.
+            ctx.mark_stable();
+            stable = true;
         }
         if ctx.reopen_requested() {
             return Ok(Ended::Reopen);

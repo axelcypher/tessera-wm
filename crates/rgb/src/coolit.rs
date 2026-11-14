@@ -50,6 +50,7 @@ use tracing::debug;
 
 use crate::color::Rgb;
 use crate::hid::{HidBus, HidDevice, HidLink, device_key};
+use crate::worker::Failure;
 
 /// Product id of the CoolIT-made coolers (shared with other Corsair Link devices).
 pub(crate) const PID: u16 = 0x0C04;
@@ -388,8 +389,9 @@ fn label(device: &HidDevice, device_id: u8) -> String {
 
 /// Opens `device`, checks that it is a cooler, reads its LEDs and their state (or takes the
 /// state saved by an earlier session from `saved`).
-pub(crate) fn handshake(bus: &dyn HidBus, device: &HidDevice, saved: &mut Saved) -> Result<Session, String> {
-    let link = bus.open(device).map_err(|e| format!("cannot open it: {e}"))?;
+pub(crate) fn handshake(bus: &dyn HidBus, device: &HidDevice, saved: &mut Saved) -> Result<Session, Failure> {
+    let link =
+        bus.open(device).map_err(|e| Failure::new(crate::worker::usb_problem(&e), format!("cannot open it: {e}")))?;
     let mut channel = Channel::new(link);
     let talk = |e: io::Error| format!("cannot talk to it: {e}");
     let mut device_id = None;
@@ -404,13 +406,16 @@ pub(crate) fn handshake(bus: &dyn HidBus, device: &HidDevice, saved: &mut Saved)
     })?;
     let label = label(device, device_id);
     if let Some((name, false)) = model_name(device_id) {
-        return Err(format!("it is a {name}, not a cooler (this backend drives the pump LED of CoolIT coolers)"));
+        return Err(Failure::new(
+            crate::Problem::Config,
+            format!("it is a {name}, not a cooler (this backend drives the pump LED of CoolIT coolers)"),
+        ));
     }
     if let Some(r) = channel.read(READ_WORD, REG_FIRMWARE, &[]).map_err(talk)? {
         debug!("{label}: firmware {}.{}.{}", r[3] >> 4, r[3] & 0x0F, r[2]);
     }
     let led_count = match channel.read(READ_BYTE, REG_LED_COUNT, &[]).map_err(talk)? {
-        Some(r) if r[2] == 0 => return Err(format!("{label} reports no LEDs")),
+        Some(r) if r[2] == 0 => return Err(format!("{label} reports no LEDs").into()),
         Some(r) if r[2] > MAX_LEDS => {
             debug!("{label}: {} LEDs reported, driving {MAX_LEDS}", r[2]);
             MAX_LEDS

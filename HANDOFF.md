@@ -142,6 +142,11 @@ waren dort noch nicht installiert.
     Riegel in OpenRGB gleich, bindet „… #2“ den zweiten? Werden Mikrofon und Mainboard nicht
     doppelt angesteuert?
   - [ ] WLED.
+  - [ ] **Gerätestatus** (0.4.0): Zeigt die RGB-Seite (Reiter *Lighting*) unter jedem Gerät den
+    passenden Punkt und Grund? WLED „Regal“ (10.3.0.253, schwaches WLAN) sollte „Not answering ·
+    network or device – not Tessera“ zeigen, solange es nicht antwortet, und grün werden, wenn
+    es wieder antwortet; USB-Kabel eines Geräts ziehen → „Not found“; **Retry now** und
+    `tesserac fx rgb-status` / `rgb-retry` ausprobieren.
   - [ ] **RGB-Canvas:** Geräte im Editor „Device layout“ anordnen; passen die Farben zum
     Wallpaper, auch über drei Monitore (`aurora` bleibt rund)? Folgt die Ansicht beim Umordnen
     der Monitore und beim Wechsel des Hauptmonitors, stimmen die Monitornamen?

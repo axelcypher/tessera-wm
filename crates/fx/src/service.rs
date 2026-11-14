@@ -1440,17 +1440,26 @@ impl Service {
         }
         let devices = &info.telemetry.devices;
         match device {
-            Some(name) if !devices.iter().any(|d| d.name == name) => {
-                let known: Vec<&str> = devices.iter().map(|d| d.name.as_str()).collect();
-                Response::error(format!("there is no RGB device named '{name}' (known: {})", known.join(", ")))
-            }
-            Some(name) => Response::Ok { message: Some(format!("'{name}' tries to connect again now")) },
+            Some(name) => match devices.iter().find(|d| d.name == name) {
+                None => {
+                    let known: Vec<&str> = devices.iter().map(|d| d.name.as_str()).collect();
+                    Response::error(format!("there is no RGB device named '{name}' (known: {})", known.join(", ")))
+                }
+                // Left out (disabled, or for its configuration): no connection that could retry.
+                Some(d) if d.activity.since.is_none() => Response::error(format!(
+                    "'{name}' has no connection to retry: {}",
+                    d.error.as_deref().unwrap_or("it is disabled")
+                )),
+                Some(_) => Response::Ok { message: Some(format!("'{name}' tries to connect again now")) },
+            },
             None => {
+                // As `DeviceManager::retry`: devices with a connection that failed or has a problem.
                 let failing = devices
                     .iter()
                     .filter(|d| {
-                        d.state == tessera_rgb::ConnectionState::Failed
-                            || (d.state == tessera_rgb::ConnectionState::Connected && d.problem.is_some())
+                        d.activity.since.is_some()
+                            && (d.state == tessera_rgb::ConnectionState::Failed
+                                || (d.state != tessera_rgb::ConnectionState::Disabled && d.error.is_some()))
                     })
                     .count();
                 let message = match failing {
