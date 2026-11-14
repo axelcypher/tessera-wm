@@ -80,6 +80,7 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung (Nachtrag, kurz: Lyrics-Widget auffindbar, Audio-Trace nach Modus gruppiert, Ausgabegerät) | 14 | 8.7 | **bestanden** | [phase-6-attempt-14.md](phase-6-attempt-14.md) |
 | 6 – Einstellungsanwendung (Nachtrag: Neugestaltung – monochrom, Kacheln und Unterseiten, eigene Titelleiste, neutraler Import) | 15 | 8.7 | **bestanden** | [phase-6-attempt-15.md](phase-6-attempt-15.md) |
 | 6 – Einstellungsanwendung (Nachtrag: Befunde von Versuch 15, Zusammenführung des RGB-Status) | 16 | 8.9 | **bestanden** | [phase-6-attempt-16.md](phase-6-attempt-16.md) |
+| 6 – Einstellungsanwendung (Nachtrag, kurz: Layout Device layout, Auswahlkacheln, Apps-Seite scrollt getrennt) | 17 | 8.3 | nicht bestanden | [phase-6-attempt-17.md](phase-6-attempt-17.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
@@ -134,6 +135,12 @@ abgelegt und begründet die vergebene Note.
 
 ## Offene Punkte (Stand 14.11.2026)
 
+- **Phase 6, Nachtrag Layout (Versuch 17):** Auf die Rückmeldung zu 0.4.0 (Geräteliste der Seite
+  *Device layout* als Zeile über die halbe Seite, Zoom 2 %; abgeschnittene Beschreibungen der
+  Auswahlkacheln; Wunsch: Liste und App auf *App rules* getrennt scrollbar) mit 8.3 nicht
+  bestanden. P6v17-M1 (letzte Kachel rutscht durch Rundung allein in eine zweite Zeile) und
+  P6v17-N1 (Scrollstelle einer App ging beim Wechsel verloren) behoben; die Review-Tests sind als
+  `crates/settings/src/ui/review_p6a17.rs` übernommen. Nachprüfung steht aus.
 - **Phase 5, Nachtrag Gerätestatus (Versuche 12/13):** Auf den Wunsch des Auftraggebers („Status
   je RGB-Gerät, damit ich sehe, ob es an Tessera oder am WLAN liegt“) mit 8.9 bestanden.
   P5v12-M1 (QMK-`layout_file`-Fehler als Gerätefehler statt als Konfiguration) und P5v12-N1 bis
