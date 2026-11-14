@@ -112,6 +112,7 @@ fn set_or_reset(ctx: &mut Ctx<'_>, path: &KeyPath, value: toml::Value) {
 pub(crate) fn choose(ctx: &mut Ctx<'_>, offer: Offer) {
     let path = KeyPath::parse("update");
     ctx.doc.end_edit();
+    let mark = ctx.doc.undo_mark();
     match offer {
         Offer::Off => set_or_reset(ctx, &path.key("enabled"), toml::Value::Boolean(false)),
         Offer::Releases | Offer::Prereleases => {
@@ -121,6 +122,7 @@ pub(crate) fn choose(ctx: &mut Ctx<'_>, offer: Offer) {
         }
     }
     ctx.doc.end_edit();
+    ctx.doc.join_since(mark);
 }
 
 /// System › Updates.
@@ -143,7 +145,9 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     ];
     let locked = ctx.locked(&path.key("enabled")) || ctx.locked(&path.key("channel"));
     let current = offer(ctx);
-    let picked = ui.add_enabled_ui(!locked, |ui| super::kit::quick_choice(ui, &choices, Some(&current))).inner;
+    let paths = [path.key("enabled"), path.key("channel")];
+    let picked =
+        ui.add_enabled_ui(!locked, |ui| super::kit::quick_choice_at(ui, ctx, &paths, &choices, Some(&current))).inner;
     if let Some(offer) = picked {
         choose(ctx, offer);
     }

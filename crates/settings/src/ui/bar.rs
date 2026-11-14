@@ -178,7 +178,9 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         .collect();
     let current = placement(ctx);
     let locked = MAIN_KEYS.iter().any(|k| ctx.locked(&bar.key(*k)));
-    let picked = ui.add_enabled_ui(!locked, |ui| kit::quick_choice(ui, &choices, current.as_ref())).inner;
+    let paths: Vec<KeyPath> = MAIN_KEYS.iter().map(|k| bar.key(*k)).collect();
+    let picked =
+        ui.add_enabled_ui(!locked, |ui| kit::quick_choice_at(ui, ctx, &paths, &choices, current.as_ref())).inner;
     if let Some(to) = picked {
         set_placement(ctx, to);
     }

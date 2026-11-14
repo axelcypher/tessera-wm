@@ -502,7 +502,9 @@ pub(crate) fn wallpaper(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         .collect();
     let current = wallpaper_cover(ctx);
     let locked = WALLPAPER_MAIN_KEYS.iter().any(|k| ctx.locked(&wp.key(*k)));
-    let picked = ui.add_enabled_ui(!locked, |ui| kit::quick_choice(ui, &choices, current.as_ref())).inner;
+    let paths: Vec<KeyPath> = WALLPAPER_MAIN_KEYS.iter().map(|k| wp.key(*k)).collect();
+    let picked =
+        ui.add_enabled_ui(!locked, |ui| kit::quick_choice_at(ui, ctx, &paths, &choices, current.as_ref())).inner;
     if let Some(to) = picked {
         set_wallpaper_cover(ctx, to);
     }

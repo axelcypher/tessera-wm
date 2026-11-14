@@ -239,8 +239,7 @@ previews (scene, widgets, device layout) draw their content with colours of thei
 
 Every text colour has a contrast of at least 4.5:1 against every background it is drawn on in
 both themes (the tests check it), the edges of switches and check boxes at least 3:1, and
-disabled text at least 3:1. The client chose `#8a8a8a` for values that are not set; it has
-4.497:1 on a tile under the pointer, so the dark theme uses `#8b8b8b` (4.56:1).
+disabled text at least 3:1.
 
 Lists, rules, bindings and other entries have a **⋯** button at the end of their row. It opens
 a menu with the actions of that entry, each with its name: *Move up*, *Move down*, *Duplicate*,

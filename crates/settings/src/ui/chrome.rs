@@ -129,6 +129,9 @@ impl App {
                     }
                     let max = window_button(ui, WindowButton::Maximize, frame);
                     rects.max_button = Some(max.rect);
+                    if max.clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!frame.maximized));
+                    }
                     let min = window_button(ui, WindowButton::Minimize, frame);
                     rects.interactive.push(min.rect);
                     if min.clicked() {

@@ -294,7 +294,12 @@ impl Page {
     /// element (a device, a monitor entry) if the page has one for it, else the static subpage
     /// with the longest key path that contains `path`.
     pub(crate) fn locate(self, path: &KeyPath, doc: &Document) -> Option<Sub> {
+        if self.main_keys().iter().any(|k| path.starts_with(&KeyPath::parse(k))) {
+            return None;
+        }
         let element = match self {
+            Self::General => locate_group(&GENERAL_GROUPS, "general", path),
+            Self::Daemon => locate_group(&DAEMON_GROUPS, "daemon", path),
             Self::Monitors => super::monitors::locate(path, doc),
             Self::Rules => super::rules_page::locate(path, doc),
             Self::Hotkeys => super::hotkeys_page::locate(path, doc),
@@ -304,6 +309,15 @@ impl Page {
             _ => None,
         };
         element.or_else(|| locate_in(self.subpages(), path))
+    }
+
+    /// Settings the page itself shows (its quick choice) although a subpage takes the rest of
+    /// their table.
+    const fn main_keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Layout => &["layout.default"],
+            _ => &[],
+        }
     }
 
     /// The title of a subpage of this page (the last part of its breadcrumb).
@@ -377,36 +391,25 @@ pub(crate) const GENERAL_GROUPS: [Group; 4] = [
     },
 ];
 
-/// The subpages of the General page (see [`GENERAL_GROUPS`]); "More options" takes every other
-/// key of `[general]`.
+/// The subpages of the General page: one per group of [`GENERAL_GROUPS`] (which decide where a
+/// key is, see [`locate_group`]) and "More options" for every other key of `[general]`.
 const GENERAL_SUBPAGES: &[SubDef] = &[
-    SubDef {
-        id: "focus",
-        title: "Focus and mouse",
-        keys: &[
-            "general.focus_follows_mouse",
-            "general.mouse_follows_focus",
-            "general.follow_activation",
-            "general.workspace_back_and_forth",
-        ],
-    },
-    SubDef {
-        id: "new-windows",
-        title: "New windows",
-        keys: &["general.new_window", "general.new_window_position", "general.new_window_monitor"],
-    },
-    SubDef {
-        id: "floating",
-        title: "Floating windows",
-        keys: &["general.float_non_resizable", "general.float_override"],
-    },
-    SubDef {
-        id: "moving",
-        title: "Moving, resizing and hiding",
-        keys: &["general.cross_monitor_move", "general.resize_delta", "general.window_hiding"],
-    },
-    SubDef { id: "more", title: s::MORE_OPTIONS, keys: &["general"] },
+    SubDef { id: "focus", title: "Focus and mouse", keys: &[] },
+    SubDef { id: "new-windows", title: "New windows", keys: &[] },
+    SubDef { id: "floating", title: "Floating windows", keys: &[] },
+    SubDef { id: "moving", title: "Moving, resizing and hiding", keys: &[] },
+    SubDef { id: "more", title: s::MORE_OPTIONS, keys: &[] },
 ];
+
+/// The subpage of a page in groups that shows `path`, a setting of the table `table`: the group
+/// that lists its key, else "More options" (`None` for the table itself).
+fn locate_group(groups: &[Group], table: &str, path: &KeyPath) -> Option<Sub> {
+    let text = path.to_string();
+    let rest = text.strip_prefix(table)?.strip_prefix('.')?;
+    let key = &rest[..rest.find(['.', '[']).unwrap_or(rest.len())];
+    let group = groups.iter().find(|g| g.keys.contains(&key));
+    Some(Sub::of(group.map_or("more", |g| g.id)))
+}
 
 /// Keys of `[general]` edited on another page.
 const GENERAL_ELSEWHERE: [&str; 1] = ["default_workspaces"];
@@ -526,7 +529,10 @@ pub(crate) fn layout(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         .map(|(value, title, description)| kit::Choice { value: *value, title, description })
         .collect();
     let locked = ctx.locked(&default);
-    let picked = ui.add_enabled_ui(!locked, |ui| kit::quick_choice(ui, &choices, current.as_deref().as_ref())).inner;
+    let paths = [default.clone()];
+    let picked = ui
+        .add_enabled_ui(!locked, |ui| kit::quick_choice_at(ui, ctx, &paths, &choices, current.as_deref().as_ref()))
+        .inner;
     if let Some(value) = picked {
         ctx.set(&default, toml::Value::String(value.to_owned()));
     }
@@ -717,11 +723,11 @@ pub(crate) fn appearance(ui: &mut Ui, ctx: &mut Ctx<'_>) {
 /// [`DAEMON_GROUPS`], the keys of `[daemon]` no group lists and the machine configuration.
 const DAEMON_SUBPAGES: &[SubDef] = &[
     SubDef { id: "startup", title: "Start at sign-in", keys: &[] },
-    SubDef { id: "logs", title: "Logs", keys: &["daemon.log_level", "daemon.log_retention_days"] },
-    SubDef { id: "session", title: "Session", keys: &["daemon.restore_session", "daemon.watch_config"] },
-    SubDef { id: "tray", title: "Tray and notifications", keys: &["daemon.tray_icon", "daemon.notify_errors"] },
-    SubDef { id: "companions", title: "Companion programs", keys: &["daemon.start_bar", "daemon.start_fx"] },
-    SubDef { id: "more", title: s::MORE_OPTIONS, keys: &["daemon"] },
+    SubDef { id: "logs", title: "Logs", keys: &[] },
+    SubDef { id: "session", title: "Session", keys: &[] },
+    SubDef { id: "tray", title: "Tray and notifications", keys: &[] },
+    SubDef { id: "companions", title: "Companion programs", keys: &[] },
+    SubDef { id: "more", title: s::MORE_OPTIONS, keys: &[] },
     SubDef { id: "machine", title: "Machine configuration", keys: &[] },
 ];
 

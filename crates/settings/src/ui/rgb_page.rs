@@ -179,7 +179,9 @@ pub(crate) fn rgb(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         CHOICES.iter().map(|(value, title, description)| kit::Choice { value: *value, title, description }).collect();
     let current = current_choice(ctx, &rgb);
     let locked = ctx.locked(&rgb.key("enabled")) || ctx.locked(&rgb.key("source"));
-    let picked = ui.add_enabled_ui(!locked, |ui| kit::quick_choice(ui, &choices, current.as_ref())).inner;
+    let paths = [rgb.key("enabled"), rgb.key("source")];
+    let picked =
+        ui.add_enabled_ui(!locked, |ui| kit::quick_choice_at(ui, ctx, &paths, &choices, current.as_ref())).inner;
     if let Some(choice) = picked {
         apply_choice(ctx, &rgb, choice);
     }

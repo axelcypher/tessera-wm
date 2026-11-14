@@ -322,8 +322,33 @@ pub(crate) fn quick_choice<T: PartialEq + Clone>(
     choices: &[Choice<'_, T>],
     current: Option<&T>,
 ) -> Option<T> {
+    quick_choice_with(ui, choices, current).0
+}
+
+/// [`quick_choice`] that a jump to one of `paths` (the settings it writes; search, problems)
+/// scrolls to and highlights.
+pub(crate) fn quick_choice_at<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    paths: &[KeyPath],
+    choices: &[Choice<'_, T>],
+    current: Option<&T>,
+) -> Option<T> {
+    let (picked, resp) = quick_choice_with(ui, choices, current);
+    for path in paths {
+        ctx.take_highlight(path, &resp);
+    }
+    picked
+}
+
+/// [`quick_choice`] and the response of the whole row of tiles.
+fn quick_choice_with<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    choices: &[Choice<'_, T>],
+    current: Option<&T>,
+) -> (Option<T>, egui::Response) {
     let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
+    let row = ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(theme::TILE_GAP, theme::TILE_GAP);
         for c in choices {
             let selected = current == Some(&c.value);
@@ -333,7 +358,7 @@ pub(crate) fn quick_choice<T: PartialEq + Clone>(
         }
     });
     ui.add_space(theme::GAP_XL);
-    picked
+    (picked, row.response)
 }
 
 /// One tile of [`quick_choice`].
