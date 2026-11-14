@@ -25,5 +25,6 @@ mod review_p5a7;
 mod review_p5a9;
 mod review_p5v2;
 mod roccat;
+mod status;
 mod support;
 mod wled;

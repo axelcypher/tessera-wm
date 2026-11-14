@@ -219,6 +219,7 @@ Examples:
 | `{"type":"set-effect","name":"rainbow"}` | `ok` / `error` |
 | `{"type":"list-effects"}` | `json` |
 | `{"type":"list-devices"}` | `json` |
+| `{"type":"rgb-retry","device":"Desk strip"}` (no `device` = every device with a problem) | `ok` / `error` |
 | `{"type":"rgb-preview"}` | `json` |
 | `{"type":"set-paused","paused":true}` | `ok` |
 | `{"type":"status"}` | `json` |
@@ -235,6 +236,19 @@ automatically (`auto_add`) has `controller`: its name as OpenRGB reports it (`na
 ` #3` … for the second, third … of identical controllers in the server's order, also when an
 earlier one is configured; `match` set to that `name` binds exactly that controller); configured
 devices have none.
+
+Every entry of `list-devices` carries the device's status (see [rgb.md](rgb.md#device-status)):
+`state` (`connected`, `connecting`, `failed`, `disabled`), `error` (the last error, human-readable)
+and `problem`, the kind of problem `error` describes: `name-not-resolved`, `unreachable`,
+`refused`, `not-found`, `in-use`, `no-reply`, `protocol`, `ignored`, `config` or `internal`. A
+`connected` device may have one too (a WLED controller that does not answer: Tessera keeps
+sending). Times are milliseconds since the Unix epoch, each only when known: `since` (when the
+state and problem began), `last_frame` (the last frame handed to the device without an error),
+`attempts` (failed attempts in a row), `retry_at` (the next attempt) and `answered` (WLED: the last
+answer to the reachability check).
+
+`rgb-retry` ends the wait of the named device's connection (a working connection is opened anew);
+it answers `error` if no device of that name is known or RGB is disabled.
 
 `rgb-preview` is the live preview of the settings app's device layout: `monitors` (`index`,
 `id`, `name`, `primary`, `rect` = `[x, y, width, height]` in desktop pixels), `sample_monitor`,

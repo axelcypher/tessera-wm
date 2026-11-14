@@ -327,6 +327,8 @@ pub(crate) fn derive(
         led_count: led_count.and_then(|n| u32::try_from(n).ok()),
         error: link.error.clone(),
         controller: None,
+        problem: link.problem,
+        activity: crate::Activity::default(),
     };
 
     // Devices that pick one of several identical controllers ("Name #2") first, so that a device
@@ -360,6 +362,7 @@ pub(crate) fn derive(
             Some(Err(message)) if connected => {
                 entry.state = ConnectionState::Failed;
                 entry.error = Some(message);
+                entry.problem = Some(crate::Problem::Config);
             }
             _ => {}
         }
@@ -413,6 +416,8 @@ pub(crate) fn derive(
                 led_count: None,
                 error: Some(error),
                 controller: None,
+                problem: Some(crate::Problem::Config),
+                activity: crate::Activity::default(),
             },
         });
     }
@@ -473,24 +478,29 @@ impl Conn {
             s.set_write_timeout(Some(timeout))?;
             s.set_read_timeout(None)
         };
-        setup(&stream).map_err(|e| WorkerError::Failed(format!("cannot set up the connection to {peer}: {e}")))?;
+        setup(&stream).map_err(|e| {
+            WorkerError::problem(crate::Problem::Internal, format!("cannot set up the connection to {peer}: {e}"))
+        })?;
         Ok(Self { stream, peer: peer.into(), rbuf: Vec::with_capacity(4096), wbuf: Vec::new(), list_updated: false })
     }
 
     fn io_error(&self, e: &io::Error) -> WorkerError {
-        WorkerError::Failed(if net::is_timeout(e) {
-            format!("OpenRGB server {} stopped responding", self.peer)
+        if net::is_timeout(e) {
+            WorkerError::problem(crate::Problem::NoReply, format!("OpenRGB server {} stopped responding", self.peer))
         } else {
-            format!("connection to OpenRGB server {} lost: {e}", self.peer)
-        })
+            WorkerError::problem(
+                crate::Problem::Unreachable,
+                format!("connection to OpenRGB server {} lost: {e}", self.peer),
+            )
+        }
     }
 
     fn closed(&self) -> WorkerError {
-        WorkerError::Failed(format!("OpenRGB server {} closed the connection", self.peer))
+        WorkerError::problem(crate::Problem::NoReply, format!("OpenRGB server {} closed the connection", self.peer))
     }
 
     fn protocol_error(&self, e: &ProtocolError) -> WorkerError {
-        WorkerError::Failed(format!("unexpected data from OpenRGB server {}: {e}", self.peer))
+        WorkerError::failed(format!("unexpected data from OpenRGB server {}: {e}", self.peer))
     }
 
     /// Writes the packet in `wbuf`.
@@ -638,7 +648,10 @@ fn fetch(conn: &mut Conn, version: u32, ctx: &Ctx) -> Result<Fetch, WorkerError>
         if conn.list_updated {
             Ok(Fetch::Interrupted)
         } else {
-            Err(WorkerError::Failed(format!("OpenRGB server {} did not answer the {what} request", conn.peer)))
+            Err(WorkerError::problem(
+                crate::Problem::NoReply,
+                format!("OpenRGB server {} did not answer the {what} request", conn.peer),
+            ))
         }
     };
     conn.send(protocol::request_controller_count)?;
@@ -725,7 +738,7 @@ impl Session {
                 Fetch::Done(list) if !self.conn.list_updated || attempts >= MAX_ENUMERATION_ATTEMPTS => break list,
                 Fetch::Interrupted if attempts >= MAX_ENUMERATION_ATTEMPTS => {
                     let peer = &self.conn.peer;
-                    return Err(WorkerError::Failed(format!(
+                    return Err(WorkerError::failed(format!(
                         "the controller list of OpenRGB server {peer} keeps changing"
                     )));
                 }
@@ -1016,7 +1029,7 @@ mod tests {
     }
 
     fn connected() -> Link {
-        Link { state: ConnectionState::Connected, error: None }
+        Link::connected()
     }
 
     fn discovered(cs: &[TestController]) -> Discovered {
@@ -1301,7 +1314,7 @@ mod tests {
     fn statuses_follow_the_connection() {
         let specs = [spec(0, "Strip", "strip", None), spec(1, "Missing", "nothing", None)];
         // Before the first enumeration there are no targets.
-        let failed = Link { state: ConnectionState::Failed, error: Some("connection refused".into()) };
+        let failed = Link::failed(crate::Problem::Refused, "connection refused");
         let d = derive("h:1", &specs, &auto(true), &failed, &Discovered::Nothing);
         assert!(d.targets.is_empty());
         assert!(d.statuses.iter().all(|e| e.status.error.as_deref() == Some("connection refused")));
@@ -1433,7 +1446,7 @@ mod tests {
         for p in pairs {
             let (sent, received, empty, end) = p.join().unwrap();
             eprintln!("sent {sent}, received {received}, {empty} waits without data, then {end:?}");
-            assert!(matches!(&end, WorkerError::Failed(e) if e.ends_with("closed the connection")), "{end:?}");
+            assert!(matches!(&end, WorkerError::Failed(e) if e.message.ends_with("closed the connection")), "{end:?}");
             assert_eq!(received, sent, "{empty} waits without data");
             assert!(empty > 0, "the waits did end without data");
         }

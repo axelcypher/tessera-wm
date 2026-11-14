@@ -31,6 +31,7 @@ mod review_p6a9;
 mod review_p7a3;
 #[cfg(test)]
 mod review_p7a4;
+mod rgb_status;
 mod rules_page;
 mod scene;
 mod search;
@@ -407,6 +408,16 @@ impl App {
                     self.live.rgb = Some(*fetched);
                     self.live.rgb_pending = false;
                     self.live.rgb_seq = self.live.rgb_seq.wrapping_add(1);
+                }
+                Event::RgbRetry(result) => {
+                    match result {
+                        Ok(message) => {
+                            self.notice(NoticeKind::Info, message.unwrap_or_else(|| "Trying again now".to_owned()));
+                        }
+                        Err(e) => self.notice(NoticeKind::Error, format!("Retry: {e}")),
+                    }
+                    // Show what the attempt brings.
+                    self.state.device_layout.ask_soon();
                 }
                 Event::UsbDevices(result) => {
                     self.live.usb_pending = false;

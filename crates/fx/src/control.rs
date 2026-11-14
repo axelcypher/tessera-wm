@@ -71,6 +71,11 @@ pub trait Platform {
     fn audio_device(&mut self, device: &str) {
         let _ = device;
     }
+    /// "Retry now" for the RGB device of this name (`None`: every device with a problem).
+    /// Platforms without RGB ignore it.
+    fn rgb_retry(&mut self, device: Option<&str>) {
+        let _ = device;
+    }
 }
 
 /// Loads the configuration for a reload, like [`tessera_config::load_with_fallback`]: the
@@ -282,6 +287,9 @@ impl<P: Platform> Controller<P> {
         }
         if let Some(audio) = outputs.audio {
             self.platform.audio(audio);
+        }
+        if let Some(device) = outputs.rgb_retry {
+            self.platform.rgb_retry(device.as_deref());
         }
         if let Some(dirs) = outputs.watch {
             self.watch_packages(&dirs);

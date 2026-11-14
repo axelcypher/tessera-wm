@@ -146,6 +146,8 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
             led_count: panels.and_then(|p| u32::try_from(p.len()).ok()),
             error: link.error.clone(),
             controller: None,
+            problem: link.problem,
+            activity: crate::Activity::default(),
         },
     });
     out
@@ -182,14 +184,20 @@ impl Nanoleaf {
     }
 
     fn api_error(&self, endpoint: &str, status: u16) -> WorkerError {
-        WorkerError::Failed(match status {
-            401 | 403 => format!(
-                "Nanoleaf {} rejected the token – pair again (hold the power button for 5-7 s, then \
-                 POST http://{}/api/v1/new) and update token",
-                self.peer, self.peer
+        match status {
+            401 | 403 => WorkerError::problem(
+                crate::Problem::Config,
+                format!(
+                    "Nanoleaf {} rejected the token – pair again (hold the power button for 5-7 s, then \
+                     POST http://{}/api/v1/new) and update token",
+                    self.peer, self.peer
+                ),
             ),
-            _ => format!("Nanoleaf {} answered the request for {endpoint} with HTTP status {status}", self.peer),
-        })
+            _ => WorkerError::failed(format!(
+                "Nanoleaf {} answered the request for {endpoint} with HTTP status {status}",
+                self.peer
+            )),
+        }
     }
 
     /// A request to `{base}/{endpoint}`. The token is part of the URL; error messages (which end
@@ -203,10 +211,9 @@ impl Nanoleaf {
         body: Option<&[u8]>,
         ctx: &Ctx,
     ) -> Result<crate::http::Response, WorkerError> {
-        client.request(method, &base.join(endpoint), body, ctx.stop_flag()).map_err(|e| match WorkerError::from(e) {
-            WorkerError::Failed(m) => WorkerError::Failed(m.replace(&self.token, "<token>")),
-            stopped => stopped,
-        })
+        client
+            .request(method, &base.join(endpoint), body, ctx.stop_flag())
+            .map_err(|e| WorkerError::from(e).map_message(|m| m.replace(&self.token, "<token>")))
     }
 
     fn send_frame(&self, session: &mut Session) -> Result<(), WorkerError> {
@@ -216,7 +223,7 @@ impl Nanoleaf {
     }
 
     fn send_error(&self, e: &io::Error) -> WorkerError {
-        WorkerError::Failed(format!("cannot send to Nanoleaf {}: {e}", self.peer))
+        WorkerError::failed(format!("cannot send to Nanoleaf {}: {e}", self.peer))
     }
 }
 
@@ -237,7 +244,7 @@ impl Backend for Nanoleaf {
             return Err(self.api_error("the panel layout", response.status));
         }
         let panels: Arc<[Panel]> = parse_layout(&response.body)
-            .map_err(|e| WorkerError::Failed(format!("unexpected answer from Nanoleaf {}: {e}", self.peer)))?
+            .map_err(|e| WorkerError::failed(format!("unexpected answer from Nanoleaf {}: {e}", self.peer)))?
             .into();
         let selected = match self.request(&mut client, &base, Method::Get, "effects/select", None, ctx)? {
             r if r.status == 200 => serde_json::from_slice::<String>(&r.body).ok(),
@@ -255,7 +262,7 @@ impl Backend for Nanoleaf {
         let addr = net::resolve(&self.host, ctx.timing.nanoleaf_stream_port)?
             .into_iter()
             .next()
-            .ok_or_else(|| WorkerError::Failed(format!("'{}' did not resolve", self.host)))?;
+            .ok_or_else(|| WorkerError::failed(format!("'{}' did not resolve", self.host)))?;
         let local: SocketAddr =
             if addr.is_ipv4() { (Ipv4Addr::UNSPECIFIED, 0).into() } else { (Ipv6Addr::UNSPECIFIED, 0).into() };
         let socket = UdpSocket::bind(local).map_err(|e| format!("cannot open a UDP socket: {e}"))?;

@@ -212,12 +212,15 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
             led_count: u32::try_from(shape.leds()).ok(),
             error: link.error.clone(),
             controller: None,
+            problem: link.problem,
+            activity: crate::Activity::default(),
         };
         if link.state == ConnectionState::Connected
             && let Some((_, e)) = errors.iter().find(|(d, _)| *d == device)
         {
             status.state = ConnectionState::Failed;
             status.error = Some(e.clone());
+            status.problem = Some(crate::Problem::Protocol);
         }
         out.statuses.push(Entry { key: StatusKey::Configured(spec.index), status });
     }
@@ -340,10 +343,10 @@ impl Backend for Razer {
             }
         }
         let Some((base, response)) = attempt else {
-            return Err(WorkerError::Failed("no Chroma SDK session endpoint is configured".into()));
+            return Err(WorkerError::failed("no Chroma SDK session endpoint is configured"));
         };
         if response.status != 200 {
-            return Err(WorkerError::Failed(format!(
+            return Err(WorkerError::failed(format!(
                 "the Chroma SDK at {base} answered with HTTP status {}",
                 response.status
             )));
@@ -351,14 +354,14 @@ impl Backend for Razer {
         let reply: Reply = serde_json::from_slice(&response.body)
             .map_err(|e| format!("unexpected answer from the Chroma SDK at {base}: {e}"))?;
         let Some(uri) = reply.uri else {
-            return Err(WorkerError::Failed(match reply.result {
+            return Err(WorkerError::failed(match reply.result {
                 Some(code) if code != 0 => format!("the Chroma SDK refused the session: {}", chroma_error(code)),
                 _ => "the Chroma SDK did not return a session uri".into(),
             }));
         };
         let uri = Url::parse(&uri).map_err(|e| format!("the Chroma SDK returned an unusable session uri: {e}"))?;
         if !uri.is_loopback() {
-            return Err(WorkerError::Failed(format!(
+            return Err(WorkerError::failed(format!(
                 "the Chroma SDK returned a session uri on another machine ({uri}); refusing to use it"
             )));
         }
@@ -408,7 +411,7 @@ impl Backend for Razer {
         if now >= session.next_heartbeat {
             let response = session.client.request(Method::Put, &session.heartbeat_url, None, ctx.stop_flag())?;
             if response.status != 200 {
-                return Err(WorkerError::Failed(format!(
+                return Err(WorkerError::failed(format!(
                     "the Chroma SDK session ended (heartbeat answered HTTP status {})",
                     response.status
                 )));

@@ -352,6 +352,8 @@ fn live(name: &str, controller: Option<&str>) -> LiveDevice {
         geometry: None,
         error: None,
         controller: controller.map(str::to_owned),
+        problem: None,
+        activity: tessera_rgb::Activity::default(),
     }
 }
 

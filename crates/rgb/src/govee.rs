@@ -103,6 +103,8 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link) -> Derived {
             led_count: Some(1),
             error: link.error.clone(),
             controller: None,
+            problem: link.problem,
+            activity: crate::Activity::default(),
         },
     });
     out
@@ -145,13 +147,20 @@ impl Govee {
     }
 
     fn send_error(&self, e: &io::Error) -> WorkerError {
-        WorkerError::Failed(match e.kind() {
-            io::ErrorKind::ConnectionRefused => format!(
-                "Govee light {} does not accept LAN commands – enable \"LAN Control\" for it in the Govee Home app",
-                self.peer
+        match e.kind() {
+            io::ErrorKind::ConnectionRefused => WorkerError::problem(
+                crate::Problem::Ignored,
+                format!(
+                    "Govee light {} does not accept LAN commands – enable \"LAN Control\" for it in the Govee Home \
+                     app",
+                    self.peer
+                ),
             ),
-            _ => format!("cannot send to Govee light {}: {e}", self.peer),
-        })
+            _ => WorkerError::problem(
+                crate::Problem::Unreachable,
+                format!("cannot send to Govee light {}: {e}", self.peer),
+            ),
+        }
     }
 
     fn set_power(&self, session: &mut Session, on: bool) -> Result<(), WorkerError> {
@@ -204,7 +213,7 @@ impl Backend for Govee {
         let addr = net::resolve(&self.host, self.port)?
             .into_iter()
             .next()
-            .ok_or_else(|| WorkerError::Failed(format!("'{}' did not resolve", self.host)))?;
+            .ok_or_else(|| WorkerError::failed(format!("'{}' did not resolve", self.host)))?;
         let local: SocketAddr =
             if addr.is_ipv4() { (Ipv4Addr::UNSPECIFIED, 0).into() } else { (Ipv6Addr::UNSPECIFIED, 0).into() };
         let socket = UdpSocket::bind(local).map_err(|e| format!("cannot open a UDP socket: {e}"))?;

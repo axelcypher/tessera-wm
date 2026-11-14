@@ -1049,6 +1049,8 @@ mod tests {
                     geometry: None,
                     error: None,
                     controller: Some("Trident Z Neo #2".into()),
+                    problem: None,
+                    activity: tessera_rgb::Activity::default(),
                 },
                 LiveDevice {
                     name: "mouse".into(),
@@ -1058,6 +1060,8 @@ mod tests {
                     geometry: None,
                     error: None,
                     controller: None,
+                    problem: None,
+                    activity: tessera_rgb::Activity::default(),
                 },
             ],
             ..LiveData::default()

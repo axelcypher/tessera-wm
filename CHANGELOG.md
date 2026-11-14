@@ -27,6 +27,22 @@ such as `-rc.1`.
   shows artist and title (muted) instead of disappearing. `fallback = "hide"` keeps the old
   behaviour.
 
+### Added
+
+* RGB: a status for every device that says whether it works and, if not, why – and whether the
+  cause is the network or the device, another program, the configuration or Tessera
+  (connected, connecting, reconnecting, unreachable, name not resolved, connection refused, not
+  found, in use, not responding, protocol error, not receiving, configuration problem, disabled),
+  with the last error, since when, the last frame, failed attempts and the next one. The settings
+  app shows it on the RGB page (a coloured dot with the status in words under each device on the
+  *Lighting* tab, details on click, **Retry now**; the dot in the device list and on the canvas of
+  the *Device layout* tab), `tesserac fx rgb-status` prints it and `tesserac fx rgb-retry`
+  tries again at once. A connected WLED controller is checked now and then (`/json/info`, every
+  30 s, with a backoff while it does not answer, never while the LEDs are off), which also tells
+  when it does not show Tessera's frames or is driven by another address. IPC: `list-devices`
+  carries `problem`, `since`, `last_frame`, `attempts`, `retry_at` and `answered`; new request
+  `rgb-retry`. See [docs/rgb.md](docs/rgb.md#device-status).
+
 ### Changed
 
 * Settings, *App rules*: app groups: a *Groups* section above the apps (with the icons of their
@@ -40,6 +56,12 @@ such as `-rc.1`.
   check box with what is sent, lyrics folder, reveal and fallback as choices).
 
 ### Fixed
+
+* RGB, WLED on a weak Wi-Fi link: the LED count read from the controller is kept across
+  reconnects (it was asked again before every reconnect, and Tessera sent nothing while it did
+  not answer), its HTTP requests wait up to 3 s instead of 1 s, and the hand-back frame on exit is
+  sent three times (a single lost copy could leave the strip dark in realtime mode until WLED
+  restarted).
 
 * Settings, *Wallpaper → Widgets*: the music settings of the audio trace hid what matters
   between sliders that do not apply. "Listens to" (the band) now follows "Reacts to" directly,

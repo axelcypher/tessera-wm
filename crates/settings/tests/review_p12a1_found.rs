@@ -30,6 +30,8 @@ fn live(name: &str) -> LiveDevice {
         geometry: None,
         error: None,
         controller: None,
+        problem: None,
+        activity: tessera_rgb::Activity::default(),
     }
 }
 

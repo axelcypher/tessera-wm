@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::worker::WorkerError;
+use crate::Problem;
+use crate::worker::{Failure, WorkerError};
 
 /// The kind of peer, which selects the troubleshooting hint of error messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,12 +40,12 @@ pub(crate) fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, WorkerEr
         Ok(addrs) => {
             let addrs: Vec<SocketAddr> = addrs.collect();
             if addrs.is_empty() {
-                Err(WorkerError::Failed(format!("'{host}' did not resolve to any address")))
+                Err(WorkerError::problem(Problem::NameNotResolved, format!("'{host}' did not resolve to any address")))
             } else {
                 Ok(addrs)
             }
         }
-        Err(e) => Err(WorkerError::Failed(format!("cannot resolve '{host}': {e}"))),
+        Err(e) => Err(WorkerError::problem(Problem::NameNotResolved, format!("cannot resolve '{host}': {e}"))),
     }
 }
 
@@ -125,22 +126,26 @@ pub(crate) fn connect(
 }
 
 /// Describes a failed connection attempt to `peer` (`loopback`: an address of this machine).
-pub(crate) fn connect_error(e: &io::Error, peer: &str, timeout: Duration, service: Service, loopback: bool) -> String {
-    let refused = || format!("connection refused by {peer} – {}", service.refused_hint());
+pub(crate) fn connect_error(e: &io::Error, peer: &str, timeout: Duration, service: Service, loopback: bool) -> Failure {
+    let refused =
+        || Failure::new(Problem::Refused, format!("connection refused by {peer} – {}", service.refused_hint()));
     match e.kind() {
         io::ErrorKind::ConnectionRefused => refused(),
         // Windows retries a refused connection for about two seconds before it reports the
         // refusal, so a connect timeout to this machine almost always means that nothing
         // listens on the port; firewalls do not drop loopback traffic.
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock if loopback => refused(),
-        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => format!(
-            "no answer from {peer} within {} ms – is the host reachable and the port allowed by the firewall?",
-            timeout.as_millis()
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => Failure::new(
+            Problem::Unreachable,
+            format!(
+                "no answer from {peer} within {} ms – is the device on and the network working (and the port                  allowed by the firewall)?",
+                timeout.as_millis()
+            ),
         ),
         io::ErrorKind::HostUnreachable | io::ErrorKind::NetworkUnreachable => {
-            format!("{peer} is unreachable – check the address and the network")
+            Failure::new(Problem::Unreachable, format!("{peer} is unreachable – check the address and the network"))
         }
-        _ => format!("cannot connect to {peer}: {e}"),
+        _ => Failure::new(Problem::Unreachable, format!("cannot connect to {peer}: {e}")),
     }
 }
 
@@ -218,7 +223,10 @@ mod tests {
         let err = connect("127.0.0.1", port, Duration::from_secs(1), Service::OpenRgb, &stop).unwrap_err();
         assert_eq!(
             err,
-            WorkerError::Failed(format!("connection refused by 127.0.0.1:{port} – is the OpenRGB SDK server enabled?"))
+            WorkerError::problem(
+                Problem::Refused,
+                format!("connection refused by 127.0.0.1:{port} – is the OpenRGB SDK server enabled?")
+            )
         );
         let stop = AtomicBool::new(true);
         assert!(matches!(
@@ -231,16 +239,27 @@ mod tests {
     fn error_texts() {
         let t = Duration::from_millis(1000);
         let e = io::Error::from(io::ErrorKind::TimedOut);
-        assert!(connect_error(&e, "h:1", t, Service::Wled, false).starts_with("no answer from h:1 within 1000 ms"));
+        let remote = connect_error(&e, "h:1", t, Service::Wled, false);
+        assert!(remote.message.starts_with("no answer from h:1 within 1000 ms"), "{remote}");
+        assert_eq!(remote.problem, Problem::Unreachable);
         // A timeout on this machine is a refusal that Windows reports late.
         assert_eq!(
             connect_error(&e, "127.0.0.1:1", t, Service::OpenRgb, true),
-            "connection refused by 127.0.0.1:1 – is the OpenRGB SDK server enabled?"
+            Failure::new(Problem::Refused, "connection refused by 127.0.0.1:1 – is the OpenRGB SDK server enabled?")
         );
         let e = io::Error::from(io::ErrorKind::WouldBlock);
-        assert!(connect_error(&e, "[::1]:1", t, Service::Nanoleaf, true).starts_with("connection refused by [::1]:1"));
+        assert!(
+            connect_error(&e, "[::1]:1", t, Service::Nanoleaf, true)
+                .message
+                .starts_with("connection refused by [::1]:1")
+        );
         let e = io::Error::from(io::ErrorKind::ConnectionRefused);
-        assert!(connect_error(&e, "h:1", t, Service::Razer, false).contains("Chroma"));
+        assert!(connect_error(&e, "h:1", t, Service::Razer, false).message.contains("Chroma"));
+        let e = io::Error::from(io::ErrorKind::HostUnreachable);
+        assert_eq!(connect_error(&e, "h:1", t, Service::Wled, false).problem, Problem::Unreachable);
+        assert!(
+            matches!(resolve("no-such-host.invalid", 1), Err(WorkerError::Failed(f)) if f.problem == Problem::NameNotResolved)
+        );
         assert!(is_timeout(&io::Error::from(io::ErrorKind::WouldBlock)));
         assert!(!is_timeout(&io::Error::from(io::ErrorKind::ConnectionReset)));
     }
@@ -295,7 +314,11 @@ mod tests {
         let stop = AtomicBool::new(false);
         let t = Instant::now();
         let err = connect("localhost", closed.port(), Duration::from_secs(10), Service::Wled, &stop).unwrap_err();
-        assert!(matches!(&err, WorkerError::Failed(e) if e.starts_with("connection refused by localhost:")), "{err:?}");
+        assert!(
+            matches!(&err, WorkerError::Failed(e)
+                if e.message.starts_with("connection refused by localhost:") && e.problem == Problem::Refused),
+            "{err:?}"
+        );
         assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
         let stop = Arc::new(AtomicBool::new(false));
         let stopper = {
@@ -314,7 +337,7 @@ mod tests {
             // Windows refuses only after about 2 s: the stop request came first.
             WorkerError::Stopped => assert!(took < Duration::from_secs(2), "{took:?}"),
             // Refused at once (other systems).
-            WorkerError::Failed(e) => assert!(e.starts_with("connection refused"), "{e}"),
+            WorkerError::Failed(e) => assert!(e.message.starts_with("connection refused"), "{e}"),
         }
     }
 

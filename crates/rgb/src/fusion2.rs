@@ -52,7 +52,7 @@ use crate::hid::{Claim, Claims, HidBus, HidDevice, HidFilter, HidLink, Known, Se
 use crate::mapping::AutoGeometry;
 use crate::spec::DeviceSpec;
 use crate::worker::{Backend, Ctx, Derived, Discovered, Entry, Frame, Link, Sink, StatusKey, Target, WorkerError};
-use crate::{ConnectionState, DeviceStatus};
+use crate::{ConnectionState, DeviceStatus, Problem};
 
 /// ITE's USB vendor id.
 pub(crate) const VID: u16 = 0x048D;
@@ -658,6 +658,8 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
             led_count: None,
             error: link.error.clone(),
             controller: None,
+            problem: link.problem,
+            activity: crate::Activity::default(),
         };
         match assigned.as_ref().and_then(|a| a.get(i)) {
             Some(Ok((part, leds))) => {
@@ -674,6 +676,7 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
             Some(Err(e)) if connected => {
                 status.state = ConnectionState::Failed;
                 status.error = Some(e.clone());
+                status.problem = Some(crate::Problem::Config);
             }
             _ => {}
         }
@@ -812,7 +815,7 @@ impl Session {
             {
                 return Err(WorkerError::Stopped);
             }
-            self.write(state.clone()).map_err(WorkerError::Failed)?;
+            self.write(state.clone()).map_err(WorkerError::no_reply)?;
             if self.pending.is_none() {
                 return Ok(());
             }
@@ -1074,7 +1077,9 @@ impl Fusion2 {
             usage: Some(USAGE),
             interface: None,
         };
-        let all = bus.devices(&filter).map_err(|e| WorkerError::Failed(format!("cannot list the HID devices: {e}")))?;
+        let all = bus
+            .devices(&filter)
+            .map_err(|e| WorkerError::problem(crate::Problem::Internal, format!("cannot list the HID devices: {e}")))?;
         let board = bus.mainboard();
         let mut problems = Vec::new();
         let mut skipped = Vec::new();
@@ -1102,16 +1107,22 @@ impl Fusion2 {
             }
         }
         let matching = self.select.matcher.as_deref().map(|m| format!(" matching '{m}'")).unwrap_or_default();
-        Err(WorkerError::Failed(if !problems.is_empty() {
-            problems.join("; ")
+        Err(if !problems.is_empty() {
+            WorkerError::problem(Problem::NoReply, problems.join("; "))
         } else if let Some(skipped) = skipped_message(&skipped) {
-            format!("no other Gigabyte RGB Fusion 2 controller{matching} found: {skipped}")
-        } else {
-            format!(
-                "no Gigabyte RGB Fusion 2 controller{matching} found (older boards without the USB controller are \
-                 not supported, see docs/rgb.md) – `tesserac fx usb-devices` lists the USB devices"
+            WorkerError::problem(
+                Problem::NotFound,
+                format!("no other Gigabyte RGB Fusion 2 controller{matching} found: {skipped}"),
             )
-        }))
+        } else {
+            WorkerError::problem(
+                Problem::NotFound,
+                format!(
+                    "no Gigabyte RGB Fusion 2 controller{matching} found (older boards without the USB controller \
+                     are not supported, see docs/rgb.md) – `tesserac fx usb-devices` lists the USB devices"
+                ),
+            )
+        })
     }
 }
 
@@ -1134,7 +1145,7 @@ impl Backend for Fusion2 {
         let total: usize = targets.iter().map(|t| t.led_count).sum();
         match frame {
             Some(f) if f.topo_gen == generation && f.colors.len() == total => {
-                session.show(State::of(&targets, &f.colors)).map_err(WorkerError::Failed)
+                session.show(State::of(&targets, &f.colors)).map_err(WorkerError::no_reply)
             }
             Some(_) => Ok(()),
             // Off: black now, so it was sent when this returns (`DeviceManager::wait_off`).
@@ -1143,7 +1154,7 @@ impl Backend for Fusion2 {
     }
 
     fn tick(&mut self, session: &mut Session, _ctx: &mut Ctx, _specs_changed: bool) -> Result<(), WorkerError> {
-        session.tick().map_err(WorkerError::Failed)
+        session.tick().map_err(WorkerError::no_reply)
     }
 
     fn next_tick(&self, session: &Session) -> Option<Instant> {

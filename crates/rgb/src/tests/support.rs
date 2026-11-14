@@ -61,6 +61,9 @@ pub(crate) fn fast_timing() -> Timing {
         shutdown: WAIT,
         razer_sdk: crate::razer::DEFAULT_SDK.into(),
         wled_http_port: 80,
+        wled_http: WAIT,
+        // Tests of the reachability check set their own; the others must not see it.
+        wled_probe: None,
         nanoleaf_stream_port: crate::nanoleaf::STREAM_PORT,
         hid_bus: crate::hid::BusHandle::system(),
         hid_claims: crate::hid::Claims::default(),

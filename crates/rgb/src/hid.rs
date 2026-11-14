@@ -471,6 +471,8 @@ pub(crate) fn derive(backend: RgbBackend, specs: &[DeviceSpec], link: &Link, dis
             led_count: found.map(|f| u32::try_from(f.points.len()).unwrap_or(u32::MAX)),
             error: link.error.clone(),
             controller: None,
+            problem: link.problem,
+            activity: crate::Activity::default(),
         },
     });
     out

@@ -230,7 +230,8 @@ mice and HyperX microphones, which would otherwise return to their own effect).
 
 `tesserac fx devices` lists every configured device (and every automatically added OpenRGB
 controller) with its state – `disabled`, `connecting`, `connected` or `failed` – its LED count
-and the last error. A failed connection keeps retrying in the background.
+and the last error. A failed connection keeps retrying in the background. See [Device
+status](#device-status) for what the status tells and where it is shown.
 
 Configuration changes are applied while running: devices whose connection settings (backend,
 host, port, Nanoleaf token; for Razer the set of device types) did not change keep their
@@ -267,6 +268,50 @@ picked in the Nanoleaf app meanwhile replaces it.
 Only after an unclean exit of `tessera-fx` (a crash, a forced restart) the effect from before is
 unknown: the panels still show Tessera's stream when it starts again, and they are set to black
 on the next exit.
+
+### Device status
+
+Every device has a status that tells whether it works and, if not, why – and whether the cause
+lies in the network or the device, in another program, in the configuration or in Tessera. The
+settings app shows it on the RGB page: under each device on the *Lighting* tab a coloured dot with
+the status in a few words (click it for the details: the error, what to check, since when, the
+last frame, failed attempts and the next one) and **Retry now** while the device has a problem;
+on the *Device layout* tab the dot in the device list (the tooltip has the details) and, for a
+device with a problem, a dot next to its name on the canvas. `tesserac fx rgb-status` prints the
+same, `tesserac fx rgb-retry [DEVICE]` tries again at once.
+
+| dot | status | meaning |
+|-----|--------|---------|
+| green | Connected | Tessera drives the device. |
+| yellow | Not answering | Connected, but the device does not answer the reachability check (WLED): Tessera keeps sending, the frames are probably lost on the network or the device is off. |
+| yellow | Not receiving | The WLED controller answers, but does not show Tessera's frames: *Receive UDP realtime* is off, another port, realtime is overridden in WLED, or a firewall drops outgoing UDP. |
+| yellow | In use | The WLED controller shows the realtime data of another address (another program or device sends to it). |
+| yellow | Reconnecting | The device worked and failed less than a minute ago; Tessera is connecting again. |
+| grey ring | Connecting | The first attempt is under way. |
+| red | Unreachable | No answer on the network (a timeout, the host or network unreachable): the device is off, out of Wi-Fi range or has a new address. |
+| red | Name not resolved | The host name does not resolve (DNS). |
+| red | Connection refused | The host answers but refuses the connection: the service (the OpenRGB SDK server, WLED's web server) does not run, or listens on another port. |
+| red | Not found | No matching USB device is connected (unplugged, or the `match` does not fit). |
+| red | In use | The USB device is there, but another program holds it (iCUE, SignalRGB, Swarm, NGENUITY, OpenRGB) or access is denied. |
+| red | Not responding | The device is connected but stopped replying (another program may be talking to it). |
+| red | Protocol error | The device answered something Tessera does not understand (firmware, version). |
+| red | Configuration problem | The configuration does not fit the device (no such controller or zone, a missing host). |
+| red | Tessera error | Tessera itself failed: please report it with the log. |
+| – | Disabled / Left out | `enabled = false`, or an OpenRGB controller left out because a native backend drives the device. |
+
+The status comes from what the connections do anyway, with one exception: UDP gives no answer,
+so a connected **WLED** controller is asked for `GET /json/info` now and then – 4 s after the
+connection starts, then every 30 s; while it does not answer every 5 s, doubling up to 60 s; not
+while the LEDs are off. The check runs on its own thread and never delays a frame. Its answer
+also tells whether the controller shows Tessera's frames (`live`) and from which address
+(`lip`); "Not receiving" and "In use" are reported only when two checks in a row agree and
+Tessera has been sending for at least 3 s. The LED count a WLED controller reported is kept
+across reconnects, so a controller on a weak Wi-Fi link has to answer HTTP only once (with
+`led_count` set, never); its HTTP requests wait up to 3 s.
+
+**Retry now** ends the wait of a failed connection (the next attempt follows at once and the
+wait starts over at 1 s); a working connection is opened anew (USB devices are set up again, a
+WLED controller is checked again).
 
 ## Reference
 
@@ -513,7 +558,7 @@ source = "wallpaper"
 name = "Monitor backlight"
 backend = "wled"
 host = "192.168.1.50"
-led_count = 120        # optional: read from the controller when omitted
+led_count = 120        # optional: read from the controller when omitted (set it for a weak Wi-Fi link)
 x = 0.0
 y = 0.0
 width = 1.0
@@ -1160,12 +1205,14 @@ Run `tesserac fx devices` first: the error of a device says what went wrong. Com
 | message | what to do |
 |---------|------------|
 | `connection refused by 127.0.0.1:6742 – is the OpenRGB SDK server enabled?` | Start OpenRGB and its SDK server (*SDK Server* tab → *Start Server*), check the port. |
-| `no answer from … – is the host reachable and the port allowed by the firewall?` | The host does not answer: check the address, the network and the firewall of the remote PC. |
+| `no answer from … – is the device on and the network working (and the port allowed by the firewall)?` | The host does not answer: check that it is on, the address, the network (Wi-Fi signal) and the firewall of the remote PC. |
+| `Tessera sends its frames, but WLED … does not answer: …` | The controller does not answer the reachability check (see [Device status](#device-status)): its Wi-Fi link is weak or it is off. Ping it; in WLED, *WiFi Setup → Disable WiFi sleep* helps controllers with an ESP8266. |
+| `WLED … answers, but does not show Tessera's frames …` | Enable *Receive UDP realtime* in WLED's sync settings, check the `port`, end a realtime override in WLED and allow outgoing UDP in the firewall. |
 | `no controller on … matches "…" (controllers: …)` | `match` (or `name`) is not part of any controller name; the message lists the names. |
 | `controller "…" has no zone "…" (zones: …)` | Use one of the listed zone names. |
 | `zone "…" of "…" has no LEDs (resize it in OpenRGB)` | Addressable headers start with size 0 in OpenRGB: set the zone size in OpenRGB first. |
 | `every controller matching "…" is already used by another device` | Two devices match the same single controller: make `match` more specific. |
-| `cannot read the LED count from WLED: …` | Set `led_count`, or check that the WLED web interface is reachable on port 80. |
+| `cannot read the LED count from WLED: …` | Set `led_count` (then Tessera does not need to ask), or check that the WLED web interface is reachable on port 80. |
 | `WLED … does not accept realtime UDP packets` | Enable *Receive UDP realtime* in WLED and check the `port`. |
 | `connection refused by localhost:54235 – is Razer Synapse with Chroma Connect (the Chroma SDK) running?` | Install/start Synapse with the Chroma Connect module. |
 | `Chroma SDK error 1167 (device not connected)` | Synapse knows no device of this `razer_device` type. |
@@ -1190,16 +1237,20 @@ More tips:
   the right place (`layout`, `reverse`). OpenRGB devices without a *Direct* mode cannot show
   per-LED colours (a warning is logged).
 * **A WLED device shows `connected` but stays dark.** UDP has no acknowledgements, so a WLED
-  device counts as connected once packets are being sent. Check the address, that the
-  controller is on and that *Receive UDP realtime* is enabled.
+  device counts as connected once packets are being sent; the reachability check then reports
+  "Not answering" or "Not receiving" (see [Device status](#device-status)). Check the address,
+  that the controller is on and that *Receive UDP realtime* is enabled.
 * **A Govee light shows `connected` but does not react.** The same applies: the LAN API never
   answers Tessera (its answers go to a fixed port that other Govee software may hold). Check
   that *LAN Control* is enabled for the light in the Govee Home app, the address, and that the
   light is a model with LAN API support.
 * **A WLED strip stays black after Tessera was terminated while the LEDs were off** (for
-  example killed in the Task Manager while the session was locked). While off, WLED is told to
-  stay in realtime mode until the next packet (timeout 255). Start Tessera again, which takes
-  the strip over and hands it back properly on exit, or power-cycle the controller.
+  example killed in the Task Manager while the session was locked), or after the hand-back was
+  lost on a weak Wi-Fi link (it is sent three times). While off, WLED is told to stay in
+  realtime mode until the next packet (timeout 255); WLED's `/json/info` then shows
+  `"live": true` with this PC's address as `lip`. Start Tessera again, which takes the strip
+  over and hands it back properly on exit, end the realtime mode in WLED's web interface, or
+  power-cycle the controller.
 * **Another program fights over the LEDs.** Close SignalRGB, iCUE, Armoury Crate, Aura Sync or
   other lighting software that controls the same devices, or make sure OpenRGB is the only
   program accessing them. For devices Tessera drives natively, turn off their detection in

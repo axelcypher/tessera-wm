@@ -184,7 +184,7 @@ impl Roccat {
     fn connect(&self, bus: &dyn HidBus, claims: &Claims, owner: &str) -> Result<Opened, WorkerError> {
         let all = bus
             .devices(&HidFilter { vid: Some(VID), ..HidFilter::default() })
-            .map_err(|e| WorkerError::Failed(format!("cannot list the HID devices: {e}")))?;
+            .map_err(|e| WorkerError::problem(crate::Problem::Internal, format!("cannot list the HID devices: {e}")))?;
         let wanted = |d: &&HidDevice| model(d.vid, d.pid).is_some() && self.select.wants(d);
         // The lighting collection: feature reports long enough for the LED report, the vendor
         // usage page and interface 0 first.
@@ -198,6 +198,9 @@ impl Roccat {
         candidates.retain(|d| preferred(d) || !models_found.contains(&(d.vid, d.pid)));
         candidates.sort_by_key(|d| (d.usage_page != USAGE_PAGE, d.interface.is_some_and(|i| i != INTERFACE)));
         let mut problems = Vec::new();
+        // Another program holding the mouse is the likely reason it refuses; a mouse unplugged
+        // meanwhile is not found.
+        let mut kinds = Vec::new();
         let mut skipped = Vec::new();
         for device in candidates {
             let claim = match self.select.claim(claims, device, owner) {
@@ -222,6 +225,7 @@ impl Roccat {
                 Ok((link, status_reads)) => return Ok((link, label(device), claim, status_reads)),
                 Err(e) => {
                     debug!("Roccat interface {} ({:04x}:{:04x}): {e}", device.path, device.usage_page, device.usage);
+                    kinds.push(crate::worker::usb_problem(&e));
                     problems.push(format!("{}: {e}", label(device)));
                 }
             }
@@ -230,14 +234,25 @@ impl Roccat {
         if let Some(skipped) = skipped_message(&skipped)
             && problems.is_empty()
         {
-            return Err(WorkerError::Failed(format!("no other Roccat Kone Aimo{matching} found: {skipped}")));
+            return Err(WorkerError::problem(
+                crate::Problem::NotFound,
+                format!("no other Roccat Kone Aimo{matching} found: {skipped}"),
+            ));
         }
         if !problems.is_empty() {
-            return Err(WorkerError::Failed(format!(
-                "the Roccat Kone Aimo{matching} did not accept host control of its LEDs (is another program like \
+            let kind = if kinds.iter().all(|k| *k == crate::Problem::NotFound) {
+                crate::Problem::NotFound
+            } else {
+                crate::Problem::InUse
+            };
+            return Err(WorkerError::problem(
+                kind,
+                format!(
+                    "the Roccat Kone Aimo{matching} did not accept host control of its LEDs (is another program like \
                  Roccat Swarm or SignalRGB using it?): {}",
-                problems.join("; ")
-            )));
+                    problems.join("; ")
+                ),
+            ));
         }
         let mut others: Vec<String> =
             all.iter().filter(|d| model(d.vid, d.pid).is_none()).map(HidDevice::label).collect();
@@ -247,10 +262,13 @@ impl Roccat {
         } else {
             format!(" (other Roccat devices, which are not supported: {})", others.join(", "))
         };
-        Err(WorkerError::Failed(format!(
-            "no Roccat Kone Aimo{matching} found{others} – is it connected? `tesserac fx usb-devices` lists the USB \
+        Err(WorkerError::problem(
+            crate::Problem::NotFound,
+            format!(
+                "no Roccat Kone Aimo{matching} found{others} – is it connected? `tesserac fx usb-devices` lists the USB \
              devices"
-        )))
+            ),
+        ))
     }
 
     /// Sends `colors` unless they were sent already (`force`: always).
@@ -258,10 +276,9 @@ impl Roccat {
         if !force && session.sent.as_deref() == Some(colors) {
             return Ok(());
         }
-        session
-            .link
-            .set_feature(&leds(colors))
-            .map_err(|e: io::Error| WorkerError::Failed(format!("cannot send to {}: {e}", session.label)))?;
+        session.link.set_feature(&leds(colors)).map_err(|e: io::Error| {
+            WorkerError::problem(crate::worker::usb_problem(&e), format!("cannot send to {}: {e}", session.label))
+        })?;
         session.sent = Some(colors.to_vec());
         session.last_send = Some(Instant::now());
         session.check_status();

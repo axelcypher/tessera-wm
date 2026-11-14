@@ -197,6 +197,16 @@ pub fn rgb_preview() -> Result<serde_json::Value, IpcError> {
     }
 }
 
+/// "Retry now" for the RGB device `device` (`None`: every device with a problem); the FX
+/// service's message.
+pub fn rgb_retry(device: Option<String>) -> Result<Option<String>, IpcError> {
+    match request(SERVICE_FX, &FxRequest::RgbRetry { device }, DEFAULT_IO_TIMEOUT)? {
+        Response::Ok { message } => Ok(message),
+        Response::Error { message } => Err(IpcError::Remote(message)),
+        other => Err(IpcError::Other(format!("unexpected answer {other:?}"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
