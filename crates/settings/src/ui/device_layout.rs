@@ -384,9 +384,9 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
     });
 }
 
-/// The state of a device as a coloured sign.
-fn state_sign(live: Option<&LiveDevice>) -> RichText {
-    rgb_status::dot(live, tessera_rgb::now_ms())
+/// The state of a device as a coloured dot.
+fn state_sign(ui: &mut Ui, live: Option<&LiveDevice>) {
+    rgb_status::dot(ui, rgb_status::view(live, tessera_rgb::now_ms()).level);
 }
 
 fn device_tooltip(item: &Item, live: Option<&LiveDevice>) -> String {
@@ -403,7 +403,7 @@ fn device_list(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scen
         for item in placed {
             ui.horizontal(|ui| {
                 let live = scene.live_device(item);
-                ui.label(state_sign(live));
+                state_sign(ui, live);
                 let selected = ed.selected == Some(item.index);
                 if ui.selectable_label(selected, &item.device.name).on_hover_text(device_tooltip(item, live)).clicked()
                 {
@@ -424,7 +424,7 @@ fn device_list(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scen
         for item in unplaced {
             let editable = scene.editable(ctx, item.index);
             ui.horizontal(|ui| {
-                ui.label(state_sign(scene.live_device(item)));
+                state_sign(ui, scene.live_device(item));
                 let id = egui::Id::new(("device-layout-drag", item.index));
                 let label = |ui: &mut Ui| {
                     let selected = ed.selected == Some(item.index);
@@ -452,7 +452,7 @@ fn device_list(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scen
         }
         for (k, device) in found.into_iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.label(state_sign(Some(device)));
+                state_sign(ui, Some(device));
                 // Identical controllers have the same name.
                 let id = egui::Id::new(("device-layout-found", k, &device.name));
                 let payload = Payload::Found { name: device.name.clone(), backend: device.backend };
@@ -1019,7 +1019,7 @@ fn inspector(
     let editable = scene.editable(ctx, item.index);
     let live = scene.live_device(item);
     ui.horizontal(|ui| {
-        ui.label(state_sign(live));
+        state_sign(ui, live);
         ui.label(RichText::new(&item.device.name).strong().size(widgets::SECTION_SIZE))
             .on_hover_text(device_tooltip(item, live));
         if let Some(n) = live.and_then(|l| l.led_count) {
