@@ -94,13 +94,11 @@ impl Sub {
     }
 
     /// The subpage of one element (`item`).
-    #[allow(dead_code, reason = "for the subpages of list elements (devices, monitors)")]
     pub(crate) fn item(id: &'static str, item: impl Into<String>) -> Self {
         Self { id, item: Some(item.into()) }
     }
 
     /// The element of a subpage that shows one element of a list: its index.
-    #[allow(dead_code, reason = "for the subpages of list elements (devices, monitors)")]
     pub(crate) fn index(&self) -> Option<usize> {
         self.item.as_deref().and_then(|i| i.parse().ok())
     }

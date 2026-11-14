@@ -24,7 +24,6 @@ use super::theme;
 use super::widgets::{self, Action, Ctx};
 
 /// The small pictures of tiles: one glyph each, drawn in the secondary text colour.
-#[allow(dead_code, reason = "the set of icons the pages pick from")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Icon {
     Mouse,
@@ -35,7 +34,6 @@ pub(crate) enum Icon {
     Gaps,
     Cycle,
     Scroll,
-    Edit,
     Note,
     Monitor,
     Keyboard,
@@ -58,19 +56,15 @@ pub(crate) enum Icon {
     Session,
     Bell,
     Gear,
-    Update,
     Lock,
     More,
-    File,
-    Text,
     Palette,
-    Plus,
 }
 
 impl Icon {
     /// Every icon (the glyph test checks that the fonts have them).
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 38] = [
+    pub(crate) const ALL: [Self; 33] = [
         Self::Mouse,
         Self::Window,
         Self::Float,
@@ -79,7 +73,6 @@ impl Icon {
         Self::Gaps,
         Self::Cycle,
         Self::Scroll,
-        Self::Edit,
         Self::Note,
         Self::Monitor,
         Self::Keyboard,
@@ -102,13 +95,9 @@ impl Icon {
         Self::Session,
         Self::Bell,
         Self::Gear,
-        Self::Update,
         Self::Lock,
         Self::More,
-        Self::File,
-        Self::Text,
         Self::Palette,
-        Self::Plus,
     ];
 
     pub(crate) const fn glyph(self) -> &'static str {
@@ -121,7 +110,6 @@ impl Icon {
             Self::Gaps => "⬌",
             Self::Cycle => "🔁",
             Self::Scroll => "📜",
-            Self::Edit => "✏",
             Self::Note => "📒",
             Self::Monitor => "🖵",
             Self::Keyboard => "⌨",
@@ -144,13 +132,9 @@ impl Icon {
             Self::Session => "💾",
             Self::Bell => "🔔",
             Self::Gear => "⚙",
-            Self::Update => "🔄",
             Self::Lock => "🔒",
             Self::More => "…",
-            Self::File => "🗋",
-            Self::Text => "📝",
             Self::Palette => "🎨",
-            Self::Plus => "+",
         }
     }
 }
@@ -673,7 +657,6 @@ pub(crate) fn tiles<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// A section of a subpage: a strong title, an optional line of explanation and the rows in a
 /// card below it.
-#[allow(dead_code, reason = "for subpages with several sections")]
 pub(crate) fn section<R>(ui: &mut Ui, title: &str, intro: Option<&str>, body: impl FnOnce(&mut Ui) -> R) -> R {
     section_title(ui, None, title, intro);
     card(ui, body)
