@@ -4,12 +4,14 @@
 //! "Retry now". The words come from `tessera-rgb` ([`tessera_rgb::DeviceStatus::summary`]), so
 //! the settings app and `tesserac fx rgb-status` say the same.
 //!
-//! Only the theme's status colours and weak text are used; the layout is the caller's.
+//! Only the theme's status colours and secondary text are used; the layout is the caller's (the
+//! tiles of the Devices page show the dot and the words, a device's subpage the whole panel).
 
 use eframe::egui::{self, Color32, RichText, Stroke, Ui};
 use tessera_config::fx::RgbBackend;
 use tessera_rgb::{Level, Summary};
 
+use super::theme;
 use super::widgets::{self, Action, Ctx};
 use crate::device_layout::LiveDevice;
 use crate::worker::Job;
@@ -99,44 +101,52 @@ pub(crate) fn tooltip(name: &str, backend: RgbBackend, live: Option<&LiveDevice>
     text
 }
 
-/// The status line of a device on the Lighting tab: the dot and the status in words (click for
-/// the details) and, while the device has a problem, "Retry now".
-pub(crate) fn row(ui: &mut Ui, ctx: &mut Ctx<'_>, salt: impl std::hash::Hash, live: Option<&LiveDevice>, now: u64) {
+/// What a device without a reported status says.
+pub(crate) const NO_STATUS: &str = "No status: the FX service does not run, or RGB is disabled";
+
+/// The sign and colour of a device's status for the summary on its tile (the secondary colour
+/// while it connects or is disabled).
+pub(crate) fn mark(live: &LiveDevice, now: u64) -> (&'static str, Color32) {
+    let level = live.summary(now).level;
+    (sign(level), color(level).unwrap_or_else(|| theme::palette().weak))
+}
+
+/// The status of a device on its subpage: the dot and the status in words with where the cause
+/// lies, "Retry now" while the device has a problem, and the details below it (the error in
+/// normal text, what to check and the timing in the secondary colour).
+pub(crate) fn panel(ui: &mut Ui, ctx: &mut Ctx<'_>, live: Option<&LiveDevice>, now: u64) {
+    let weak = theme::palette().weak;
     let Some(live) = live else {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("○").weak());
-            ui.label(RichText::new("No status: the FX service does not run, or RGB is disabled").weak());
+            ui.label(RichText::new(sign(Level::Pending)).color(weak));
+            ui.label(RichText::new(NO_STATUS).color(weak));
         });
         return;
     };
     let summary = live.summary(now);
-    let id = ui.make_persistent_id(("rgb-status", salt));
-    let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
-    state
-        .show_header(ui, |ui| {
-            ui.label(styled(sign(summary.level), summary.level));
-            ui.label(styled(summary.title, summary.level).strong());
-            if let Some(cause) = summary.cause {
-                ui.label(RichText::new(format!("· {}", cause.label())).weak());
-            }
-            if live.can_retry() {
-                let retry = ui.small_button("Retry now").on_hover_text(
+    ui.horizontal(|ui| {
+        ui.label(styled(sign(summary.level), summary.level));
+        ui.label(styled(summary.title, summary.level).strong());
+        if let Some(cause) = summary.cause {
+            ui.label(RichText::new(format!("· {}", cause.label())).color(weak));
+        }
+        if live.can_retry() {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let retry = ui.button("Retry now").on_hover_text(
                     "Try to connect again at once instead of waiting for the next attempt (a working connection is \
                      opened anew)",
                 );
                 if retry.clicked() {
                     ctx.act(Action::Job(Job::RgbRetry { device: Some(live.name.clone()) }));
                 }
-            }
-        })
-        .body(|ui| {
-            for (i, line) in details(live, now).into_iter().enumerate() {
-                // The error itself in normal text, the rest weak.
-                let text =
-                    if i == 0 && live.error.is_some() { RichText::new(line) } else { RichText::new(line).weak() };
-                ui.add(egui::Label::new(text).wrap());
-            }
-        });
+            });
+        }
+    });
+    for (i, line) in details(live, now).into_iter().enumerate() {
+        // The error itself in normal text, the rest in the secondary colour.
+        let text = if i == 0 && live.error.is_some() { RichText::new(line) } else { RichText::new(line).color(weak) };
+        ui.add(egui::Label::new(text).wrap());
+    }
 }
 
 /// A small dot in the colour of the device's status at `centre` on the canvas (nothing while
@@ -144,7 +154,8 @@ pub(crate) fn row(ui: &mut Ui, ctx: &mut Ctx<'_>, salt: impl std::hash::Hash, li
 pub(crate) fn canvas_dot(painter: &egui::Painter, centre: egui::Pos2, live: Option<&LiveDevice>, now: u64) {
     let Some(level) = live.map(|l| l.summary(now).level) else { return };
     if let Some(c) = color(level).filter(|_| level != Level::Ok) {
-        painter.circle(centre, 4.0, c, Stroke::new(1.0_f32, Color32::from_black_alpha(140)));
+        // Ringed in the page colour, so that it stands out on the live colours.
+        painter.circle(centre, 4.0, c, Stroke::new(1.5_f32, theme::palette().bg));
     }
 }
 
@@ -194,10 +205,10 @@ mod tests {
         assert!(tooltip("Regal", RgbBackend::Wled, None, now).contains("Not reported by the FX service"));
     }
 
-    /// The Lighting tab shows each device's status under its title, and "Retry now" asks the FX
-    /// service to try again.
+    /// A device's subpage shows its status with the details and "Retry now", which asks the FX
+    /// service to try that device again; a device the FX service does not report says so.
     #[test]
-    fn the_lighting_tab_shows_the_status_and_retries() {
+    fn the_device_subpage_shows_the_status_and_retries() {
         use crate::device_layout::{Fetched, LiveData};
         use crate::ui::test_support::{click, doc, frame, render, shapes, shows, shows_part};
         use crate::ui::widgets::{Live, UiState};
@@ -215,12 +226,17 @@ mod tests {
         let text = "[[rgb.devices]]\nname = \"Cooler\"\nbackend = \"corsair-hydro\"\n\
                     [[rgb.devices]]\nname = \"Strip\"\nbackend = \"wled\"\nhost = \"10.0.0.2\"\n";
         let mut d = doc(text);
-        let mut state = UiState::default();
-        let texts = render(&mut d, &mut state, &live, super::super::device_layout::lighting_devices);
+        let open = |i: usize| UiState {
+            sub: Some(crate::ui::pages::Sub::item("device", i.to_string())),
+            ..UiState::default()
+        };
+        let texts = render(&mut d, &mut open(0), &live, super::super::fx::devices);
         assert!(shows(&texts, "Not found") && shows(&texts, "Retry now"), "{texts:?}");
         assert!(shows_part(&texts, "the device or its settings – not Tessera"), "{texts:?}");
+        assert!(shows(&texts, "no Corsair cooler found"), "the error itself: {texts:?}");
         // The FX service does not report the second one (yet).
-        assert!(shows_part(&texts, "No status: the FX service does not run"), "{texts:?}");
+        let texts = render(&mut d, &mut open(1), &live, super::super::fx::devices);
+        assert!(shows(&texts, NO_STATUS) && !shows(&texts, "Retry now"), "{texts:?}");
 
         // A click on "Retry now" queues the retry of that device.
         let egui_ctx = egui::Context::default();
@@ -232,7 +248,7 @@ mod tests {
                     Some(Fetched { live: Ok(l), .. }) => l.devices.first(),
                     _ => None,
                 };
-                row(ui, &mut ctx, 0, device, 0);
+                panel(ui, &mut ctx, device, 0);
             })
         };
         let output = draw(Vec::new());

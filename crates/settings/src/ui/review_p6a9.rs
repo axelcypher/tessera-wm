@@ -43,7 +43,12 @@ fn a_value_out_of_range_is_reported_once() {
 fn a_zone_in_another_spelling_is_shown_as_its_zone() {
     let text = "[[rgb.devices]]\nname = \"board\"\nbackend = \"gigabyte-fusion2\"\nzone = \"d_led1\"\nled_count = 30\n";
     let mut d = doc(text);
-    let texts = render(&mut d, &mut open_at("rgb.devices[0].zone"), &Live::default(), fx::devices);
+    let texts = render(
+        &mut d,
+        &mut UiState { sub: Some(pages::Sub::item("device", "0")), ..open_at("rgb.devices[0].zone") },
+        &Live::default(),
+        fx::devices,
+    );
     assert!(shows(&texts, "D_LED1"), "{texts:?}");
     assert!(!d.is_dirty());
     assert!(!shows_part(&texts, s::NOT_LISTED), "a valid zone is called unlisted: {texts:?}");
@@ -55,7 +60,12 @@ fn a_zone_in_another_spelling_is_shown_as_its_zone() {
 #[test]
 fn an_unset_rotation_is_shown_as_zero() {
     let mut d = doc("[[rgb.devices]]\nname = \"strip\"\nbackend = \"wled\"\nhost = \"10.0.0.2\"\n");
-    let texts = render(&mut d, &mut open_at("rgb.devices[0].rotation"), &Live::default(), fx::devices);
+    let texts = render(
+        &mut d,
+        &mut UiState { sub: Some(pages::Sub::item("device", "0")), ..open_at("rgb.devices[0].rotation") },
+        &Live::default(),
+        fx::devices,
+    );
     assert!(shows(&texts, "Rotation"), "{texts:?}");
     assert!(!d.is_dirty());
     assert!(!shows(&texts, "-360.0"), "an unset rotation is shown as -360°: {texts:?}");
@@ -67,7 +77,7 @@ fn an_unset_rotation_is_shown_as_zero() {
 fn switching_the_backend_keeps_the_other_keys() {
     let mut d = doc("[[rgb.devices]]\nname = \"strip\"\nbackend = \"wled\"\nhost = \"10.0.0.2\"\nled_count = 60\n");
     let live = Live::default();
-    let mut state = open_at("rgb.devices[0].backend");
+    let mut state = UiState { sub: Some(pages::Sub::item("device", "0")), ..open_at("rgb.devices[0].backend") };
     {
         let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
         ctx.set(&KeyPath::parse("rgb.devices[0].backend"), Value::String("corsair-hydro".into()));

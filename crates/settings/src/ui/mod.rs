@@ -33,6 +33,7 @@ mod review_p6a9;
 mod review_p7a3;
 #[cfg(test)]
 mod review_p7a4;
+mod rgb_page;
 mod rgb_status;
 mod rules_page;
 mod scene;

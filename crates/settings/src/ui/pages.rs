@@ -285,9 +285,10 @@ impl Page {
             Self::Appearance => APPEARANCE_SUBPAGES,
             Self::Bar => super::bar::SUBPAGES,
             Self::Wallpaper => super::fx::WALLPAPER_SUBPAGES,
-            Self::Rgb | Self::Devices => super::fx::RGB_SUBPAGES,
+            Self::Rgb => super::fx::RGB_SUBPAGES,
             Self::Daemon => DAEMON_SUBPAGES,
-            Self::DeviceLayout | Self::Updates | Self::All | Self::Advanced | Self::Other => &[],
+            // The Devices page has a subpage per device only (`rgb_locate`).
+            Self::Devices | Self::DeviceLayout | Self::Updates | Self::All | Self::Advanced | Self::Other => &[],
         }
     }
 

@@ -1,7 +1,9 @@
-//! The "Device layout" tab of the RGB page: the monitors in their real arrangement and the RGB
+//! The RGB › Device layout page: the monitors in their real arrangement and the RGB
 //! devices on and around them, placed with the mouse. The logic (zoom, hit tests, snapping, the
 //! tables written to the file, the live data) is [`crate::device_layout`]; this module draws
-//! it and turns pointer input into its edits.
+//! it and turns pointer input into its edits. The editor of one device on its subpage of the
+//! Devices page ([`device_editor`]) and the "New device" row ([`new_device`]) are here as well:
+//! they share the backend fields, the QMK file dialog and the status polling with the canvas.
 //!
 //! Every drag is one undo step of its own ([`layout::DeviceEdit`]): the open step ends when it
 //! starts, while it lasts the device's table in `rgb.devices` is replaced (consecutive edits of
@@ -27,6 +29,7 @@ use crate::keypath::KeyPath;
 use crate::worker::Job;
 
 use super::generic;
+use super::kit;
 use super::rgb_status;
 use super::theme;
 use super::widgets::{self, Action, Ctx};
@@ -35,6 +38,11 @@ use super::widgets::{self, Action, Ctx};
 const CANVAS_HEIGHT: f32 = 460.0;
 /// Width of the device list beside the canvas.
 const LIST_WIDTH: f32 = 230.0;
+/// What the card of the device list takes of the canvas height (its margins and edge), so that
+/// the list is as high as the canvas.
+const LIST_INSET: f32 = 2.0 * 6.0 + 2.0;
+/// The title above the inspector of the selected device.
+const SELECTED_TITLE: &str = "Selected device";
 /// Margin around the content when the view is fitted.
 const FIT_MARGIN: f32 = 28.0;
 /// Radius of the handles in points.
@@ -50,7 +58,7 @@ const LIVE_POLL: Duration = Duration::from_secs(1);
 /// time between two requests for the window manager's monitors while its snapshot does not fit
 /// the FX service's monitors.
 const IDLE_POLL: Duration = Duration::from_secs(5);
-/// How often the Lighting tab asks the FX service for the device status (while the window has
+/// How often the Devices page asks the FX service for the device status (while the window has
 /// the focus).
 const STATUS_POLL: Duration = Duration::from_secs(3);
 /// The grid sizes to choose from, in desktop pixels.
@@ -109,7 +117,7 @@ pub(crate) struct DeviceLayoutEditor {
     /// A file dialog for a QMK layout file that is open: the key it fills in and where its
     /// answer arrives.
     picking: Option<(KeyPath, PickedFile)>,
-    /// The backend chosen in the "New device" row of the Lighting tab.
+    /// The backend chosen in the "New device" row of the Devices page.
     new_backend: RgbBackend,
     /// The name typed into the "New device" row.
     new_name: String,
@@ -154,6 +162,11 @@ impl DeviceLayoutEditor {
     /// Asks the FX service again on the next frame (after "Retry now").
     pub(crate) fn ask_soon(&mut self) {
         self.polled = None;
+    }
+
+    /// Selects the device `index` of `rgb.devices` (a device's subpage opens the canvas with it).
+    pub(crate) fn select(&mut self, index: usize) {
+        self.selected = Some(index);
     }
 }
 
@@ -297,24 +310,25 @@ fn body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
         ed.selected = None;
     }
 
-    widgets::hint(
+    widgets::help_line(
         ui,
         "Place your devices where they are in front of you: on, beside or below the monitors. Every LED takes \
          the colour the effect or the wallpaper has at its place, so that the lighting continues the picture \
          beyond the screens.",
     );
+    ui.add_space(theme::GAP_L);
     toolbar(ui, ed, &scene, fetched.as_ref());
     ui.add_space(theme::GAP_S);
     ui.horizontal_top(|ui| {
         ui.allocate_ui(Vec2::new(LIST_WIDTH, CANVAS_HEIGHT), |ui| {
             ui.set_width(LIST_WIDTH);
-            device_list(ui, ctx, ed, &scene);
+            kit::card(ui, |ui| device_list(ui, ctx, ed, &scene));
         });
         canvas(ui, ctx, ed, &scene);
     });
-    ui.add_space(theme::GAP_M);
+    kit::section_title(ui, None, SELECTED_TITLE, None);
     match ed.selected.and_then(|i| scene.item(i)) {
-        Some(item) => inspector(ui, ctx, &scene, item, &mut ed.picking),
+        Some(item) => kit::card(ui, |ui| inspector(ui, ctx, &scene, item, &mut ed.picking)),
         None => {
             widgets::hint(ui, "Select a device (in the list or on the canvas) to set its exact place, size and shape.")
         }
@@ -394,7 +408,8 @@ fn device_tooltip(item: &Item, live: Option<&LiveDevice>) -> String {
 }
 
 fn device_list(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>) {
-    egui::ScrollArea::vertical().id_salt("device-layout-list").max_height(CANVAS_HEIGHT).show(ui, |ui| {
+    ui.set_min_height(CANVAS_HEIGHT - LIST_INSET);
+    egui::ScrollArea::vertical().id_salt("device-layout-list").max_height(CANVAS_HEIGHT - LIST_INSET).show(ui, |ui| {
         ui.label(RichText::new("On the canvas").strong());
         let placed: Vec<&Item> = scene.items.iter().filter(|i| i.on_desktop()).collect();
         if placed.is_empty() {
@@ -720,19 +735,19 @@ fn canvas(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &S
     ed.view = Some(view);
 
     // ---- drawing ----------------------------------------------------------------------------
+    // The monochrome palette: the canvas like a card, the monitors in the page colour with a
+    // light edge, the devices and their names in the text colour, the selection in the accent.
     let painter = ui.painter_at(rect);
-    let visuals = ui.visuals().clone();
-    painter.rect_filled(rect, 4.0, visuals.extreme_bg_color);
+    let p = theme::palette();
+    painter.rect(rect, theme::RADIUS, p.surface, Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
     draw_grid(&painter, ed, &view, rect);
-    let text = visuals.text_color();
-    let weak = visuals.weak_text_color();
-    let accent = visuals.selection.stroke.color;
+    let (text, weak, accent) = (p.text, p.weak, p.accent_fg);
     for m in &scene.monitors {
         let r = Rect::from_min_max(
             screen(&view, origin, [m.rect.x, m.rect.y]),
             screen(&view, origin, [m.rect.right(), m.rect.bottom()]),
         );
-        painter.rect(r, 2.0, visuals.faint_bg_color, Stroke::new(1.5_f32, weak), egui::StrokeKind::Inside);
+        painter.rect(r, 2.0, p.bg, Stroke::new(1.5_f32, weak), egui::StrokeKind::Inside);
         let mut label = format!("{}  {}\n{} × {}", m.index, m.name, m.rect.width, m.rect.height);
         if m.primary {
             label.push_str("  · primary");
@@ -800,7 +815,7 @@ fn draw_grid(painter: &egui::Painter, ed: &DeviceLayoutEditor, view: &View, rect
             return;
         }
     }
-    let stroke = Stroke::new(1.0_f32, painter.ctx().style().visuals.weak_text_color().gamma_multiply(0.18));
+    let stroke = Stroke::new(1.0_f32, theme::palette().border);
     let top_left = view.to_desktop([rect.min.x, rect.min.y], [rect.min.x, rect.min.y]);
     let bottom_right = view.to_desktop([rect.min.x, rect.min.y], [rect.max.x, rect.max.y]);
     let mut x = (top_left[0] / step).floor() * step;
@@ -889,15 +904,14 @@ fn draw_device(
     }
     let top_left =
         corners.iter().fold(Pos2::new(f32::INFINITY, f32::INFINITY), |a, c| Pos2::new(a.x.min(c.x), a.y.min(c.y)));
-    painter.text(
-        top_left + Vec2::new(0.0, -2.0),
-        Align2::LEFT_BOTTOM,
-        &item.device.name,
-        FontId::proportional(12.0),
-        outline,
-    );
+    // The name on a plate in the page colour, readable over the live colours and the monitors.
+    let galley = painter.layout_no_wrap(item.device.name.clone(), FontId::proportional(12.0), text);
+    let at = top_left + Vec2::new(0.0, -2.0 - galley.size().y);
+    let plate = Rect::from_min_size(at, galley.size()).expand2(Vec2::new(3.0, 1.0));
+    painter.rect_filled(plate, 3.0, theme::palette().bg.gamma_multiply(0.85));
+    painter.galley(at, galley, text);
     // A device with a problem shows it on the canvas too (details in the list's tooltip).
-    rgb_status::canvas_dot(painter, top_left + Vec2::new(-7.0, -9.0), live, tessera_rgb::now_ms());
+    rgb_status::canvas_dot(painter, top_left + Vec2::new(-10.0, -9.0), live, tessera_rgb::now_ms());
 }
 
 fn draw_handles(
@@ -910,22 +924,18 @@ fn draw_handles(
 ) {
     let rect = item.rect(legacy);
     let stroke = Stroke::new(1.5_f32, accent);
+    // Handles in the page colour with an edge in the accent (light on dark, dark on light).
+    let fill = theme::palette().bg;
     for c in rect.rotated_corners(item.rotation()) {
         let s = screen(view, origin, c);
-        painter.rect(
-            Rect::from_center_size(s, Vec2::splat(HANDLE * 2.0)),
-            1.0,
-            Color32::WHITE,
-            stroke,
-            egui::StrokeKind::Middle,
-        );
+        painter.rect(Rect::from_center_size(s, Vec2::splat(HANDLE * 2.0)), 1.0, fill, stroke, egui::StrokeKind::Middle);
     }
     let center = rect.center();
     let top = tessera_config::desktop_space::rotate_point([center[0], rect.y], center, item.rotation());
     let handle = layout::rotation_handle(&rect, item.rotation(), view.px(ROTATE_DISTANCE));
     let (a, b) = (screen(view, origin, top), screen(view, origin, handle));
     painter.line_segment([a, b], stroke);
-    painter.circle(b, HANDLE + 1.0, Color32::WHITE, stroke);
+    painter.circle(b, HANDLE + 1.0, fill, stroke);
 }
 
 /// One labelled row of the inspector.
@@ -995,7 +1005,7 @@ const SHAPES: [(LedLayout, &str, &str); 8] = [
     (
         LedLayout::Custom,
         "Custom positions",
-        "The positions listed in leds = [[x, y], …] (edit them on the Lighting tab)",
+        "The positions listed in leds = [[x, y], …] (edit them on the device's page under Devices)",
     ),
 ];
 
@@ -1062,7 +1072,7 @@ fn inspector(
         }
     });
     // Placed devices: where they are, their size, rotation and LED shape. Every device: the fields
-    // of its backend, like the Lighting tab shows them.
+    // of its backend, like its subpage on the Devices page shows them.
     let placed = item.on_desktop().then(|| item.rect(&scene.legacy));
     match placed {
         None => {
@@ -1098,7 +1108,7 @@ fn inspector(
             if let Some(rect) = placed {
                 geometry_rows(ui, ctx, &path, item, rect);
             }
-            device_rows(ui, ctx, &path, item, picking);
+            device_rows(ui, ctx, &path, (item.device.backend, &device_fields(item)), picking);
         });
         // Keys of another backend (or LED layout) that are set: why they do nothing, and Remove.
         generic::unused_set_fields(ui, ctx, &path);
@@ -1191,11 +1201,17 @@ fn geometry_rows(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, item: &Item, re
 
 /// The keys of [`tessera_config::fx::RGB_BACKEND_KEYS`] the inspector shows for a device: those its
 /// backend reads and that apply to it ([`crate::choices::rgb_device_fields`]: no LED count for a
-/// fixed zone of a Fusion 2 board), in the backend's order. The generic editor of the Lighting
-/// tab shows the same ones.
+/// fixed zone of a Fusion 2 board), in the backend's order. A device's subpage on the Devices
+/// page shows the same ones.
 fn device_fields(item: &Item) -> Vec<&'static str> {
-    let unused = crate::choices::rgb_device_fields(&item.table);
-    item.device.backend.fields().iter().copied().filter(|k| !unused.iter().any(|u| u.key == *k)).collect()
+    backend_keys(item.device.backend, &item.table)
+}
+
+/// The keys of [`tessera_config::fx::RGB_BACKEND_KEYS`] that `backend` reads and that apply to
+/// the device `table`, in the backend's order (see [`device_fields`]).
+fn backend_keys(backend: RgbBackend, table: &Table) -> Vec<&'static str> {
+    let unused = crate::choices::rgb_device_fields(table);
+    backend.fields().iter().copied().filter(|k| !unused.iter().any(|u| u.key == *k)).collect()
 }
 
 /// The label and the help line of a backend key in the inspector, in the words of the backend.
@@ -1242,13 +1258,13 @@ fn device_rows(
     ui: &mut Ui,
     ctx: &mut Ctx<'_>,
     path: &KeyPath,
-    item: &Item,
+    (backend, keys): (RgbBackend, &[&'static str]),
     picking: &mut Option<(KeyPath, PickedFile)>,
 ) {
     let schema = ctx.doc.schema_arc();
-    for key in device_fields(item) {
+    for &key in keys {
         let p = path.key(key);
-        let (label, help) = field_text(item.device.backend, key);
+        let (label, help) = field_text(backend, key);
         row(ui, ctx, &p, label, help, |ui, ctx| {
             if key == "layout_file" {
                 layout_file_editor(ui, ctx, &p, picking);
@@ -1309,8 +1325,8 @@ fn take_picked_file(ui: &Ui, ctx: &mut Ctx<'_>, picking: &mut Option<(KeyPath, P
     }
 }
 
-/// What a backend is for, in the "New device" row.
-const fn backend_hint(backend: RgbBackend) -> &'static str {
+/// What a backend is for (the "New device" row, the description of a device's subpage).
+pub(crate) const fn backend_hint(backend: RgbBackend) -> &'static str {
     match backend {
         RgbBackend::Openrgb => "A device of an OpenRGB server: RAM, graphics cards and hundreds of others",
         RgbBackend::Wled => "A WLED controller in the network (LED strips)",
@@ -1327,9 +1343,9 @@ const fn backend_hint(backend: RgbBackend) -> &'static str {
     }
 }
 
-/// Asks the FX service for the device status while the Lighting tab is shown (`devices`: the
+/// Asks the FX service for the device status while the Devices page is shown (`devices`: the
 /// file has RGB devices) and the window has the focus: when nothing was asked yet, then every
-/// [`STATUS_POLL`] (the Device layout tab asks on its own schedule; both share the time asked).
+/// [`STATUS_POLL`] (the Device layout page asks on its own schedule; both share the time asked).
 fn poll_status(ui: &Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, devices: bool) {
     if !devices {
         return;
@@ -1350,72 +1366,107 @@ fn poll_status(ui: &Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, devices:
     }
 }
 
-/// The devices of `[[rgb.devices]]` on the Lighting tab: each with the fields of its backend (the
-/// generic editor, a QMK layout file with **Browse…**) and a "⋯" menu, and the "New device" row,
-/// which asks for the backend first.
-pub(crate) fn lighting_devices(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+/// What the Devices page (and each device's subpage) does every frame: it takes the answer of
+/// an open file dialog (the QMK layout file) and asks the FX service for the device status.
+pub(crate) fn poll_devices(ui: &Ui, ctx: &mut Ctx<'_>) {
     let mut ed = std::mem::take(&mut ctx.state.device_layout);
-    lighting_devices_body(ui, ctx, &mut ed);
+    take_picked_file(ui, ctx, &mut ed.picking);
+    let devices = !ctx.doc.own_items(&KeyPath::parse("rgb.devices")).is_empty();
+    poll_status(ui, ctx, &mut ed, devices);
     ctx.state.device_layout = ed;
 }
 
-fn lighting_devices_body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
+/// The keys of a device every backend reads, in the card "Device" of its subpage.
+const DEVICE_KEYS: [&str; 3] = ["name", "backend", "enabled"];
+/// The colour calibration of a device, in the card "Colour".
+const COLOUR_KEYS: [&str; 3] = ["brightness", "gamma", "white_point"];
+
+/// The status a device of the file has in the FX service's last answer (`None`: not reported,
+/// or the FX service does not run).
+pub(crate) fn live_device(ctx: &Ctx<'_>, device: &Value) -> Option<LiveDevice> {
+    let name = device.get("name").and_then(Value::as_str).unwrap_or_default();
+    let backend = device.get("backend").and_then(Value::as_str).and_then(RgbBackend::from_name)?;
+    match &ctx.live.rgb {
+        Some(Fetched { live: Ok(l), .. }) => l.device(name, backend).cloned(),
+        _ => None,
+    }
+}
+
+/// The editor of the device `index` of `rgb.devices` on its subpage of the Devices page: its
+/// status (with "Retry now"), its name and backend, the fields of its backend (with the choices
+/// of the OpenRGB controllers and the USB devices, and **Browse…** for a QMK layout file), the
+/// LED layout and placement, the colour calibration and the keys that are set but not used.
+pub(crate) fn device_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, index: usize) {
+    let mut ed = std::mem::take(&mut ctx.state.device_layout);
+    device_editor_body(ui, ctx, &mut ed, index);
+    ctx.state.device_layout = ed;
+}
+
+fn device_editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, index: usize) {
     let list = KeyPath::parse("rgb.devices");
-    take_picked_file(ui, ctx, &mut ed.picking);
-    poll_status(ui, ctx, ed, !ctx.doc.own_items(&list).is_empty());
-    let now = tessera_rgb::now_ms();
-    widgets::section_title_at(
-        ui,
-        Some((&mut *ctx, &list)),
-        "Devices",
-        Some("Each device shows the fields of its backend. Place the devices on the Device layout tab."),
-    );
-    let own = ctx.doc.own_items(&list);
-    let len = own.len();
+    let path = list.index(index);
+    let Some(element) = ctx.doc.own_items(&list).get(index).cloned() else { return };
+    let table = element.as_table().cloned().unwrap_or_default();
+    let backend = table.get("backend").and_then(Value::as_str).and_then(RgbBackend::from_name);
+    let live = live_device(ctx, &element);
+    kit::section(ui, "Status", None, |ui| rgb_status::panel(ui, ctx, live.as_ref(), tessera_rgb::now_ms()));
     let locked = ctx.locked(&list);
-    for (i, element) in own.iter().enumerate() {
-        let p = list.index(i);
-        let backend = element.get("backend").and_then(Value::as_str).and_then(RgbBackend::from_name);
-        let mut text = generic::element_title(element, i);
-        if let Some(b) = backend {
-            text.push_str(&format!(" ({})", b.label()));
-        }
-        let title = widgets::marked(RichText::new(text), ctx.doc.worst_under(&p));
-        let picking = &mut ed.picking;
-        let op = generic::collapsing_with_menu(
+    ui.add_enabled_ui(!locked, |ui| {
+        kit::section_at(ui, ctx, &path, "Device", None, |ui, ctx| generic::fields(ui, ctx, &path, &DEVICE_KEYS));
+        kit::section(ui, "Connection", Some("How Tessera finds the device and talks to it."), |ui| match backend {
+            Some(b) => {
+                let keys = backend_keys(b, &table);
+                if keys.is_empty() {
+                    widgets::hint(ui, "This device needs nothing else.");
+                } else {
+                    widgets::grid(ui, (&path, "connection"), |ui| {
+                        device_rows(ui, ctx, &path, (b, &keys), &mut ed.picking);
+                    });
+                }
+            }
+            None => widgets::hint(ui, "Choose the backend above: it decides what is asked here."),
+        });
+        let mut skip: Vec<&str> = DEVICE_KEYS.to_vec();
+        skip.extend(tessera_config::fx::RGB_BACKEND_KEYS);
+        skip.extend(COLOUR_KEYS);
+        let keys = generic::section_keys(ctx, &path, &skip);
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+        kit::section(
             ui,
-            ctx,
-            &p,
-            title,
-            false,
-            |ui, _| ui.add_enabled_ui(!locked, |ui| widgets::element_menu(ui, i, len)).inner,
-            |ui, ctx| {
-                ui.add_enabled_ui(!locked, |ui| {
-                    let qmk = backend.is_some_and(|b| b.uses("layout_file"));
-                    generic::section(ui, ctx, &p, if qmk { &["layout_file"] } else { &[] });
-                    if qmk {
-                        let f = p.key("layout_file");
-                        let (label, help) = field_text(RgbBackend::Qmk, "layout_file");
-                        widgets::grid(ui, (&f, "layout-file"), |ui| {
-                            row(ui, ctx, &f, label, help, |ui, ctx| layout_file_editor(ui, ctx, &f, picking));
-                        });
-                    }
-                });
+            "LEDs and placement",
+            Some("How the LEDs are spread over the device and where it is. Placing it is easier on the canvas."),
+            |ui| {
+                generic::fields(ui, ctx, &path, &keys);
+                ui.add_space(theme::GAP_S);
+                if kit::link(ui, "Place it on the Device layout page").clicked() {
+                    ed.select(index);
+                    ctx.act(Action::Open(super::pages::Page::DeviceLayout, None));
+                }
             },
         );
-        let name = element.get("name").and_then(Value::as_str).unwrap_or_default();
-        let live = backend.and_then(|b| match &ctx.live.rgb {
-            Some(Fetched { live: Ok(l), .. }) => l.device(name, b).cloned(),
-            _ => None,
-        });
-        ui.indent(("rgb-device-status", i), |ui| rgb_status::row(ui, ctx, i, live.as_ref(), now));
-        if let Some(op) = op {
-            widgets::apply_element_op(ctx, &list, i, op);
-        }
-    }
-    ui.add_enabled_ui(!locked, |ui| {
-        ui.horizontal(|ui| {
-            ui.label("New device:");
+        kit::section(ui, "Colour", None, |ui| generic::fields(ui, ctx, &path, &COLOUR_KEYS));
+        // Keys of another backend (or LED layout) that are set: why they do nothing, and Remove.
+        generic::unused_set_fields(ui, ctx, &path);
+    });
+}
+
+/// The "New device" row of the Devices page: the backend first (with what it is for), then a
+/// name, then **Add device**. Returns the index of the device added.
+pub(crate) fn new_device(ui: &mut Ui, ctx: &mut Ctx<'_>) -> Option<usize> {
+    let mut ed = std::mem::take(&mut ctx.state.device_layout);
+    let added = new_device_row(ui, ctx, &mut ed);
+    ctx.state.device_layout = ed;
+    added
+}
+
+fn new_device_row(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) -> Option<usize> {
+    let list = KeyPath::parse("rgb.devices");
+    let own = ctx.doc.own_items(&list);
+    let len = own.len();
+    let mut added = None;
+    ui.add_enabled_ui(!ctx.locked(&list), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Backend");
             widgets::combo("rgb-new-device-backend").selected_text(ed.new_backend.label()).width(170.0).show_ui(
                 ui,
                 |ui| {
@@ -1424,23 +1475,22 @@ fn lighting_devices_body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEd
                     }
                 },
             );
+            ui.label("Name");
             let field = widgets::field(&mut ed.new_name).hint_text(ed.new_backend.label()).desired_width(160.0);
-            ui.add(field).on_hover_text("The device's name (shown in the list and the status)");
-            let add = ui
-                .button("Add device")
-                .on_hover_text("Adds the device; set its fields above and place it on the Device layout tab.");
+            ui.add(field).on_hover_text("The device's name (shown on its tile and in the status)");
+            let add = ui.button("Add device").on_hover_text("Adds the device and opens it, to set its fields.");
             if add.clicked() {
                 let table = layout::configured_device(&ed.new_name, ed.new_backend, &layout::items(&own));
                 ctx.doc.end_edit();
                 ctx.insert(&list, len, Value::Table(table));
                 ctx.doc.end_edit();
                 ed.new_name.clear();
-                // The new device opens (and is scrolled to).
-                ctx.state.highlight = Some(list.index(len));
+                added = Some(len);
             }
         });
+        widgets::help_line(ui, backend_hint(ed.new_backend));
     });
-    widgets::appended_note(ui, ctx, &list, |v| generic::element_title(v, 0));
+    added
 }
 
 #[cfg(test)]
@@ -1451,7 +1501,7 @@ mod tests {
 
     use super::*;
     use crate::choices::UsbChoice;
-    use crate::ui::test_support::{doc, render, shows, shows_part};
+    use crate::ui::test_support::{doc, render, shows};
     use crate::ui::widgets::{Live, UiState};
 
     /// The inspector of the device `index` of `text`, drawn with `live`: its texts.
@@ -1471,7 +1521,7 @@ mod tests {
     }
 
     /// The inspector shows the fields of the device's backend and no others, like the generic
-    /// editor of the Lighting tab (and the Fusion 2 LED count only for an LED strip header).
+    /// device's subpage (and the Fusion 2 LED count only for an LED strip header).
     #[test]
     fn the_inspector_shows_only_the_fields_of_the_backend() {
         let live = Live::default();
@@ -1562,9 +1612,15 @@ mod tests {
         });
         assert!(picking.borrow().is_none());
         assert_eq!(d.user_value(&key).and_then(Value::as_str), Some("C:\\qmk\\keyboard.json"));
-        // The Lighting tab lists the devices with their backend and the "New device" row.
-        let texts = render(&mut d, &mut UiState::default(), &Live::default(), lighting_devices);
-        assert!(shows(&texts, "1: kbd (QMK)") && shows_part(&texts, "New device"), "{texts:?}");
+        // The device's subpage shows the layout file with Browse…; the "New device" row asks for
+        // the backend first.
+        let texts = render(&mut d, &mut UiState::default(), &Live::default(), |ui, ctx| device_editor(ui, ctx, 0));
+        assert!(shows(&texts, "Layout file") && shows(&texts, "Browse…"), "{texts:?}");
+        assert!(shows(&texts, "C:\\qmk\\keyboard.json"), "{texts:?}");
+        let texts = render(&mut d, &mut UiState::default(), &Live::default(), |ui, ctx| {
+            let _ = new_device(ui, ctx);
+        });
+        assert!(shows(&texts, "Backend") && shows(&texts, "Add device"), "{texts:?}");
     }
 
     fn monitor(id: &str, x: f32) -> Monitor {

@@ -16,23 +16,8 @@ use crate::worker::Job;
 use super::generic;
 use super::widgets::{self, Action, Ctx};
 
-/// The subpages of the RGB pages (Lighting, Devices) of which there is only one, with the settings they show (see
-/// [`super::pages::SubDef`]).
-pub(crate) const RGB_SUBPAGES: &[super::pages::SubDef] = &[];
-
-/// The subpage of the RGB pages (Lighting, Devices) that shows `path`, for subpages of list elements (`None`: the static
-/// subpages decide, see [`super::pages::Page::locate`]).
-pub(crate) fn rgb_locate(path: &KeyPath, doc: &crate::document::Document) -> Option<super::pages::Sub> {
-    let _ = (path, doc);
-    None
-}
-
-/// The title of a subpage of the RGB pages (Lighting, Devices) that shows a list element (`None`: the title of its
-/// [`super::pages::SubDef`]).
-pub(crate) fn rgb_sub_title(sub: &super::pages::Sub, doc: &crate::document::Document) -> Option<String> {
-    let _ = (sub, doc);
-    None
-}
+// The RGB pages live in `rgb_page`; their paths here stay as the other modules know them.
+pub(crate) use super::rgb_page::{RGB_SUBPAGES, device_layout, devices, rgb, rgb_locate, rgb_sub_title};
 
 /// The id of the Wallpaper page's subpage with the desktop icons (`[desktop_icons]`).
 pub(crate) const WALLPAPER_ICONS: &str = "desktop-icons";
@@ -118,7 +103,7 @@ pub(crate) fn wallpaper_sub_title(sub: &super::pages::Sub, doc: &crate::document
 }
 
 /// Asks for the package lists (once per visit of the page).
-fn request_packages(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+pub(crate) fn request_packages(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     ui.horizontal(|ui| {
         let source = if ctx.live.packages.from_service {
             "Packages as reported by the running FX service."
@@ -834,83 +819,6 @@ fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Packa
     );
 }
 
-pub(crate) fn rgb(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::page_title(
-        ui,
-        s::PAGE_RGB,
-        Some("RGB devices (OpenRGB, WLED, QMK, Roccat, Corsair, …), their effect and where they are. See docs/rgb.md."),
-    );
-    request_packages(ui, ctx);
-    let rgb = KeyPath::parse("rgb");
-    request_controllers(ctx, &rgb);
-    let effects = ctx.live.packages.effects.clone();
-    generic::fields(ui, ctx, &rgb, &["enabled", "source"]);
-    // The effect and its parameters only where they apply (`source = "effect"`).
-    let unused = crate::choices::unused_fields(&rgb, ctx.doc.effective_value(&rgb));
-    if unused.iter().any(|u| u.key == "effect") {
-        widgets::hint(ui, "The effect and its parameters apply with the source \"effect\".");
-    } else {
-        widgets::grid(ui, "rgb-effect", |ui| {
-            let p = rgb.key("effect");
-            widgets::row(
-                ui,
-                ctx,
-                &p,
-                "Effect",
-                Some("Effect package used when the source is \"effect\"."),
-                |ui, ctx| {
-                    package_combo(ui, ctx, &p, &effects, &[]);
-                },
-            );
-        });
-        let effect = ctx.value(&rgb.key("effect")).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-        widgets::accordion(ui, format!("Effect parameters ({effect})"), "rgb-effect-params").default_open(true).show(
-            ui,
-            |ui| {
-                let table = rgb.key("effect_params");
-                ui.add_enabled_ui(!ctx.locked(&table), |ui| {
-                    params(ui, ctx, &table, effects.iter().find(|p| p.name == effect))
-                });
-            },
-        );
-    }
-    generic::section(ui, ctx, &rgb, &["enabled", "source", "effect", "effect_params", "devices"]);
-}
-
-/// RGB › Devices: the devices with their backend, LED layout and placement.
-pub(crate) fn devices(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::page_title(ui, s::PAGE_DEVICES, Some("The RGB devices Tessera lights, each with its backend."));
-    let rgb = KeyPath::parse("rgb");
-    request_controllers(ctx, &rgb);
-    super::device_layout::lighting_devices(ui, ctx);
-}
-
-/// RGB › Device layout: the devices on the canvas of the monitors.
-pub(crate) fn device_layout(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::page_title(
-        ui,
-        s::PAGE_DEVICE_LAYOUT,
-        Some("Arrange the devices over the monitors, so that the effects match the wallpaper."),
-    );
-    super::device_layout::editor(ui, ctx);
-}
-
-/// Asks the FX service once for the OpenRGB controllers it found (the `match` of OpenRGB
-/// devices offers them) when a device uses OpenRGB and the Device layout tab did not ask yet.
-fn request_controllers(ctx: &mut Ctx<'_>, rgb: &KeyPath) {
-    let devices = ctx.value(&rgb.key("devices")).and_then(|v| v.as_array().cloned()).unwrap_or_default();
-    let openrgb = devices
-        .iter()
-        .any(|d| d.get("backend").and_then(Value::as_str) == Some(tessera_config::fx::RgbBackend::Openrgb.name()));
-    if openrgb && ctx.live.rgb.is_none() && !ctx.live.rgb_pending && !ctx.state.actions.iter().any(is_preview) {
-        ctx.act(Action::Job(Job::RgbPreview));
-    }
-}
-
-fn is_preview(a: &Action) -> bool {
-    matches!(a, Action::Job(Job::RgbPreview))
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -975,7 +883,8 @@ mod tests {
         let mut state = UiState::default();
         let texts = render(&mut d, &mut wallpaper_sub("wallpaper"), &live, wallpaper);
         assert!(shows(&texts, "speed") || shows(&texts, "Speed"), "{texts:?}");
-        render(&mut d, &mut state, &live, rgb);
+        let mut effect = UiState { sub: Some(super::super::pages::Sub::of("effect")), ..UiState::default() };
+        render(&mut d, &mut effect, &live, rgb);
         render(&mut d, &mut state, &live, super::super::pages::all);
         assert!(!d.is_dirty(), "showing the values changes nothing");
         assert_eq!(d.user_value(&KeyPath::parse("wallpaper.params.neon.speed")).and_then(value::as_f64), Some(5.0));
@@ -1048,25 +957,11 @@ mod tests {
         assert!(!d.is_dirty());
     }
 
-    /// C14/C5: the effect and its parameters only with the source "effect"; a device that uses
-    /// OpenRGB asks the FX service for its controllers once.
+    /// The built-in default of the effect is not "set": nothing is listed as not used (a jump to
+    /// `rgb.fps` opens the section on "All settings"); a set one is, with the reason.
     #[test]
-    fn the_lighting_tab_shows_what_applies() {
+    fn the_effect_default_is_not_listed_as_unused() {
         let live = live();
-        let mut d = doc("[rgb]\nsource = \"wallpaper\"\neffect = \"pulse\"\n");
-        let mut state = UiState::default();
-        let texts = render(&mut d, &mut state, &live, rgb);
-        assert!(!shows_part(&texts, "Effect parameters") && shows_part(&texts, "apply with the source"), "{texts:?}");
-        assert!(state.actions.iter().all(|a| !is_preview(a)), "no OpenRGB device: nothing asked");
-        let mut d = doc("[rgb]\neffect = \"pulse\"\n[[rgb.devices]]\nname = \"ram\"\nbackend = \"openrgb\"\n");
-        let mut state = UiState::default();
-        let texts = render(&mut d, &mut state, &live, rgb);
-        assert!(shows_part(&texts, "Effect parameters (pulse)"), "{texts:?}");
-        assert_eq!(state.actions.iter().filter(|a| is_preview(a)).count(), 1, "asked once");
-        let texts = render(&mut d, &mut UiState::default(), &live, devices);
-        assert!(shows(&texts, "1: ram (OpenRGB)") && shows(&texts, "New device:"), "{texts:?}");
-        // The built-in default of the effect is not "set": nothing is listed as not used.
-        // (A jump to `rgb.fps` opens the section on "All settings".)
         let open = || UiState { highlight: Some(KeyPath::parse("rgb.fps")), ..UiState::default() };
         let mut quiet = doc("[rgb]\nsource = \"screen\"\n");
         let texts = render(&mut quiet, &mut open(), &live, super::super::pages::all);
@@ -1075,11 +970,6 @@ mod tests {
         let texts = render(&mut set, &mut open(), &live, super::super::pages::all);
         assert!(shows(&texts, crate::strings::NOT_USED), "set in the file: listed with the reason: {texts:?}");
         assert!(shows_part(&texts, "Only used with source = \"effect\""), "{texts:?}");
-        let pending = Live { rgb_pending: true, ..live };
-        let mut state = UiState::default();
-        render(&mut d, &mut state, &pending, rgb);
-        assert!(state.actions.iter().all(|a| !is_preview(a)), "not while the Device layout tab asks");
-        assert!(!d.is_dirty());
     }
 
     /// The span selectors show what the file says, in any of its spellings.
@@ -1318,9 +1208,10 @@ mod tests {
         assert!(shows(&texts, "Monitor") && shows(&texts, crate::strings::REQUIRED_MARK), "{texts:?}");
         assert!(!d.is_dirty());
         let mut d = doc("[[rgb.devices]]\nname = \"strip\"\nbackend = \"wled\"\nhost = \"10.0.0.2\"\n");
-        let texts = render(&mut d, &mut state, &Live::default(), rgb);
+        let mut state = UiState { sub: Some(super::super::pages::Sub::item("device", "0")), ..UiState::default() };
+        let texts = render(&mut d, &mut state, &Live::default(), devices);
         let marks = texts.iter().filter(|t| *t == crate::strings::REQUIRED_MARK).count();
-        assert!(marks == 0 || marks == 2, "{marks}: {texts:?}");
+        assert_eq!(marks, 2, "{texts:?}");
         assert!(!d.is_dirty());
     }
 }

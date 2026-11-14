@@ -160,15 +160,22 @@ impl Icon {
 pub(crate) struct Part {
     pub text: String,
     pub unset: bool,
+    /// A sign before the text in a colour of its own (the status of a device: a coloured dot).
+    pub sign: Option<(&'static str, Color32)>,
 }
 
 impl Part {
     pub(crate) fn set(text: impl Into<String>) -> Self {
-        Self { text: text.into(), unset: false }
+        Self { text: text.into(), unset: false, sign: None }
     }
 
     pub(crate) fn unset(text: impl Into<String>) -> Self {
-        Self { text: text.into(), unset: true }
+        Self { text: text.into(), unset: true, sign: None }
+    }
+
+    /// A status: `sign` (a dot) in `color`, then `text` like a value that is set.
+    pub(crate) fn status(sign: &'static str, color: Color32, text: impl Into<String>) -> Self {
+        Self { text: text.into(), unset: false, sign: Some((sign, color)) }
     }
 
     /// The value at `path` for a summary: `set` formats the effective value; when the file does
@@ -560,6 +567,9 @@ fn summary_job(parts: &[Part], width: f32) -> egui::text::LayoutJob {
         if i > 0 {
             job.append(s::SUMMARY_SEPARATOR, 0.0, egui::TextFormat::simple(font.clone(), p.weak));
         }
+        if let Some((sign, color)) = part.sign {
+            job.append(&format!("{sign} "), 0.0, egui::TextFormat::simple(font.clone(), color));
+        }
         let format = if part.unset {
             egui::TextFormat { font_id: font.clone(), color: p.unset, italics: true, ..Default::default() }
         } else {
@@ -754,5 +764,8 @@ mod tests {
         assert_eq!(job.text, "8 px between windows · edge not set");
         assert!(job.sections.iter().any(|s| s.format.italics), "unset parts are italic");
         assert_eq!(job.sections.iter().filter(|s| s.format.italics).count(), 1);
+        let job = summary_job(&[Part::set("WLED"), Part::status("●", Color32::RED, "Not found")], 400.0);
+        assert_eq!(job.text, "WLED · ● Not found");
+        assert!(job.sections.iter().any(|s| s.format.color == Color32::RED), "the sign in its colour");
     }
 }
