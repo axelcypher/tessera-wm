@@ -398,3 +398,30 @@ fn the_mouse_is_taken_over_again_when_the_pc_wakes_up() {
     m.shutdown();
     assert_eq!(mouse.lock().unwrap().ignored, 0);
 }
+
+/// P5v12-N2: a mouse that opens but fails with every LED report (connected, then not
+/// responding, again and again) is one row of failures: the attempts add up and the status keeps
+/// the time the row began, so it turns from "Reconnecting" to the problem after a minute.
+#[test]
+fn a_flapping_connection_is_one_row_of_failures() {
+    let mut bus = SimBus::default();
+    let (mouse, _) = mouse_on(&mut bus, 0x2E27);
+    mouse.lock().unwrap().fail_leds = usize::MAX;
+    let mut m = hid_manager(bus, "roccat", json!({}));
+    let start = std::time::Instant::now();
+    let mut first_since = None;
+    let s = wait_for("a few failed attempts", T, || {
+        m.render(&gradient, 1.0);
+        std::thread::sleep(Duration::from_millis(3));
+        let s = status(&m, "Device");
+        if s.state == ConnectionState::Failed && first_since.is_none() {
+            first_since = s.activity.since;
+        }
+        (s.state == ConnectionState::Failed && s.activity.attempts >= 4).then_some(s)
+    });
+    assert_eq!(s.activity.since, first_since, "the row keeps its start: {:?}", s.activity);
+    assert_eq!(s.problem, Some(crate::Problem::NoReply));
+    // A minute into the row it is shown as the problem, not as a short interruption.
+    let later = crate::now_ms() + crate::RECONNECTING_FOR_MS + 1000;
+    assert_eq!(s.summary(later).level, crate::Level::Error, "{:?} after {:?}", s.summary(later), start.elapsed());
+}

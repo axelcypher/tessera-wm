@@ -253,15 +253,16 @@ impl LiveDevice {
         self.status().summary(now)
     }
 
-    /// Whether "Retry now" makes sense: the device failed or has a problem (not while it is
-    /// disabled or connecting for the first time).
+    /// Whether "Retry now" makes sense: the device has a connection (its status has a time,
+    /// unlike a device left out for its configuration) that failed or has a problem.
     #[must_use]
     pub fn can_retry(&self) -> bool {
-        match self.state.as_str() {
-            "failed" => true,
-            "connected" => self.problem.is_some() || self.error.is_some(),
-            _ => false,
-        }
+        self.activity.since.is_some()
+            && match self.state.as_str() {
+                "failed" => true,
+                "connected" => self.problem.is_some() || self.error.is_some(),
+                _ => false,
+            }
     }
 }
 

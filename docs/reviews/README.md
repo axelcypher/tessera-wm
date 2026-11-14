@@ -62,6 +62,8 @@ abgelegt und begründet die vergebene Note.
 | 5 – Animierte Wallpaper und RGB (Nachprüfung: Härtung der Mock-Tests) | 9 | 9.0 | **bestanden** | [phase-5-attempt-9.md](phase-5-attempt-9.md) |
 | 5 – Animierte Wallpaper und RGB (Nachprüfung: P5v9-N1/N2, OpenRGB-Client) | 10 | 9.1 | **bestanden** | [phase-5-attempt-10.md](phase-5-attempt-10.md) |
 | 5 – Animierte Wallpaper und RGB (Nachprüfung: P5v10-N1 bis N4, gestaffelte Verbindungen) | 11 | 9.1 | **bestanden** | [phase-5-attempt-11.md](phase-5-attempt-11.md) |
+| 5 – Animierte Wallpaper und RGB (Nachtrag: Gerätestatus, Retry, WLED-Erreichbarkeit) | 12 | 8.9 | **bestanden** | [phase-5-attempt-12.md](phase-5-attempt-12.md) |
+| 5 – Animierte Wallpaper und RGB (Nachprüfung: P5v12-M1, N1–N5) | 13 | 9.1 | **bestanden** | [phase-5-attempt-13.md](phase-5-attempt-13.md) |
 | 6 – Einstellungsanwendung | 1 | 7.4 | nicht bestanden | [phase-6-attempt-1.md](phase-6-attempt-1.md) |
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
 | 6 – Einstellungsanwendung | 3 | 8.6 | **bestanden** | [phase-6-attempt-3.md](phase-6-attempt-3.md) |
@@ -130,6 +132,13 @@ abgelegt und begründet die vergebene Note.
 
 ## Offene Punkte (Stand 14.11.2026)
 
+- **Phase 5, Nachtrag Gerätestatus (Versuche 12/13):** Auf den Wunsch des Auftraggebers („Status
+  je RGB-Gerät, damit ich sehe, ob es an Tessera oder am WLAN liegt“) mit 8.9 bestanden.
+  P5v12-M1 (QMK-`layout_file`-Fehler als Gerätefehler statt als Konfiguration) und P5v12-N1 bis
+  N5 behoben und in Versuch 13 mit 9.1 nachgeprüft. P5v13-N1 (niedrig: E/A-Fehler beim Schreiben
+  im Handshake verloren ihre Art) danach behoben, nicht nachgeprüft. Die Review-Tests beider
+  Versuche sind in `tests/status.rs`, `tests/qmk.rs` und `tests/roccat.rs` übernommen. Live-Test
+  am WLED „Regal“ (schwaches WLAN) und an den USB-Geräten steht aus.
 - **Phase 6, Nachtrag Lyrics-Widget und Audio-Trace in den Einstellungen (Versuch 14):** Auf die
   Rückmeldung zu 0.3.0 („Lyrics-Widget nicht zu sehen, beim Heartbeat nur Beat/Lautstärke“) mit
   8.7 bestanden. P6v14-N1 (Mittel: Namensvorschlag übersah platzierte eingebaute Widgets), N2

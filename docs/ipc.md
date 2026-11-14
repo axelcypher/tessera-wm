@@ -248,7 +248,8 @@ state and problem began), `last_frame` (the last frame handed to the device with
 answer to the reachability check).
 
 `rgb-retry` ends the wait of the named device's connection (a working connection is opened anew);
-it answers `error` if no device of that name is known or RGB is disabled.
+it answers `error` if no device of that name is known, if the device has no connection (disabled,
+or left out for its configuration: its status has no `since`) or if RGB is disabled.
 
 `rgb-preview` is the live preview of the settings app's device layout: `monitors` (`index`,
 `id`, `name`, `primary`, `rect` = `[x, y, width, height]` in desktop pixels), `sample_monitor`,

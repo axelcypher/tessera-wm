@@ -46,7 +46,7 @@ use crate::coolit;
 use crate::hid::{
     Claim, Claims, Found, HidBus, HidDevice, HidFilter, HidLink, Known, Selector, circle, skipped_message,
 };
-use crate::worker::{Backend, Ctx, Discovered, Frame, WorkerError};
+use crate::worker::{Backend, Ctx, Discovered, Failure, Frame, WorkerError};
 
 /// Corsair's USB vendor id.
 pub(crate) const VID: u16 = 0x1B1C;
@@ -472,6 +472,7 @@ impl CorsairHydro {
             .map_err(|e| WorkerError::problem(crate::Problem::Internal, format!("cannot list the HID devices: {e}")))?;
         let min = u16::try_from(REPORT_LEN + 1).unwrap_or(u16::MAX);
         let mut problems = Vec::new();
+        let mut kinds = Vec::new();
         let mut skipped = Vec::new();
         for device in &all {
             let Some(model) = model(device.vid, device.pid).filter(|m| m.family.unsupported().is_none()) else {
@@ -499,12 +500,13 @@ impl CorsairHydro {
                 Ok((kind, points)) => return Ok((Session { kind, claim }, points)),
                 Err(e) => {
                     debug!("Corsair cooler {}: {e}", device.path);
+                    kinds.push(e.problem);
                     problems.push(format!("{}: {e}", label(device, model)));
                 }
             }
         }
         if !problems.is_empty() {
-            return Err(WorkerError::no_reply(problems.join("; ")));
+            return Err(WorkerError::problem(crate::worker::found_but_failed(&kinds), problems.join("; ")));
         }
         let matching = self.select.matcher.as_deref().map(|m| format!(" matching '{m}'")).unwrap_or_default();
         if let Some(skipped) = skipped_message(&skipped) {
@@ -539,8 +541,9 @@ impl CorsairHydro {
 }
 
 /// Opens `device`, reads its status and sets up its LEDs.
-fn handshake(bus: &dyn HidBus, device: &HidDevice, model: &Model) -> Result<Platinum, String> {
-    let link = bus.open(device).map_err(|e| format!("cannot open it: {e}"))?;
+fn handshake(bus: &dyn HidBus, device: &HidDevice, model: &Model) -> Result<Platinum, Failure> {
+    let link =
+        bus.open(device).map_err(|e| Failure::new(crate::worker::usb_problem(&e), format!("cannot open it: {e}")))?;
     let mut channel = Channel::new(link);
     let status = channel.status()?;
     let label = label(device, model);

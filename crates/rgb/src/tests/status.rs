@@ -236,7 +236,8 @@ fn retry_now_ends_the_wait_after_a_failure() {
 
     assert_eq!(m.retry(None), 1, "the failed connection");
     let s = wait_state(&m, "Strip", ConnectionState::Connected);
-    assert_eq!((s.activity.attempts, s.activity.retry_at, s.led_count), (0, None, Some(2)));
+    // No attempt is due any more; the failed one counts until the connection is stable.
+    assert_eq!((s.activity.attempts, s.activity.retry_at, s.led_count), (1, None, Some(2)));
     // Nothing has a problem now: nothing to retry.
     assert_eq!(m.retry(None), 0);
     assert_eq!(m.retry(Some("Nobody")), 0);
@@ -298,4 +299,203 @@ fn a_disabled_device_and_a_misconfigured_one() {
     assert_eq!((bad.state, bad.problem), (ConnectionState::Failed, Some(Problem::Config)));
     let summary = bad.summary(now_ms());
     assert_eq!((summary.level, summary.cause), (Level::Error, Some(Cause::Configuration)));
+}
+
+/// P5v12-N1: while the LEDs are off nothing is sent or checked, so "Not answering" ("Tessera
+/// keeps sending") is not shown; when they are on again, the last verdict holds until the next
+/// check.
+#[test]
+fn not_answering_is_not_shown_while_the_leds_are_off() {
+    let udp = UdpMock::new();
+    let mode = Arc::new(AtomicU8::new(SILENT));
+    let http = controller(mode);
+    let mut m = DeviceManager::with_timing(&strip(udp.port(), json!({ "led_count": 3 })), probing(http.port()));
+    wait_for("not answering", T, || {
+        m.render(&gradient, 1.0);
+        let s = status(&m, "Strip");
+        (s.problem == Some(Problem::Unreachable)).then_some(())
+    });
+    m.all_off();
+    assert!(m.wait_off(T));
+    // A check that was running may still finish; it is not taken into account.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(status(&m, "Strip").problem, None, "nothing is sent or checked while off");
+    // On again: the last verdict until the next check says otherwise.
+    m.render(&gradient, 1.0);
+    let s = wait_for("the verdict again", T, || {
+        m.render(&gradient, 1.0);
+        Some(status(&m, "Strip")).filter(|s| s.problem.is_some())
+    });
+    assert_eq!(s.problem, Some(Problem::Unreachable));
+}
+
+/// P5v12-N4: "Retry now" on a controller that does not answer opens the session anew, but the
+/// status does not turn green before the next check.
+#[test]
+fn a_reconnect_keeps_the_last_verdict() {
+    let udp = UdpMock::new();
+    let http = controller(Arc::new(AtomicU8::new(SILENT)));
+    let mut timing = probing(http.port());
+    if let Some(p) = timing.wled_probe.as_mut() {
+        p.first = Duration::from_secs(3600);
+        p.retry_min = Duration::from_secs(3600);
+        p.retry_max = Duration::from_secs(3600);
+    }
+    // The first check right away, then none for an hour.
+    if let Some(p) = timing.wled_probe.as_mut() {
+        p.first = Duration::from_millis(30);
+    }
+    let mut m = DeviceManager::with_timing(&strip(udp.port(), json!({ "led_count": 3 })), timing.clone());
+    wait_for("not answering", T, || {
+        m.render(&gradient, 1.0);
+        let s = status(&m, "Strip");
+        (s.problem == Some(Problem::Unreachable)).then_some(())
+    });
+    let since = status(&m, "Strip").activity.since;
+    assert_eq!(m.retry(None), 1, "a connected device with a problem is retried");
+    for _ in 0..50 {
+        m.render(&gradient, 1.0);
+        let s = status(&m, "Strip");
+        assert_eq!(s.problem, Some(Problem::Unreachable), "never green in between: {s:?}");
+        assert_eq!(s.activity.since, since, "the same problem since the same time");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// P5v12-N3: a device left out for its configuration has no connection (and no time in its
+/// status): "Retry now" asks nobody.
+#[test]
+fn a_device_without_a_connection_is_not_retried() {
+    let m = manager(&config(json!({
+        "enabled": true, "openrgb": { "enabled": false },
+        "devices": [ { "name": "No host", "backend": "wled" } ]
+    })));
+    let s = status(&m, "No host");
+    assert_eq!((s.state, s.problem, s.activity.since), (ConnectionState::Failed, Some(Problem::Config), None));
+    assert_eq!(m.retry(Some("No host")), 0);
+    assert_eq!(m.retry(None), 0);
+}
+
+/// Frames do not change the status generation (clients are only told about real changes),
+/// but the time of the last frame follows them.
+#[test]
+fn frames_do_not_bump_the_status_generation() {
+    let udp = UdpMock::new();
+    let mut m = manager(&strip(udp.port(), json!({ "led_count": 3 })));
+    wait_for("a frame", T, || {
+        m.render(&gradient, 1.0);
+        udp.recv(Duration::from_millis(5))
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    let before = m.status_generation();
+    for _ in 0..50 {
+        m.render(&gradient, 1.0);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(udp.recv(Duration::from_millis(100)).is_some());
+    assert_eq!(m.status_generation(), before);
+    assert!(status(&m, "Strip").activity.last_frame.is_some_and(|t| now_ms().saturating_sub(t) < 2000));
+}
+
+/// A bus with one device (USB backends): `open_error` fails the open with that Win32 error,
+/// otherwise every report written fails with `write_error`.
+struct Troubled {
+    device: crate::HidDevice,
+    open_error: Option<i32>,
+    write_error: i32,
+}
+
+struct FailingLink(i32);
+
+impl crate::hid::HidLink for FailingLink {
+    fn write(&mut self, _data: &[u8]) -> std::io::Result<()> {
+        Err(std::io::Error::from_raw_os_error(self.0))
+    }
+    fn read(&mut self, _timeout: Duration) -> std::io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    fn set_feature(&mut self, _data: &[u8]) -> std::io::Result<()> {
+        Err(std::io::Error::from_raw_os_error(self.0))
+    }
+}
+
+impl crate::hid::HidBus for Troubled {
+    fn devices(&self, filter: &crate::hid::HidFilter) -> std::io::Result<Vec<crate::HidDevice>> {
+        Ok([self.device.clone()].into_iter().filter(|d| filter.accepts(d)).collect())
+    }
+    fn open(&self, _device: &crate::HidDevice) -> std::io::Result<Box<dyn crate::hid::HidLink>> {
+        match self.open_error {
+            Some(code) => Err(std::io::Error::from_raw_os_error(code)),
+            None => Ok(Box::new(FailingLink(self.write_error))),
+        }
+    }
+}
+
+fn troubled(backend: &str, device: crate::HidDevice, open_error: Option<i32>, write_error: i32) -> DeviceManager {
+    let cfg = config(json!({
+        "enabled": true, "fps": 60, "openrgb": { "enabled": false },
+        "devices": [{ "name": "Device", "backend": backend, "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0 }]
+    }));
+    let mut timing = fast_timing();
+    timing.hid_bus = crate::hid::BusHandle(Arc::new(Troubled { device, open_error, write_error }));
+    DeviceManager::with_timing(&cfg, timing)
+}
+
+fn cooler() -> crate::HidDevice {
+    crate::HidDevice {
+        vid: 0x1B1C,
+        pid: 0x0C17,
+        usage_page: 0xFF00,
+        usage: 0x01,
+        product: "H115i Platinum".into(),
+        input_len: 65,
+        output_len: 65,
+        path: "hid#vid_1b1c&pid_0c17".into(),
+        ..crate::HidDevice::default()
+    }
+}
+
+fn keyboard() -> crate::HidDevice {
+    crate::HidDevice {
+        path: "hid#qmk".into(),
+        vid: 0x320F,
+        pid: 0x505A,
+        usage_page: 0xFF60,
+        usage: 0x61,
+        interface: Some(1),
+        product: "GMMK".into(),
+        input_len: 33,
+        output_len: 33,
+        ..crate::HidDevice::default()
+    }
+}
+
+fn problem_of(m: &DeviceManager) -> Problem {
+    wait_for("a problem", T, || status(m, "Device").problem)
+}
+
+/// P5v12-N5 (and the review tests of attempt 13): a USB device that another program holds is
+/// "in use", one unplugged while it is opened "not found", whatever the backend.
+#[test]
+fn usb_devices_that_cannot_be_opened_name_the_reason() {
+    use crate::worker::found_but_failed;
+    assert_eq!(found_but_failed(&[]), Problem::NoReply);
+    assert_eq!(found_but_failed(&[Problem::NoReply, Problem::InUse]), Problem::InUse);
+    assert_eq!(found_but_failed(&[Problem::InUse, Problem::Config]), Problem::Config);
+    assert_eq!(found_but_failed(&[Problem::NotFound, Problem::NotFound]), Problem::NotFound);
+    assert_eq!(found_but_failed(&[Problem::NotFound, Problem::NoReply]), Problem::NoReply);
+    // ERROR_SHARING_VIOLATION (32), as when iCUE holds the cooler.
+    assert_eq!(problem_of(&troubled("corsair-hydro", cooler(), Some(32), 0)), Problem::InUse);
+    // ERROR_DEVICE_NOT_CONNECTED (1167).
+    assert_eq!(problem_of(&troubled("corsair-hydro", cooler(), Some(1167), 0)), Problem::NotFound);
+    // ERROR_ACCESS_DENIED (5).
+    assert_eq!(problem_of(&troubled("qmk", keyboard(), Some(5), 0)), Problem::InUse);
+}
+
+/// P5v13-N1: a keyboard that goes away while its handshake writes is "not found", not "not
+/// responding".
+#[test]
+fn a_write_error_in_the_handshake_keeps_its_kind() {
+    assert_eq!(problem_of(&troubled("qmk", keyboard(), None, 1167)), Problem::NotFound);
+    assert_eq!(problem_of(&troubled("qmk", keyboard(), None, 32)), Problem::InUse);
 }

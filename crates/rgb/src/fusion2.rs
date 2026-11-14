@@ -51,7 +51,9 @@ use crate::color::Rgb;
 use crate::hid::{Claim, Claims, HidBus, HidDevice, HidFilter, HidLink, Known, Selector, device_key, skipped_message};
 use crate::mapping::AutoGeometry;
 use crate::spec::DeviceSpec;
-use crate::worker::{Backend, Ctx, Derived, Discovered, Entry, Frame, Link, Sink, StatusKey, Target, WorkerError};
+use crate::worker::{
+    Backend, Ctx, Derived, Discovered, Entry, Failure, Frame, Link, Sink, StatusKey, Target, WorkerError,
+};
 use crate::{ConnectionState, DeviceStatus, Problem};
 
 /// ITE's USB vendor id.
@@ -972,10 +974,11 @@ impl Session {
 }
 
 /// Sends the info request and reads the reply.
-fn read_info(link: &mut dyn HidLink) -> Result<Info, String> {
+fn read_info(link: &mut dyn HidLink) -> Result<Info, Failure> {
     let mut problem = String::from("no reply");
     for _ in 0..ATTEMPTS {
-        link.set_feature(&info_request()).map_err(|e| format!("cannot talk to it: {e}"))?;
+        link.set_feature(&info_request())
+            .map_err(|e| Failure::new(crate::worker::usb_problem(&e), format!("cannot talk to it: {e}")))?;
         match link.get_feature(REPORT_ID) {
             Ok(reply) => match Info::parse(&reply) {
                 Some(info) => return Ok(info),
@@ -989,7 +992,8 @@ fn read_info(link: &mut dyn HidLink) -> Result<Info, String> {
     }
     Err(format!(
         "{problem} to the info request (is RGB Fusion, Gigabyte Control Center, OpenRGB or SignalRGB using it?)"
-    ))
+    )
+    .into())
 }
 
 /// Opens `device` and reads what the controller tells; nothing is written but the requests.
@@ -1000,8 +1004,9 @@ fn handshake(
     board: Option<&str>,
     saved: &mut HashMap<String, [u8; 3]>,
     claim: Claim,
-) -> Result<(Session, Found), String> {
-    let mut link = bus.open(device).map_err(|e| format!("cannot open it: {e}"))?;
+) -> Result<(Session, Found), Failure> {
+    let mut link =
+        bus.open(device).map_err(|e| Failure::new(crate::worker::usb_problem(&e), format!("cannot open it: {e}")))?;
     let info = read_info(link.as_mut())?;
     let mut orders = [info.orders[0], info.orders[1], None, None];
     if chip == Chip::It5711 {
@@ -1082,6 +1087,7 @@ impl Fusion2 {
             .map_err(|e| WorkerError::problem(crate::Problem::Internal, format!("cannot list the HID devices: {e}")))?;
         let board = bus.mainboard();
         let mut problems = Vec::new();
+        let mut kinds = Vec::new();
         let mut skipped = Vec::new();
         for device in all.iter().filter(|d| self.select.wants(d)) {
             let Some(chip) = Chip::from_ids(device.vid, device.pid) else { continue };
@@ -1102,13 +1108,14 @@ impl Fusion2 {
                 Ok(opened) => return Ok(opened),
                 Err(e) => {
                     debug!("Fusion 2 controller {}: {e}", device.path);
+                    kinds.push(e.problem);
                     problems.push(format!("{label}: {e}"));
                 }
             }
         }
         let matching = self.select.matcher.as_deref().map(|m| format!(" matching '{m}'")).unwrap_or_default();
         Err(if !problems.is_empty() {
-            WorkerError::problem(Problem::NoReply, problems.join("; "))
+            WorkerError::problem(crate::worker::found_but_failed(&kinds), problems.join("; "))
         } else if let Some(skipped) = skipped_message(&skipped) {
             WorkerError::problem(
                 Problem::NotFound,

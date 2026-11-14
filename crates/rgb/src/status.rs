@@ -143,14 +143,16 @@ impl Cause {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Activity {
     /// When the device entered its current state and problem (a new error message of the same
-    /// kind keeps the time).
+    /// kind keeps the time; while a row of failed attempts lasts, the time the row began).
+    /// `None` for a device without a connection (disabled, or left out for its configuration).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<u64>,
     /// When a frame (or black) was last handed to the device without an error. Over UDP (WLED)
     /// this only means it was sent; [`answered`](Self::answered) says whether the device is there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_frame: Option<u64>,
-    /// Failed connection attempts in a row (0 once connected).
+    /// Failed connection attempts in a row. A connection that fails again before it was stable
+    /// for 10 s does not end the row (a flapping connection), nor its `since`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub attempts: u32,
     /// When the next connection attempt is due (while the device is failed).

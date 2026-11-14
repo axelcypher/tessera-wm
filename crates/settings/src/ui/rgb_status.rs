@@ -199,7 +199,11 @@ mod tests {
         assert_eq!(headline(&fine.summary(now)), "Connected");
         assert!(!fine.can_retry());
         assert!(!device("disabled", None, None).can_retry());
-        assert!(device("failed", Some(Problem::NotFound), Some("no cooler found")).can_retry());
+        let mut gone = device("failed", Some(Problem::NotFound), Some("no cooler found"));
+        gone.activity.since = Some(now);
+        assert!(gone.can_retry());
+        // Left out for its configuration (no connection, so no time): nothing to retry.
+        assert!(!device("failed", Some(Problem::Config), Some("WLED devices need a host")).can_retry());
         let text = tooltip("Regal", RgbBackend::Wled, Some(&silent), now);
         assert!(text.starts_with("Regal (WLED)\nNot answering · network or device – not Tessera\n"), "{text}");
         assert!(tooltip("Regal", RgbBackend::Wled, None, now).contains("Not reported by the FX service"));
@@ -214,6 +218,7 @@ mod tests {
         use crate::ui::widgets::{Live, UiState};
 
         let mut gone = device("failed", Some(Problem::NotFound), Some("no Corsair cooler found"));
+        gone.activity.since = Some(1);
         gone.name = "Cooler".into();
         gone.backend = RgbBackend::CorsairHydro;
         let live = Live {
