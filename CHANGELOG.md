@@ -36,6 +36,19 @@ such as `-rc.1`.
   lyrics), and shows only the options of the widget's kind
   ([docs/wallpapers.md](docs/wallpapers.md#widgets-lyrics)).
 
+### Changed
+
+* Settings, *App rules*: the list of apps and the selected app scroll on their own, so the list
+  stays in view while a long app is edited.
+* Settings: the quick-choice tiles at the top of a page share the width of the window and grow
+  until their whole description fits, instead of cutting it off after two lines.
+
+### Fixed
+
+* Settings, *Device layout*: the list of devices is a column beside the canvas again (it was laid
+  out as one row across half the page), and the canvas is fitted again when its size changes
+  until it is zoomed or panned (it could open at 2 %).
+
 ## [0.4.0] — 2026-11-14
 
 ### Configuration

@@ -94,6 +94,10 @@ pub(crate) struct DeviceLayoutEditor {
     fit: bool,
     /// Fit the view as soon as no drag is in progress (the arrangement changed during one).
     fit_after_drag: bool,
+    /// The canvas size the view was last fitted to, while nobody zoomed or panned since: the
+    /// view is fitted again when the canvas gets another size (the window was resized, or the
+    /// first frames laid the page out narrower).
+    fitted: Option<[f32; 2]>,
     selected: Option<usize>,
     drag: Option<Drag>,
     guides: Vec<Guide>,
@@ -132,6 +136,7 @@ impl Default for DeviceLayoutEditor {
             view: None,
             fit: true,
             fit_after_drag: false,
+            fitted: None,
             selected: None,
             drag: None,
             guides: Vec::new(),
@@ -320,7 +325,9 @@ fn body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
     toolbar(ui, ed, &scene, fetched.as_ref());
     ui.add_space(theme::GAP_S);
     ui.horizontal_top(|ui| {
-        ui.allocate_ui(Vec2::new(LIST_WIDTH, CANVAS_HEIGHT), |ui| {
+        // Top-down inside the row: the list is a column beside the canvas, not a second row.
+        let column = egui::Layout::top_down(egui::Align::Min);
+        ui.allocate_ui_with_layout(Vec2::new(LIST_WIDTH, CANVAS_HEIGHT), column, |ui| {
             ui.set_width(LIST_WIDTH);
             kit::card(ui, |ui| device_list(ui, ctx, ed, &scene));
         });
@@ -349,6 +356,7 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
             && let Some(v) = ed.view.as_mut()
         {
             v.scale = (v.scale / 1.25).max(layout::MIN_SCALE);
+            ed.fitted = None;
         }
         ui.label(RichText::new(format!("{zoom:.0} %")).weak())
             .on_hover_text("Points on the screen per 100 desktop pixels");
@@ -356,6 +364,7 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
             && let Some(v) = ed.view.as_mut()
         {
             v.scale = (v.scale * 1.25).min(layout::MAX_SCALE);
+            ed.fitted = None;
         }
         ui.separator();
         widgets::checkbox(ui, &mut ed.snap_grid, "Snap to grid");
@@ -644,12 +653,14 @@ fn canvas(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &S
     let width = ui.available_width().max(240.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, CANVAS_HEIGHT), Sense::click_and_drag());
     let origin = rect.min;
-    if ed.fit || ed.view.is_none() {
+    let size = [rect.width(), rect.height()];
+    let resized = ed.fitted.is_some_and(|f| (f[0] - size[0]).abs() > 0.5 || (f[1] - size[1]).abs() > 0.5);
+    if ed.fit || ed.view.is_none() || resized {
         let rects: Vec<(DesktopRect, f32)> =
             scene.items.iter().map(|i| (i.rect(&scene.legacy), i.rotation())).collect();
-        ed.view =
-            Some(View::fit(layout::content_bounds(&scene.monitors, &rects), [rect.width(), rect.height()], FIT_MARGIN));
+        ed.view = Some(View::fit(layout::content_bounds(&scene.monitors, &rects), size, FIT_MARGIN));
         ed.fit = false;
+        ed.fitted = Some(size);
     }
     let mut view = ed.view.unwrap_or_default();
     let to_desktop = |view: &View, s: Pos2| view.to_desktop([origin.x, origin.y], [s.x, s.y]);
@@ -659,6 +670,7 @@ fn canvas(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &S
         let zoom = ui.input(|i| i.zoom_delta());
         if zoom != 1.0 {
             view.zoom_at([origin.x, origin.y], [at.x, at.y], zoom);
+            ed.fitted = None;
         }
     }
     let mods = ui.input(|i| i.modifiers);
@@ -676,6 +688,7 @@ fn canvas(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &S
             Some(Drag::Pan) => {
                 let d = resp.drag_delta();
                 view.pan([d.x, d.y]);
+                ed.fitted = None;
             }
             Some(_) => {
                 if let Some(p) = resp.interact_pointer_pos() {
@@ -1658,6 +1671,70 @@ mod tests {
         // Without a drag: fitted at once.
         follow_arrangement(&mut ed, &[monitor("A", 0.0)], false, now);
         assert!(ed.fit);
+    }
+
+    /// Draws the editor `frames` times in a window `width` points wide; the texts of the last
+    /// frame with where they are.
+    fn editor_frames(
+        egui_ctx: &egui::Context,
+        d: &mut crate::document::Document,
+        state: &mut UiState,
+        width: f32,
+        frames: usize,
+    ) -> Vec<(String, egui::Color32, egui::Rect)> {
+        let live = Live::default();
+        let mut out = None;
+        for _ in 0..frames {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.0))),
+                ..egui::RawInput::default()
+            };
+            out = Some(egui_ctx.run(input, |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    let mut ctx = Ctx { doc: &mut *d, state: &mut *state, live: &live };
+                    editor(ui, &mut ctx);
+                });
+            }));
+        }
+        out.map(|o| crate::ui::test_support::drawn_texts(&o)).unwrap_or_default()
+    }
+
+    /// The device list is a column beside the canvas (one device below the other, not a row
+    /// across half the page), and the view is fitted again when the canvas gets another size,
+    /// until somebody zooms or pans.
+    #[test]
+    fn the_list_is_a_column_and_the_view_follows_the_canvas() {
+        let device = |name: &str, x: i32| {
+            format!(
+                "[[rgb.devices]]\nname = \"{name}\"\nbackend = \"wled\"\nposition = [{x}, 1200]\nsize = [3000, 300]\n"
+            )
+        };
+        let mut d = doc(&format!("{}{}", device("first", 0), device("second", 3200)));
+        let mut state = UiState::default();
+        let egui_ctx = crate::ui::test_support::themed(egui::Theme::Dark);
+        let texts = editor_frames(&egui_ctx, &mut d, &mut state, 1000.0, 3);
+        let in_list =
+            |name: &str| texts.iter().find(|(t, _, r)| t == name && r.left() < LIST_WIDTH + 40.0).map(|(_, _, r)| *r);
+        let (Some(title), Some(first), Some(second), Some(unplaced)) =
+            (in_list("On the canvas"), in_list("first"), in_list("second"), in_list("Not placed yet"))
+        else {
+            panic!("the list shows its titles and devices: {texts:?}");
+        };
+        assert!(first.top() >= title.bottom() - 0.5, "{title:?} {first:?}");
+        assert!(second.top() >= first.bottom() - 0.5, "one below the other: {first:?} {second:?}");
+        assert!(unplaced.top() >= second.bottom() - 0.5, "{second:?} {unplaced:?}");
+        assert!((first.left() - second.left()).abs() < 1.0, "in one column: {first:?} {second:?}");
+        // A wider window: fitted again (the content is limited by the width here).
+        let narrow = state.device_layout.view.map(|v| v.scale).unwrap_or_default();
+        editor_frames(&egui_ctx, &mut d, &mut state, 1600.0, 2);
+        let wide = state.device_layout.view.map(|v| v.scale).unwrap_or_default();
+        assert!(wide > narrow * 1.2, "{narrow} -> {wide}");
+        // After a zoom the view stays when the window changes.
+        state.device_layout.fitted = None;
+        editor_frames(&egui_ctx, &mut d, &mut state, 1000.0, 2);
+        let kept = state.device_layout.view.map(|v| v.scale).unwrap_or_default();
+        assert!((kept - wide).abs() < f32::EPSILON, "{wide} -> {kept}");
+        assert!(!d.is_dirty(), "drawing changes nothing");
     }
 
     /// P12v2-N1: while the window manager's snapshot does not fit the FX service's monitors (two

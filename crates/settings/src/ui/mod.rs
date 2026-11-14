@@ -32,6 +32,10 @@ mod review_p6a15;
 #[cfg(test)]
 mod review_p6a16;
 #[cfg(test)]
+mod review_p6a17;
+#[cfg(test)]
+mod review_p6a18;
+#[cfg(test)]
 mod review_p6a9;
 #[cfg(test)]
 mod review_p7a3;
@@ -1069,7 +1073,13 @@ impl App {
         let config_arg = self.config_arg.clone();
         let sub = self.state.sub.clone();
         // The pages stay editable while a save is in flight: `Document::saved` keeps edits made
-        // meanwhile. Every subpage starts at the top.
+        // meanwhile. The app rules scroll their list and the app on their own.
+        if page == Page::Rules && rules_page::scrolls_itself(sub.as_ref()) {
+            let mut ctx = Ctx { doc: &mut self.doc, state: &mut self.state, live: &self.live };
+            rules_page::page(ui, &mut ctx);
+            return;
+        }
+        // Every subpage starts at the top.
         egui::ScrollArea::vertical().id_salt((page.name(), sub)).auto_shrink([false, false]).show(ui, |ui| {
             if !page.wide() {
                 ui.set_max_width(theme::CONTENT_MAX_WIDTH);
