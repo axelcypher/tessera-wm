@@ -14,7 +14,7 @@ tessera-settings.exe [--config <file>] [--page <page>]
 | Option | Meaning |
 |---|---|
 | `--config <file>` | Edit this file instead of `%USERPROFILE%\.config\tessera\tessera.toml`. The tray menu passes the file the daemon uses. |
-| `--page <page>` | Open a page: `general`, `layout`, `monitors`, `rules`, `hotkeys`, `appearance`, `bar`, `wallpaper`, `rgb`, `daemon`, `other`, `all`, `advanced`. |
+| `--page <page>` | Open a page: `general`, `layout`, `monitors`, `rules`, `hotkeys`, `appearance`, `bar`, `wallpaper`, `rgb` (lighting), `devices`, `device-layout`, `daemon` (System › Tessera), `updates`, `all`, `advanced` (text editor), `other`. |
 | `--help`, `--version` | Print help or the version (to the terminal it was started from). |
 
 The settings window does not stay attached to the terminal it was started from: only `--help`,
@@ -36,12 +36,43 @@ opening every page). With a hardware OpenGL driver the amount depends on the dri
 
 ## The window
 
-* **Toolbar**: the File menu (open the configuration folder, open the log folder,
-  [import from komorebi or yasb](#import-from-komorebi-or-yasb), reload from disk, quit),
-  **Undo** (Ctrl+Z) and **Redo** (Ctrl+Y). On the right: whether Tessera is running (and its
-  version) with **Start** and **Stop**, and, only while there is something to save,
+* **Title bar**: Tessera draws its own title bar. From the left: the application icon, the
+  **areas** as tabs (*Windows*, *Look*, *RGB*, *System*, *File*; a dot in the colour of errors or
+  warnings when a page of the area has problems), the empty part, the **search field**, whether
+  Tessera is running (a small button with its version; it opens a menu with **Start**, **Stop**
+  and the log folder), and the window buttons (minimize, maximize, close). The empty part of the
+  title bar moves the window; a double click maximizes it; dragging it to the edge of a monitor
+  snaps it; a right click opens the window menu. Pointing at the maximize button shows the snap
+  layouts of Windows 11. The window can be resized at every edge, and it is drawn sharp when it
+  moves to a monitor with another scaling. If Windows does not let Tessera replace the title bar,
+  the window keeps the usual Windows title bar and the row shows no window buttons.
+* **Page row**: the pages of the open area as tabs; the open page is underlined, a page with
+  problems shows their number in a pill (red: errors, amber: warnings). Clicking the open page's
+  tab again goes back from a subpage to the page. On the right: **Undo** (Ctrl+Z) and **Redo**
+  (Ctrl+Y), the number of unsaved changes, and, only while there is something to save,
   **Discard changes** (also drops text typed into the text editor) and **Save** (Ctrl+S, also
-  when the button is hidden; see [Saving](#saving)).
+  when the button is hidden; see [Saving](#saving)); at the far right the **⋯** menu: the edited
+  file (its path when you point at it), open the configuration folder, open the log folder,
+  [import settings](#import-settings), reload from disk, quit.
+* **Areas and pages**:
+
+  | Area | Pages |
+  |---|---|
+  | Windows | General · Layout & gaps · Monitors · App rules · Hotkeys |
+  | Look | Borders & effects · Bar · Wallpaper |
+  | RGB | Lighting · Devices · Device layout |
+  | System | Tessera (the process: start, sign-in, logs, session, tray, companions) · Updates |
+  | File | All settings · Text editor · Other settings (only when there are any) |
+
+  An area's tab opens the page of it you looked at last. Every page starts with its title, one
+  line about what it is for and, when values of the page differ from the saved file, a chip
+  *N changed* (point at it for the list). Pages show their main decision as large tiles to pick
+  from (for example the default layout or where the bar is), and the rest as tiles that open a
+  **subpage**: each tile shows the current values in one line (values that are not set in grey
+  italics), a switch where the setting is just on or off, and the number of problems of its
+  subpage. A subpage has a breadcrumb above its title (*Windows › Layout & gaps ›*; both parts go
+  back) and its settings in cards below section titles. Rarely changed settings are behind the
+  tile **More options**. **Alt+←** or the back button of the mouse go back from a subpage.
 * **Reload from disk** reads `tessera.toml` and the machine configuration files (defaults and
   policy) again, for example to see new settings of your administrator. With unsaved changes,
   or text typed into the text editor and not applied, it asks first, because reloading drops
@@ -55,20 +86,17 @@ opening every page). With a hardware OpenGL driver the amount depends on the dri
   merge, reload or overwrite, see [Saving](#saving)), so the other version is never overwritten
   without asking. Text typed into the text editor and not applied is not part of the undo
   history.
-* **Sidebar**: the search box and the pages in four groups (Windows, Look, System, Whole file).
-  The open page is highlighted in the accent colour. A page with problems shows their number in
-  a pill (red: errors, amber: warnings).
-* **Search** (Ctrl+F): type a few letters of a setting's label, its key in the file
-  (`resize_delta`, also `resize delta`) or a word of its description; plurals find the singular
-  too ("gaps" finds "Gap around each window"). The sidebar lists the matching pages and settings
-  with their page and key, global settings before settings of list elements, which say what they
-  belong to ("Workspace padding (per workspace)"). Click one (or press Enter for the first) to
-  open its page, scrolled to the setting and with the sections that contain it opened. A
-  setting inside a list or a table of named entries (for example `rules[].exe` or
-  `wallpaper.scenes.<name>.background`) opens the page at that list. Esc or ✖ clears the search
-  and shows the pages again.
-* **Problems** (bottom): every error and warning of the current values. Click the path of a
-  problem to jump to the page of that setting.
+* **Search** (Ctrl+F, the field in the title bar): type a few letters of a setting's label, its
+  key in the file (`resize_delta`, also `resize delta`) or a word of its description; plurals find
+  the singular too ("gaps" finds "Gap around each window"). The matches drop down below the field
+  with where they are (*Windows › Layout & gaps › Gaps*) and their key, global settings before
+  settings of list elements, which say what they belong to ("Workspace padding (per
+  workspace)"). Click one (or press Enter for the first) to open its page or subpage, scrolled to
+  the setting and with the sections that contain it opened. A setting inside a list or a table of
+  named entries (for example `rules[].exe` or `wallpaper.scenes.<name>.background`) opens the page
+  at that list. Esc clears the search.
+* **Problems** (the line at the bottom): every error and warning of the current values. Click
+  the path of a problem to jump to the page or subpage of that setting.
 * **Messages** (the result of saving, an automatic reload, errors) appear over the bottom right
   corner of the page, so the page never moves. Information disappears after a few seconds (not
   while the pointer is on it); warnings and errors stay until you close them with ✖. When another
@@ -157,89 +185,62 @@ height.
 
 ### Look
 
-The settings look like those of Scry (its design tokens in `ui/src/styles/base.css` and
-`ui/src/settings/settings.css`), but more compact: the same colours, accent, font, corner radii
-and kinds of controls, with less space. The colours and the sizes of the controls and of the
-spaces between them are defined in `crates/settings/src/ui/theme.rs`; the form elements (text
-fields, combo boxes, buttons, check boxes) are one block there. Only the previews (scene,
-widgets, device layout) draw their content with colours of their own.
+The settings use a monochrome scheme: a near-black page, cards and tiles one step lighter with a
+faint edge, white as the only accent and muted colours for errors, warnings and success. The
+light theme (when Windows uses the light mode) mirrors it: white cards on a light grey page and
+black as the accent. The colours and the sizes of the controls and of the spaces between them
+are defined in `crates/settings/src/ui/theme.rs`; the building blocks of the pages (header,
+quick-choice tiles, tiles, cards, switches, links) in `crates/settings/src/ui/kit.rs`. Only the
+previews (scene, widgets, device layout) draw their content with colours of their own.
 
+* **Text levels**: the page title (20 px, semibold), section titles (15 px, semibold), labels
+  and values in the normal text colour (14 px), help lines and summaries in the secondary colour
+  (12 px), values that are not set and placeholders in grey italics, and links in light grey,
+  underlined, with an arrow (→). Everything that can be clicked looks like it: tiles get a
+  lighter fill and edge under the pointer and have a chevron (›), tabs an underline.
 * **Font**: Segoe UI Variable Text (else Segoe UI), titles in Segoe UI Semibold, monospace text
   (the text editor, commands, keys) in Cascadia Mono. The fonts are read once at the start from
   the Windows font folder and are not part of Tessera; without them egui's built-in fonts are
   used. A font file that egui cannot read (for example damaged) is skipped: it is checked with
   the parser egui uses and tried on a separate drawing context first, so it never stops the
   window.
-* **Rows**: label left in a column of 200 px, the field right, a help line below the field in
-  small text, a line between rows. Rows have fixed heights, so that they line up on every page:
-  a row is 32 px high, a row with a help line 48 px (the label sits in the line of the field);
-  only lists and nested conditions are taller. The help line stays on one line (up to 560 px
-  wide; a longer one ends in "…" and shows in full when you point at it). Lists (RGB devices,
-  bar widgets, rules, monitors, bindings) are cards with the actions at the right end of their
-  header; nested tables are groups with an edge. Folding sections and the cards of lists have
-  their title semibold in the size of section titles with an arrow that turns down when open.
-  *More options* is a button with an arrow; *Set, but not used* is a box with a dashed edge.
+* **Rows**: inside the cards of a subpage, the label left in a column of 200 px, the field right,
+  a help line below the field, a line between rows. Rows have fixed heights, so that they line up
+  on every page: a row is 32 px high, a row with a help line 48 px; only lists and nested
+  conditions are taller. The help line stays on one line (up to 560 px wide; a longer one ends in
+  "…" and shows in full when you point at it). Lists (bar widgets, rules, monitors, bindings) are
+  cards with the actions at the right end of their header; nested tables are groups with an edge.
+  Folding sections have their title semibold with an arrow that turns down when open. *Set, but
+  not used* is a box with a dashed edge.
 * **Unset and required values**: a value that is not set in your file (*not set*, *Default
-  (x)*, a default shown in a field, a slider or a choice, on every page: also the wallpaper and
-  effect parameters, scenes, wallpaper widgets, the RGB device inspector and the desktop icons)
-  is drawn in the weak colour like a placeholder, a set value in the normal colour. Check boxes
-  are the exception: they show the value that applies (ticked or not) the same way whether your
-  file sets it or not; **Reset** after them says that it is set. A field that must be set has a
-  small red **\*** after its label (the keys the schema requires, such as the monitor of a
-  wallpaper assignment and the key that enters a hotkey mode, and the condition of an app and of
-  a window variant on **App rules**).
-* **Controls**: opaque combo boxes with an arrow, opaque text fields, check boxes and radio
-  buttons in the accent colour for true/false settings and choices, **Save** in the accent
-  colour, **Discard changes** without a fill, and the buttons that drop changes (*Close without
-  saving*, *Reload (discard my changes)*) with red text. The control with the keyboard focus has
-  a 2 px outline in the accent colour.
+  (x)*, a default shown in a field, a slider or a choice) is drawn in grey italics, a set value in
+  the normal colour. Switches are the exception: they show the value that applies the same way
+  whether your file sets it or not; **Reset** after them says that it is set. A field that must
+  be set has a small red **\*** after its label.
+* **Controls**: switches for true/false settings (white when on), opaque combo boxes with an
+  arrow, opaque text fields, check boxes and radio buttons for lists and choices, **Save** as the
+  white button, **Discard changes** without a fill, and the buttons that drop changes (*Close
+  without saving*, *Reload (discard my changes)*) with red text. The control with the keyboard
+  focus has a 2 px outline in the accent colour.
 
-| Scry token | Scry (dark / light) | Tessera (dark / light) | Note |
-|---|---|---|---|
-| `--bg-solid` (window, sidebar) | `#1c1c20` / `#fafafc` | the same | sidebar separated by a 1 px line |
-| `--surface` (cards) | white 5 % / black 4 % | `#27272b` / `#f0f0f2` | mixed over the window |
-| `--surface-hover` | white 8 % / black 6 % | `#2e2e32` / `#ebebed` | |
-| `--selected` (open page, selected entry) | accent 22 % / 16 % | `#312a51` / `#e6e1fc` | |
-| `--border` | white 9 % / black 9 % | `#303034` / `#e4e4e5` | |
-| `--text` | `#f2f2f5` / `#18181b` | the same | |
-| `--text-dim` (hints, weak text) | 62 % of the text | `#a1a1a4` / `#6d6d6f` | light: one step darker, 4.5:1 on a card |
-| `--text-faint` (placeholders, disabled) | 40 % / 42 % | placeholders: `--text-dim`; disabled: opacity 0.5 | 40 % has 3.1:1 / 2.8:1 on a field; 4.5:1 needs 57 % / 63 %, practically `--text-dim` |
-| `--accent` | `#7c5cff` (Windows accent) | `#7c5cff` (fixed) | the Windows accent colour is not read: the shades below are tested for contrast against this accent |
-| accent as text and outline | — | `#a996ff` / `#5b3ae0` | links, focus, selected text: the accent has 3.5:1 / 4.3:1 on a field |
-| `button.primary` | accent, white text | `#6a4bf0`, under the pointer `#7354f7` | white on `#7c5cff` is 4.35:1 |
-| `--ok` | `#4ade80` / `#16a34a` | `#4ade80` / `#117e39` | light: 2.9:1 on a card |
-| `--info` | `#60a5fa` / `#2563eb` | the same | |
-| `--warning` | `#fbbf24` / `#b45309` | `#fbbf24` / `#b15209` | light: 4.4:1 on a card |
-| `--error` | `#f87171` / `#dc2626` | `#f87171` / `#d42525` | light: 4.2:1 on a card |
-| `--field` (fields, lists of combo boxes) | `#26262b` / `#ffffff` | the same | opaque |
-| `--field-border` | white 14 % / black 16 % | `#444449` / `#d6d6d6` | |
-| `--field-border-hover` | white 26 % / black 30 % | `#5e5e62` / `#b2b2b2` | |
-| `--chevron` | `#c8c8d0` / `#52525b` | the same | |
-| focus | 2 px accent, 1 px gap | 2 px accent shade | on the edge of text fields, buttons and combo boxes (egui); 1 px outside check boxes, radio buttons and **Save**; inside a navigation entry |
-| `--shadow` | `0 18px 48px`, black 45 % / 18 % | dialogs `0 10px 28px`, menus `0 6px 16px` | weaker |
-| `--radius` / `--radius-sm` | 12 px / 8 px | the same | dialogs / widgets, cards, navigation |
-| `--font` | Segoe UI Variable Text, 14 px | the same | labels at regular weight (Scry 500): egui draws only the default instance of a variable font |
-| `--font-mono` | Cascadia Mono | the same | |
-| page title / section | 1.3 em, 600 / 1.05 em | 18 px Segoe UI Semibold / 15 px | |
-| help line / badges | 0.82 em / 0.75 em | 11.5 px / 10.5 px | |
-| check box, radio button | native, 18 px, accent | 18 px, accent | empty: the edge in `--text-dim` (3:1 against the page) |
-| problems in the navigation | `.count`, white on `--error` | count on the error or warning colour, dark or white text, whichever has more contrast | white on the dark theme's `#f87171` is 2.8:1 |
-| a page with errors in the navigation | — | text in the error colour, under the pointer normal text | the light error colour has 4.3:1 on the hover fill |
-| **compact** | | | |
-| height of fields, combo boxes, buttons | 32 px | 26 px | |
-| padding of fields / buttons | 0 × 10 px / 4 × 10 px | 2 × 10 px / 3 × 10 px | |
-| `--row-height` (a row of fields) | 52 px (8 px above and below) | 32 px (3 px above and below) | fixed: `ROW_HEIGHT` 26 px + `ROW_GAP` 6 px; with a help line (`HELP_LINE_HEIGHT` 16 px) 48 px |
-| folding section, card of a list | `details`: text with an arrow | title 15 px Segoe UI Semibold, line arrow 10 px (`ACCORDION_SIZE`, `ACCORDION_CHEVRON`) | one style for all of them |
-| *More options* | `details.advanced` | a button (fill and edge of a button, 26 px) with an arrow | down while hidden, up while shown |
-| unset value | placeholder in `--text-faint` | `--text-dim` in combo boxes, buttons, number and text fields | 4.5:1 on a field |
-| required field | — | a red "\*" of 11.5 px after the label, tooltip *Required* | from the schema's `required` |
-| `--gap` (between widgets) | 8 px | 6 × 4 px | |
-| space between groups | 24 px | 12 px | |
-| content margin | 18 × 28 px | 10 × 14 px | |
-| label column | 240 px | 200 px | |
-| sidebar | 220 px | 200 px | |
-| navigation entry | 8 × 12 px padding | 5 × 10 px (28 px high) | no icons |
-| card | 10–16 px padding | 5 × 8 px | |
+| Colour | Dark | Light |
+|---|---|---|
+| page, title bar, tab rows | `#161616` | `#f5f5f5` |
+| cards and tiles / their edge | `#1d1d1d` / `#2a2a2a` | `#ffffff` / `#e3e3e3` |
+| under the pointer, selected | `#242424` | `#eeeeee` |
+| strong lines (tile under the pointer) | `#333333` | `#cccccc` |
+| accent: outline of a chosen tile, switch on, open tab, **Save** | `#e6e6e6` | `#1f1f1f` |
+| text | `#ededed` | `#161616` |
+| secondary text (help, summaries) | `#9a9a9a` | `#5c5c5c` |
+| values not set, placeholders (italics) | `#8b8b8b` | `#6a6a6a` |
+| links (underlined, →) | `#d4d4d4` | `#2b2b2b` |
+| errors / warnings / success / information | `#e07a7a` / `#d6b25e` / `#7fbf8f` / `#8fa8c8` | `#b33a3a` / `#85600e` / `#2e7442` / `#3b5d8a` |
+| fields, lists of combo boxes / their edge | `#1a1a1a` / `#383838` | `#ffffff` / `#cfcfcf` |
+
+Every text colour has a contrast of at least 4.5:1 against every background it is drawn on in
+both themes (the tests check it), the edges of switches and check boxes at least 3:1, and
+disabled text at least 3:1. The client chose `#8a8a8a` for values that are not set; it has
+4.497:1 on a tile under the pointer, so the dark theme uses `#8b8b8b` (4.56:1).
 
 Lists, rules, bindings and other entries have a **⋯** button at the end of their row. It opens
 a menu with the actions of that entry, each with its name: *Move up*, *Move down*, *Duplicate*,
@@ -590,8 +591,8 @@ the text, the full message below it. **Apply text** makes it the content of the 
 other pages then show its values; Undo brings back the previous text); **Revert text** discards
 the typed text and shows the current values again. Saving writes the applied text exactly.
 
-Text you typed and did not apply is never dropped silently (the page is marked with ⏺ in the
-sidebar while there is such text):
+Text you typed and did not apply is never dropped silently (the tab of the text editor has an
+amber dot while there is such text):
 
 * **Save** (Ctrl+S) applies valid text first and saves it. If the text is not valid, nothing
   is saved; the settings open this page and say why, and the text stays.

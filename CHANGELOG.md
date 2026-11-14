@@ -45,6 +45,23 @@ such as `-rc.1`.
 
 ### Changed
 
+* **Settings: new look and navigation.** The settings app is monochrome now (white as the only
+  accent, muted status colours; the light theme mirrors it) and structured as areas in a title
+  bar of its own (*Windows*, *Look*, *RGB*, *System*, *File*) with the pages of an area as tabs
+  below. Every page starts with a header (title, what it is for, *N changed*), shows its main
+  decision as large tiles (for example the default layout, where the bar is, how the wallpaper
+  covers the monitors, where RGB colours come from, which updates are offered) and the rest as
+  tiles with a summary of their values that open subpages with a breadcrumb. Titles, labels, help
+  text, values that are not set (grey italics) and links (underlined, with an arrow) look clearly
+  different. The title bar keeps everything of the Windows one: moving, double-click to
+  maximize, snapping, the snap layouts of the maximize button, resizing and the scaling of each
+  monitor. The search lists its matches below the field with where they are, and opens the
+  subpage of a setting. RGB has three pages now (Lighting, Devices, Device layout) and updates a
+  page of their own. See [docs/settings.md](docs/settings.md#the-window).
+
+* Settings: importing settings of another window manager, hotkey program or bar is one entry,
+  **Import settings…**, in the ⋯ menu; it finds out what each file contains by itself.
+
 * Settings, *App rules*: app groups: a *Groups* section above the apps (with the icons of their
   apps, searchable by every app), **New group**, a group page with its apps and the usual editor,
   **Add to group…** / **Remove from group** on an app, and **Make a group** for apps whose rules
