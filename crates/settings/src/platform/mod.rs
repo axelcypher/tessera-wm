@@ -1,6 +1,7 @@
 //! Operating system specific helpers. Everything Windows specific of the settings application
 //! lives in the `windows` submodule; other platforms (development builds) get simple fallbacks.
 
+pub(crate) mod titlebar;
 #[cfg(windows)]
 mod windows;
 
