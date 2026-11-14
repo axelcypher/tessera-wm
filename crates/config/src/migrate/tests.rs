@@ -688,3 +688,95 @@ fn whkd_application_specific_blocks() {
     let text = report.to_markdown();
     assert!(text.contains("WindowsTerminal: pass"), "{text}");
 }
+
+/// Whether `text` names komorebi, whkd or yasb (case does not matter).
+fn names_a_program(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    ["komorebi", "whkd", "yasb"].iter().any(|n| lower.contains(n))
+}
+
+/// Every input file at once, with an AutoHotkey script and a yasb bar as well (both are reported
+/// as given in addition), so that as many messages as possible are written.
+fn everything() -> MigrationInput {
+    let mut layouts = BTreeMap::new();
+    layouts.insert("C:/layouts/wide.json".to_owned(), WIDE_LAYOUT.to_owned());
+    MigrationInput {
+        komorebi_json: Some(KOMOREBI_JSON.into()),
+        applications_json: Some(APPLICATIONS.into()),
+        whkdrc: Some(WHKDRC.into()),
+        ahk: Some(AHK.into()),
+        bar_json: Some(BAR_JSON.into()),
+        custom_layouts: layouts,
+        extra_applications_json: Vec::new(),
+        yasb_config: Some(
+            "bars:\n  main:\n    widgets: { left: [\"ws\", \"clock\"], right: [\"odd\"] }\nwidgets:\n  ws: { type: \
+             \"komorebi.workspaces.WorkspaceWidget\" }\n  clock: { type: \"yasb.clock.ClockWidget\", options: { label: \
+             \"{%H:%M}\", update_interval: 1000 } }\n  odd: { type: \"yasb.unknown.OddWidget\" }\nkomorebi: { start_command: \
+             \"komorebic start\" }\n"
+                .into(),
+        ),
+        yasb_styles: Some(".komorebi-workspaces .ws-btn.active { color: #fff; }\n.yasb-bar { background: #000; }\n".into()),
+    }
+}
+
+/// The command line keeps naming the programs and their files (the default wording).
+#[test]
+fn named_wording_is_the_default() {
+    let input = everything();
+    let (_, report) = migrate(&input);
+    assert_eq!(report.wording, Wording::Named);
+    let md = report.to_markdown();
+    assert!(md.starts_with("# komorebi → Tessera migration report"), "{md}");
+    assert!(md.contains("- migrated: "), "{md}");
+    assert!(report.entries.iter().any(|e| e.source == "whkdrc"));
+    assert!(report.entries.iter().any(|e| e.source == "yasb config.yaml"));
+    assert_eq!(origin_phrase(&input, Wording::Named), "Migrated from komorebi and yasb");
+    let (_, same) = migrate_with(&input, Wording::Named);
+    assert_eq!(same.to_markdown(), md);
+}
+
+/// The settings application's wording: the same conversion, but every entry is named by the kind
+/// of settings it is about and no message names komorebi, whkd or yasb.
+#[test]
+fn neutral_wording_names_no_program() {
+    let input = everything();
+    let (named_cfg, named) = migrate(&input);
+    let (cfg, report) = migrate_with(&input, Wording::Neutral);
+    assert_eq!(cfg.to_minimal_toml().unwrap(), named_cfg.to_minimal_toml().unwrap(), "only the wording differs");
+    assert_eq!(report.entries.len(), named.entries.len());
+    for level in [ReportLevel::Migrated, ReportLevel::Approximated, ReportLevel::Skipped] {
+        assert_eq!(report.count(level), named.count(level));
+    }
+    let labels = ["Window settings", "App rules", "Hotkeys", "Bar", "Bar styles"];
+    for e in &report.entries {
+        assert!(labels.contains(&e.source), "source {}", e.source);
+        assert!(!names_a_program(&e.message), "{}: {}", e.source, e.message);
+    }
+    for label in labels {
+        assert!(report.entries.iter().any(|e| e.source == label), "every kind of file is reported: {label}");
+    }
+    let md = report.to_markdown();
+    assert!(!names_a_program(&md), "{md}");
+    assert!(md.starts_with("# Imported settings\n\n- imported: "), "{md}");
+    assert!(md.contains("## Imported"), "{md}");
+    assert!(md.contains("(see docs/migration.md)"), "links stay as they are: {md}");
+    assert_eq!(origin_phrase(&input, Wording::Neutral), "Imported");
+    assert!(named.entries.iter().any(|e| names_a_program(&e.message)), "the input exercises the rewording");
+}
+
+#[test]
+fn neutral_text_rewords_phrases_and_names() {
+    assert_eq!(
+        neutral_text("both whkdrc and komorebi.ahk were given; only whkdrc was migrated"),
+        "a hotkey file and a hotkey script were given; only the hotkey file was imported"
+    );
+    assert_eq!(
+        neutral_text("float_rules is komorebi's old name of ignore_rules"),
+        "float_rules is the window manager's old name of ignore_rules"
+    );
+    assert_eq!(neutral_text("widget yasb.clock.ClockWidget"), "widget clock.ClockWidget");
+    assert_eq!(neutral_text("'!q::Komorebic(\"close\")'"), "'!q::the window manager's command line(\"close\")'");
+    assert_eq!(neutral_text("plain text"), "plain text");
+    assert_eq!(source_label("komorebi.ahk"), "Hotkeys");
+    assert_eq!(source_label("something else"), "Settings");
+}

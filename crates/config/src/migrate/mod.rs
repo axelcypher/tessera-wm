@@ -11,11 +11,16 @@
 mod ahk;
 mod applications;
 mod bar;
+mod detect;
 mod komorebi;
+mod neutral;
 mod rules;
 mod theme;
 mod whkd;
 mod yasb;
+
+pub use detect::{FileKind, detect};
+pub use neutral::{Wording, neutral_text, origin_phrase, source_label};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -80,6 +85,8 @@ pub struct MigrationReport {
     /// Number of bindings converted from the hotkey file (`None` if no hotkey file was given).
     /// `Some(0)` means the file yielded nothing and Tessera's default bindings were used.
     pub hotkey_bindings: Option<usize>,
+    /// How the entries and [`MigrationReport::to_markdown`] name the files and programs.
+    pub wording: Wording,
 }
 
 impl MigrationReport {
@@ -104,10 +111,14 @@ impl MigrationReport {
     /// Renders the report as Markdown.
     #[must_use]
     pub fn to_markdown(&self) -> String {
-        let mut out = String::from("# komorebi → Tessera migration report\n\n");
+        let (title, migrated, migrated_title) = match self.wording {
+            Wording::Named => ("komorebi → Tessera migration report", "migrated", "Migrated"),
+            Wording::Neutral => ("Imported settings", "imported", "Imported"),
+        };
+        let mut out = format!("# {title}\n\n");
         let _ = writeln!(
             out,
-            "- migrated: {}\n- approximated: {}\n- skipped: {}\n",
+            "- {migrated}: {}\n- approximated: {}\n- skipped: {}\n",
             self.count(ReportLevel::Migrated),
             self.count(ReportLevel::Approximated),
             self.count(ReportLevel::Skipped)
@@ -115,7 +126,7 @@ impl MigrationReport {
         for (level, title) in [
             (ReportLevel::Skipped, "Skipped (needs manual attention)"),
             (ReportLevel::Approximated, "Approximated"),
-            (ReportLevel::Migrated, "Migrated"),
+            (ReportLevel::Migrated, migrated_title),
         ] {
             let items: Vec<&ReportEntry> = self.entries.iter().filter(|e| e.level == level).collect();
             if items.is_empty() {
@@ -252,6 +263,22 @@ pub(crate) fn describe_conditions(rule: &tessera_core::rules::Rule) -> String {
 /// Converts komorebi configuration into a Tessera configuration.
 #[must_use]
 pub fn migrate(input: &MigrationInput) -> (Config, MigrationReport) {
+    migrate_with(input, Wording::Named)
+}
+
+/// [`migrate`] with the report in the given wording: [`Wording::Neutral`] names every entry by
+/// the kind of settings it is about ("Hotkeys", "Bar", ...) and words the messages without the
+/// names of other programs (the settings application shows it).
+#[must_use]
+pub fn migrate_with(input: &MigrationInput, wording: Wording) -> (Config, MigrationReport) {
+    let (cfg, mut report) = migrate_named(input);
+    if wording == Wording::Neutral {
+        report = neutral::reword(report);
+    }
+    (cfg, report)
+}
+
+fn migrate_named(input: &MigrationInput) -> (Config, MigrationReport) {
     let mut cfg = Config::default();
     let mut report = MigrationReport::default();
     let applications_given = input.applications_json.is_some() || !input.extra_applications_json.is_empty();
