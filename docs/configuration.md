@@ -1506,9 +1506,9 @@ Each `[[wallpaper.scenes.<name>.layers]]` entry:
 ### [[wallpaper.widgets]]
 
 Widgets drawn over the wallpaper (at most 16). `kind` says what a widget shows; the keys marked
-*audio-trace* belong to that kind. See
-[wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monitor) for how the trace
-behaves.
+*audio-trace* or *lyrics* belong to that kind (the configuration check warns about keys of the
+other kind). See [wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monitor) for
+how the trace behaves and [wallpapers.md](wallpapers.md#widgets-lyrics) for the lyrics.
 
 ```toml
 [[wallpaper.widgets]]
@@ -1517,15 +1517,20 @@ monitors = ["primary"]
 position = [0.75, 0.5]
 direction = "left"
 silence_timeout = 4.0
+
+[[wallpaper.widgets]]
+kind = "lyrics"
+position = [0.5, 0.82]
+font_size = 32
 ```
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `kind` | `"audio-trace"` | `"audio-trace"` | What the widget shows: `audio-trace`, a dot that draws a line jumping with the music. |
+| `kind` | `"audio-trace"` or `"lyrics"` | `"audio-trace"` | What the widget shows: `audio-trace`, a dot that draws a line jumping with the music; `lyrics`, the current line of the playing song, word by word as it is sung. |
 | `name` | string | `""` | A name for the status and the settings app. |
 | `enabled` | bool | `true` | Show the widget. |
 | `monitors` | list of index, `"primary"` or name | `[]` | The monitors that show it, matched like `bar.monitors`; empty = every monitor. |
-| `position` | `[x, y]` | `[0.75, 0.5]` | *audio-trace*: where the dot sits, as fractions of the monitor (each −0.5–1.5). |
+| `position` | `[x, y]` | per kind | Where the widget sits, as fractions of the monitor (each −0.5–1.5). *audio-trace*: the dot (default `[0.75, 0.5]`); *lyrics*: the anchor of the text (default `[0.5, 0.82]`, see `align`). |
 | `direction` | `"left"`, `"right"`, `"up"`, `"down"` or number | `"left"` | *audio-trace*: where the line travels; a number is an angle in degrees, counterclockwise from right. |
 | `speed` | number | `0.2` | *audio-trace*: monitor widths per second (0.01–2). |
 | `amplitude` | number | `0.12` | *audio-trace*: the largest displacement of the dot, as a fraction of the monitor height (0–0.5). |
@@ -1536,12 +1541,22 @@ silence_timeout = 4.0
 | `jitter` | number | `0.1` | *audio-trace*: 0–1; unrest of the line with the loudness between beats. |
 | `silence_threshold` | number | `0.08` | *audio-trace*: loudness below which it counts as silence (0–1 over −60–0 dBFS). |
 | `silence_timeout` | number | `4.0` | *audio-trace*: seconds of silence until no new line is drawn (1–30; 3–5 look best). |
-| `color` | colour | `"#3dff8b"` | *audio-trace*: colour of the line and the dot (with alpha). |
+| `color` | colour | per kind | Colour with alpha. *audio-trace*: of the line and the dot (default `"#3dff8b"`); *lyrics*: of the text (default `"#ffffff"`). |
 | `thickness` | number | `2.5` | *audio-trace*: line width in pixels at 100 % scaling (0.5–20). |
 | `glow` | number | `0.6` | *audio-trace*: strength of the glow (0–1). |
 | `dot_size` | number | `8.0` | *audio-trace*: diameter of the dot in pixels at 100 % scaling (0–40, 0 = no dot). |
 | `dot_after_silence` | `"keep"`, `"fade"` or `"hide"` | `"keep"` | *audio-trace*: what the dot does after `silence_timeout`. |
 | `opacity` | number | `1.0` | Opacity of the whole widget (0–1). |
+| `font_family` | string | `""` | *lyrics*: the font; empty = Segoe UI. |
+| `font_size` | number | `32.0` | *lyrics*: font size in pixels at 100 % scaling (8–160). |
+| `align` | `"left"`, `"center"` or `"right"` | `"center"` | *lyrics*: the lines start at `position`, are centred on it or end there. |
+| `max_width` | number | `0.6` | *lyrics*: the widest line, as a fraction of the monitor width (0.1–1); a longer line wraps onto a second line, one that does not fit on two is drawn smaller. |
+| `shadow` | bool | `true` | *lyrics*: a soft dark shadow behind the text. |
+| `offset_ms` | integer | `0` | *lyrics*: shifts the lyrics in time (−10000–10000); positive values show every word later. |
+| `online` | bool | `true` | *lyrics*: look lyrics up on LRCLIB, sending title, artist, album and length of the track to lrclib.net. |
+| `lyrics_dir` | string | `""` | *lyrics*: a folder with `.lrc` files named `Artist - Title.lrc` or `Title.lrc`; they win over the cache and LRCLIB. |
+| `reveal` | `"word"` or `"line"` | `"word"` | *lyrics*: word by word as it is sung, or each line whole from its start. |
+| `fallback` | `"title"` or `"hide"` | `"title"` | *lyrics*: without synchronized lyrics artist and title (dimmed), or nothing. |
 
 ### [[wallpaper.schedule]]
 

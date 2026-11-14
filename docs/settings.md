@@ -330,7 +330,8 @@ The **Widgets** subpage of the Wallpaper page edits `[[wallpaper.widgets]]`: wid
 wallpaper on chosen monitors. There are two kinds: the **audio trace** that jumps with the music
 like a heart monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monitor))
 and **lyrics**, the current line of the playing song built up word by word as it is sung (like
-the bar's [lyrics widget](bar.md#lyrics-05-s); hidden while nothing plays or the song is paused).
+the bar's [lyrics widget](bar.md#lyrics-05-s), see [wallpapers.md](wallpapers.md#widgets-lyrics);
+hidden while nothing plays or the song is paused).
 The description of the subpage names both.
 
 * **List**: one line per widget (its name, or kind and number, and its monitors). Click a line to

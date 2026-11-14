@@ -14,6 +14,28 @@ such as `-rc.1`.
 
 ## [Unreleased]
 
+### Configuration
+
+* `[[wallpaper.widgets]]`: new kind `lyrics` with the keys `font_family`, `font_size`, `align`,
+  `max_width` and `shadow` for the text and `offset_ms`, `online`, `lyrics_dir`, `reveal` and
+  `fallback` as in the bar's lyrics widget. `position` and `color` now have a default per kind
+  (unchanged for the audio trace; for lyrics the lower centre of the monitor and white). The
+  configuration check warns about keys a widget's kind does not read. Going back to 0.4.0 with
+  a lyrics widget in the user file: 0.4.0 does not know the kind and runs without the user
+  file.
+
+### Added
+
+* A lyrics widget on the wallpaper: the current line of the playing song, built up word by word
+  as it is sung, over the wallpaper on the monitors you choose, with its own position,
+  alignment, font, size, colour, width and a soft shadow that keeps it readable on bright
+  wallpapers. It uses the same lyrics as the bar's lyrics widget (local `.lrc` files, the cache,
+  LRCLIB when allowed), shows `♪` in music breaks and artist and title while a song has no
+  synchronized lyrics, and hides while nothing plays. The settings app adds it under Look >
+  Wallpaper > Widgets, where the kind is now chosen when a widget is added (audio trace or
+  lyrics), and shows only the options of the widget's kind
+  ([docs/wallpapers.md](docs/wallpapers.md#widgets-lyrics)).
+
 ## [0.4.0] — 2026-11-14
 
 ### Configuration

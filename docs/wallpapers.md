@@ -954,8 +954,8 @@ In the settings application the scene editor chooses the kind of background, the
 choose, at the monitor's full resolution. The first kind is the **audio trace**: a dot that
 draws a line while music plays, like a heart monitor: the line jumps with the beat, travels
 away from the dot and out over the edge of the screen, goes flat in silence and stops a few
-seconds later. More kinds (a clock, a spectrum) can follow; every `[[wallpaper.widgets]]` entry
-names its `kind`.
+seconds later. The second kind shows the **lyrics** of the playing song, word by word as they
+are sung ([below](#widgets-lyrics)). Every `[[wallpaper.widgets]]` entry names its `kind`.
 
 ```toml
 [wallpaper]
@@ -1193,6 +1193,83 @@ the status (`audio_problem`) and the Widgets tab of the settings application say
 (`widgets`: `name`, `kind`, `state` = `drawing`, `silent`, `stopped`, `idle` or `paused`, the
 number of `points`, and `audio_problem` when there is no sound to react to). After a device loss
 or a monitor change the widgets are drawn again like the layers of a scene.
+
+## Widgets: lyrics
+
+A widget of `kind = "lyrics"` shows the current line of the song that plays (any player that
+reports to the Windows media session, like Spotify, a browser or foobar2000), built up word by
+word as it is sung: a word appears once it is sung. It uses the same synchronized lyrics as the
+bar's [lyrics widget](bar.md#lyrics-05-s): a local `.lrc` file from `lyrics_dir`, else the
+cache in `%LOCALAPPDATA%\Tessera\lyrics`, else [LRCLIB](https://lrclib.net) when `online` is on.
+
+```toml
+[[wallpaper.widgets]]
+kind = "lyrics"
+monitors = ["primary"]            # omitted = every monitor
+position = [0.5, 0.82]            # the anchor of the text, as fractions of the monitor
+align = "center"                  # the lines start ("left"), are centred on ("center") or end ("right") there
+font_family = "Segoe UI"          # any installed font; empty or omitted = Segoe UI
+font_size = 32                    # pixels at 100 % scaling (8-160), grows with the monitor's DPI
+max_width = 0.6                   # the widest line, as a fraction of the monitor width (0.1-1.0)
+color = "#ffffff"
+shadow = true                     # a soft dark shadow, readable on bright wallpapers
+opacity = 1.0
+offset_ms = 0                     # positive: every word later; negative: earlier (-10000-10000)
+online = true                     # look lyrics up on LRCLIB (sends title, artist, album, length)
+lyrics_dir = 'D:\Music\Lyrics'    # .lrc files named "Artist - Title.lrc" or "Title.lrc" (optional)
+reveal = "word"                   # "word": word by word; "line": each line whole from its start
+fallback = "title"                # without synchronized lyrics: artist and title, dimmed; "hide": nothing
+```
+
+Apart from `monitors` and `lyrics_dir`, these are the defaults: `kind = "lyrics"` alone is a
+complete widget on every monitor. `position` and `color` are shared with the audio trace but
+have defaults of their own for lyrics (the lower centre, white). Keys of the audio trace
+(`speed`, `glow`, …) are not read by a lyrics widget and vice versa; the configuration check
+warns about them.
+
+**What it shows.**
+
+* The line that is sung; with `reveal = "word"` the whole line is laid out and only its sung
+  words are drawn, so every word appears where it stays and the line does not move while it
+  builds up. `offset_ms` corrects players whose reported position is ahead of or behind what you
+  hear. Without word time stamps in the lyrics the word times are estimated.
+* `♪` in a music break (before the first line, on empty lines, and once a line is sung and the
+  next is still far away) and for an instrumental track.
+* While a song has no synchronized lyrics, while they are looked up and when they cannot be
+  fetched: artist and title, dimmed (`fallback = "title"`), or nothing (`fallback = "hide"`).
+* Nothing while nothing plays: without a media session, without a track and while the song is
+  paused.
+
+**Layout.** The text is vertically centred on `position`; horizontally the lines start there,
+are centred on it or end there (`align`). A line wider than `max_width` wraps onto a second
+line; one that does not fit on two lines is drawn smaller, down to half of `font_size` (beyond
+that it wraps further). Text near an edge is moved inside the monitor. The font is drawn
+semi-bold.
+
+**Privacy.** LRCLIB is asked only when no local file and no cached copy has the lyrics, and only
+with `online = true`: the request sends the title, artist, album and length of the playing track
+to lrclib.net. Answers (also "no lyrics" and "instrumental") are cached; deleting the cache
+folder is always safe.
+
+**Resource use.**
+
+* One lyrics source runs in the wallpaper service while at least one enabled lyrics widget is
+  planned on a monitor, shared by all of them (one result per distinct `offset_ms`, `online` and
+  `lyrics_dir`). It reads the media session twice a second while a song plays (every 2 s
+  otherwise), sleeps until the next word in between, and pauses with the widgets' monitors
+  (fullscreen, lock screen, battery, covered, `tesserac fx pause`). Audio capture is not needed.
+* The text is laid out with DirectWrite and rasterized into a bitmap in memory, with the shadow
+  blurred on the CPU, only when it changes (a word, a line, a setting, the monitor's scale); the
+  picture is uploaded as a texture of its own size. Every frame draws it as one textured
+  rectangle over the wallpaper; a still wallpaper (an image, the fallback colour) draws one new
+  frame per word and nothing in between. Lyrics never make a monitor composite like a scene.
+* After a device loss the pictures are rasterized and uploaded again; on the WARP software
+  rasterizer they look the same.
+
+**Problems.** The bar's lyrics widget and the wallpaper widget work independently; both may run
+at the same time (each program reads the media session itself; they share the cache). Lyrics
+that run ahead or behind: set `offset_ms`. `tesserac fx status` lists a lyrics widget with
+`kind = "lyrics"` and `state` = `drawing` (it shows text), `idle` or `paused`.
 
 ## Commands and configuration
 
