@@ -12,7 +12,9 @@
 //! Titles, labels, secondary text, values that are not set and links are told apart by size,
 //! weight, colour and italics (see [`super::theme`]).
 
-use eframe::egui::{self, Color32, RichText, Sense, Ui, pos2, vec2};
+use std::sync::Arc;
+
+use eframe::egui::{self, Color32, RichText, Sense, Ui, Vec2, pos2, vec2};
 use toml::Value;
 
 use crate::keypath::KeyPath;
@@ -368,11 +370,12 @@ fn quick_choice_with<T: PartialEq + Clone>(
     current: Option<&T>,
 ) -> (Option<T>, egui::Response) {
     let mut picked = None;
+    let size = choice_size(ui, choices);
     let row = ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(theme::TILE_GAP, theme::TILE_GAP);
         for c in choices {
             let selected = current == Some(&c.value);
-            if choice_tile(ui, c.title, c.description, selected).clicked() && !selected {
+            if choice_tile(ui, size, c.title, c.description, selected).clicked() && !selected {
                 picked = Some(c.value.clone());
             }
         }
@@ -381,9 +384,37 @@ fn quick_choice_with<T: PartialEq + Clone>(
     (picked, row.response)
 }
 
-/// One tile of [`quick_choice`].
-fn choice_tile(ui: &mut Ui, title: &str, description: &str, selected: bool) -> egui::Response {
-    let size = vec2(theme::CHOICE_WIDTH, theme::CHOICE_HEIGHT);
+/// The size of every tile of a row of quick choices: the available width shared out (between
+/// [`theme::CHOICE_WIDTH`] and [`theme::CHOICE_MAX_WIDTH`] per tile; narrower rows wrap) and
+/// high enough for the tallest title and description, so that no description is cut off.
+fn choice_size<T>(ui: &Ui, choices: &[Choice<'_, T>]) -> Vec2 {
+    let n = choices.len().max(1) as f32;
+    let shared = (ui.available_width() - theme::TILE_GAP * (n - 1.0)) / n;
+    let width = shared.clamp(theme::CHOICE_WIDTH, theme::CHOICE_MAX_WIDTH);
+    let inner = width - 2.0 * theme::TILE_PADDING.x;
+    let text = choices
+        .iter()
+        .map(|c| {
+            let (title, description) = choice_text(ui, c.title, c.description, inner);
+            title.size().y + theme::GAP_S + description.size().y
+        })
+        .fold(0.0_f32, f32::max);
+    vec2(width, (text + 2.0 * theme::TILE_PADDING.y).ceil().max(theme::CHOICE_HEIGHT))
+}
+
+/// The title and the description of a quick-choice tile, laid out `width` wide.
+fn choice_text(ui: &Ui, title: &str, description: &str, width: f32) -> (Arc<egui::Galley>, Arc<egui::Galley>) {
+    let p = theme::palette();
+    let painter = ui.painter();
+    let title_font = egui::FontId::new(theme::BODY_SIZE, theme::title_family(ui));
+    let title = painter.layout(title.to_owned(), title_font, p.text, width);
+    let description =
+        painter.layout(description.to_owned(), egui::FontId::proportional(theme::SMALL_SIZE), p.weak, width);
+    (title, description)
+}
+
+/// One tile of [`quick_choice`], `size` large (see [`choice_size`]).
+fn choice_tile(ui: &mut Ui, size: Vec2, title: &str, description: &str, selected: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, enabled, selected, title));
@@ -401,20 +432,10 @@ fn choice_tile(ui: &mut Ui, title: &str, description: &str, selected: bool) -> e
         let painter = ui.painter();
         painter.rect(rect, theme::RADIUS, fill, edge, egui::StrokeKind::Inside);
         let inner = rect.shrink2(theme::TILE_PADDING);
-        let title_font = egui::FontId::new(theme::BODY_SIZE, theme::title_family(ui));
-        let title = painter.layout(title.to_owned(), title_font, p.text, inner.width());
+        let (title, description) = choice_text(ui, title, description, inner.width());
         let title_height = title.size().y;
         painter.galley(inner.left_top(), title, p.text);
-        let mut job = egui::text::LayoutJob::simple(
-            description.to_owned(),
-            egui::FontId::proportional(theme::SMALL_SIZE),
-            p.weak,
-            inner.width(),
-        );
-        job.wrap.max_rows = 2;
-        job.wrap.overflow_character = Some('…');
-        let galley = painter.layout_job(job);
-        painter.galley(pos2(inner.left(), inner.top() + title_height + theme::GAP_S), galley, p.weak);
+        painter.galley(pos2(inner.left(), inner.top() + title_height + theme::GAP_S), description, p.weak);
         if selected {
             // A filled dot in the corner, like a chosen radio button.
             let c = pos2(rect.right() - theme::TILE_PADDING.x - 4.0, rect.top() + theme::TILE_PADDING.y + 6.0);
@@ -769,6 +790,58 @@ pub(crate) fn more_tile(ui: &mut Ui, ctx: &mut Ctx<'_>, page: Page, sub: Sub, su
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::test_support::{drawn_texts, filled_rects, shapes, themed};
+
+    /// A frame `width` points wide.
+    fn wide_frame(egui_ctx: &egui::Context, width: f32, body: impl FnMut(&mut Ui)) -> egui::FullOutput {
+        let mut body = body;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0))),
+            ..egui::RawInput::default()
+        };
+        egui_ctx.run(input, |c| {
+            egui::CentralPanel::default().show(c, |ui| body(ui));
+        })
+    }
+
+    /// The quick-choice tiles share a wide row (up to their largest width) and keep their
+    /// smallest width on a narrow one, and every description is shown whole: the tiles grow in
+    /// height instead of cutting it off.
+    #[test]
+    fn quick_choices_share_the_row_and_show_whole_descriptions() {
+        let long = "Every monitor renders its part of one picture: the scene continues across the bezels and the \
+                    parallax follows the whole desktop, also on monitors of other sizes.";
+        let choices = [
+            Choice { value: 0, title: "Off", description: "No animated wallpaper." },
+            Choice { value: 1, title: "One per monitor", description: "Every monitor shows a complete picture." },
+            Choice { value: 2, title: "One canvas over the desktop", description: long },
+            Choice { value: 3, title: "One window over all monitors", description: "The original span mode." },
+        ];
+        let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let egui_ctx = themed(egui::Theme::Dark);
+        for (width, expected) in [(2000.0, theme::CHOICE_MAX_WIDTH), (420.0, theme::CHOICE_WIDTH)] {
+            let mut size = Vec2::ZERO;
+            let mut out = wide_frame(&egui_ctx, width, |ui| size = choice_size(ui, &choices));
+            assert!((size.x - expected).abs() < 0.01, "{width}: {size:?}");
+            assert!(size.y >= theme::CHOICE_HEIGHT, "{width}: {size:?}");
+            for _ in 0..2 {
+                out = wide_frame(&egui_ctx, width, |ui| {
+                    let _ = quick_choice_with(ui, &choices, Some(&1));
+                });
+            }
+            let texts = drawn_texts(&out);
+            let shown = texts.iter().find(|(t, _, _)| words(t) == words(long));
+            let Some((_, _, rect)) = shown else { panic!("{width}: the whole description is drawn: {texts:?}") };
+            assert!(!texts.iter().any(|(t, _, _)| t.contains('\u{2026}')), "{width}: nothing is cut off");
+            // The description ends inside its tile.
+            let tiles: Vec<egui::Rect> = filled_rects(&shapes(&out))
+                .into_iter()
+                .map(|(r, _)| r)
+                .filter(|r| (r.width() - size.x).abs() < 0.5)
+                .collect();
+            assert!(tiles.iter().any(|t| t.expand(0.5).contains_rect(*rect)), "{width}: {rect:?} in one of {tiles:?}");
+        }
+    }
 
     /// Every icon is in the fonts the window has without the Windows fonts (the built-in ones),
     /// so that no tile shows an empty box.

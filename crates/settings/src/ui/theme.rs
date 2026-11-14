@@ -269,8 +269,10 @@ pub(crate) const TILE_HEIGHT: f32 = 54.0;
 /// The square of the icon of a tile, and the size of its glyph.
 pub(crate) const TILE_ICON: f32 = 32.0;
 pub(crate) const TILE_ICON_SIZE: f32 = 16.0;
-/// A quick-choice tile.
+/// A quick-choice tile: at least this wide and high; the tiles of a row share its width up to
+/// [`CHOICE_MAX_WIDTH`] each and grow in height until every description fits.
 pub(crate) const CHOICE_WIDTH: f32 = 172.0;
+pub(crate) const CHOICE_MAX_WIDTH: f32 = 320.0;
 pub(crate) const CHOICE_HEIGHT: f32 = 76.0;
 /// The outline of a chosen quick-choice tile.
 pub(crate) const SELECTED_WIDTH: f32 = 1.5;
