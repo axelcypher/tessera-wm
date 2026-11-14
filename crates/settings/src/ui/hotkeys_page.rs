@@ -4,6 +4,11 @@
 //! Each binding is one row: the key combination (typed, or recorded with ⏺), its command(s),
 //! its status and a "⋯" menu with the labelled actions of the row. New bindings are typed into
 //! a row of their own and added only when they are complete and valid.
+//!
+//! The page has a switch tile for the built-in hotkeys, a tile for the bindings that are the
+//! same in every application (subpage `bindings`), one for those that differ per application
+//! (subpage `apps`) and one tile per binding mode (`Sub::item("mode", name)`), below which a new
+//! mode is added. The key capture and the command palette are windows over every subpage.
 
 use eframe::egui::{self, RichText, Ui};
 use toml::{Table, Value};
@@ -11,68 +16,336 @@ use toml::{Table, Value};
 use crate::backend::config::parse_hotkey;
 use crate::document::{Document, Source};
 use crate::hotkeys::{self, AppEntry, BindingForm};
-use crate::keypath::KeyPath;
+use crate::keypath::{KeyPath, Seg};
 use crate::strings as s;
 use crate::value;
 
 use super::generic;
+use super::kit;
+use super::pages::{Page, Sub, SubDef};
 use super::theme;
-use super::widgets::{self, BindingDraft, Capture, CaptureTarget, Ctx, MenuItem, PaletteTarget};
+use super::widgets::{self, Action, BindingDraft, Capture, CaptureTarget, Ctx, MenuItem, PaletteTarget};
+
+/// The id of the subpage of the bindings that are the same in every application.
+const BINDINGS: &str = "bindings";
+/// The id of the subpage of the bindings that differ per application.
+const APPS: &str = "apps";
+/// The id of the subpage of one binding mode (its item is the mode's name).
+const MODE: &str = "mode";
+
+const DESCRIPTION: &str =
+    "Key combinations and the commands they run. Commands are checked with the same parser as Tessera.";
+const ENABLED_TITLE: &str = "Built-in hotkeys";
+const ENABLED_OFF: &str = "Off: the key combinations reach other programs";
+const BINDINGS_TITLE: &str = "Key bindings";
+const BINDINGS_INTRO: &str = "Key combinations that run the same commands in every application.";
+const NEW_BINDING_SECTION: &str = "New binding";
+const RECORD_INTRO: &str = "Type a key combination or record it with ⏺. Combinations that Tessera or another \
+                            program already uses cannot be recorded while it runs (Windows delivers them to that \
+                            program); type them instead.";
+const BINDINGS_SECTION: &str = "Bindings";
+const APPS_TITLE: &str = "Application-specific bindings";
+const APPS_INTRO: &str = "Bindings that run other commands in some applications, or leave the key to them.";
+const NO_APP_BINDINGS: &str =
+    "No binding differs per application yet. Choose it in the ⋯ menu of a binding on the Key bindings page.";
+const MODES_TITLE: &str = "Binding modes";
+const MODES_INTRO: &str = "Modal sets of bindings (like i3/sway modes), e.g. a resize mode entered with alt+r.";
+const MODE_INTRO: &str = "Bindings that apply while the mode is on, and the keys that enter and leave it.";
+const MODE_SECTION: &str = "Entering and leaving";
+const MODE_BINDINGS_SECTION: &str = "Bindings in this mode";
+const FILTER_LABEL: &str = "Filter";
+const FILTER_HINT: &str = "key or command";
+const NO_BINDINGS: &str = "No bindings yet.";
+const NO_MATCHES: &str = "No binding matches the filter.";
 
 /// The subpages of the Hotkeys page of which there is only one, with the settings they show (see
-/// [`super::pages::SubDef`]).
-pub(crate) const SUBPAGES: &[super::pages::SubDef] = &[];
+/// [`SubDef`]). Which of the two shows a binding depends on its value ([`locate`]); the modes
+/// have subpages of their own.
+pub(crate) const SUBPAGES: &[SubDef] = &[
+    SubDef { id: BINDINGS, title: BINDINGS_TITLE, keys: &["hotkeys.bindings"] },
+    SubDef { id: APPS, title: APPS_TITLE, keys: &[] },
+];
 
-/// The subpage of the Hotkeys page that shows `path`, for subpages of list elements (`None`: the static
-/// subpages decide, see [`super::pages::Page::locate`]).
-pub(crate) fn locate(path: &KeyPath, doc: &crate::document::Document) -> Option<super::pages::Sub> {
-    let _ = (path, doc);
-    None
+/// The subpage of the Hotkeys page that shows `path`: a mode (`hotkeys.modes.<name>…`) has one of
+/// its own, a binding of `hotkeys.bindings` with entries per application is on `apps`, every
+/// other binding on `bindings` (`None`: the static subpages decide, see [`Page::locate`]).
+pub(crate) fn locate(path: &KeyPath, doc: &Document) -> Option<Sub> {
+    match path.segments() {
+        [Seg::Key(h), Seg::Key(m), Seg::Key(name), ..] if h == "hotkeys" && m == "modes" => {
+            Some(Sub::item(MODE, name.clone()))
+        }
+        [Seg::Key(h), Seg::Key(b), Seg::Key(key), ..] if h == "hotkeys" && b == "bindings" => {
+            let kp = KeyPath::parse("hotkeys.bindings").key(key.clone());
+            let value = doc.effective_value(&kp).or_else(|| doc.user_value(&kp));
+            Some(Sub::of(if value.is_some_and(is_per_app) { APPS } else { BINDINGS }))
+        }
+        _ => None,
+    }
 }
 
-/// The title of a subpage of the Hotkeys page that shows a list element (`None`: the title of its
-/// [`super::pages::SubDef`]).
-pub(crate) fn sub_title(sub: &super::pages::Sub, doc: &crate::document::Document) -> Option<String> {
-    let _ = (sub, doc);
-    None
+/// The title of the subpage of a mode: `Mode "resize"`.
+pub(crate) fn sub_title(sub: &Sub, doc: &Document) -> Option<String> {
+    let _ = doc;
+    (sub.id == MODE).then(|| mode_title(sub.item.as_deref().unwrap_or_default()))
+}
+
+fn mode_title(name: &str) -> String {
+    format!("Mode \"{name}\"")
+}
+
+/// Whether a binding has entries per application.
+fn is_per_app(value: &Value) -> bool {
+    matches!(hotkeys::binding_form(value), Some(BindingForm::PerApp { .. }))
+}
+
+/// Which bindings of a table a list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Show {
+    /// All of them (the bindings of a mode).
+    All,
+    /// Those that are the same in every application.
+    Everywhere,
+    /// Those with entries per application.
+    PerApp,
+}
+
+impl Show {
+    fn shows(self, value: &Value) -> bool {
+        match self {
+            Self::All => true,
+            Self::Everywhere => !is_per_app(value),
+            Self::PerApp => is_per_app(value),
+        }
+    }
+}
+
+/// The bindings of the table at `table` (key as Tessera merges it, value).
+fn binding_entries(doc: &Document, table: &KeyPath) -> Vec<(String, Value)> {
+    doc.effective_value(table)
+        .and_then(Value::as_table)
+        .map(|t| t.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default()
+}
+
+/// The names of the binding modes.
+fn mode_names(doc: &Document) -> Vec<String> {
+    doc.effective_value(&KeyPath::parse("hotkeys.modes"))
+        .and_then(Value::as_table)
+        .map(|t| t.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// "3 bindings" (or a part that is not set for none).
+fn count_part(n: usize, none: &str) -> kit::Part {
+    match n {
+        0 => kit::Part::unset(none),
+        1 => kit::Part::set("1 binding"),
+        n => kit::Part::set(format!("{n} bindings")),
+    }
+}
+
+/// Up to `max` texts joined by commas, with "…" when there are more.
+fn first_of(items: &[String], max: usize) -> String {
+    let mut text = items.iter().take(max).cloned().collect::<Vec<_>>().join(", ");
+    if items.len() > max {
+        text.push_str(", …");
+    }
+    text
+}
+
+/// The summary of the switch tile: off, or how many bindings and modes there are.
+fn enabled_summary(ctx: &Ctx<'_>) -> Vec<kit::Part> {
+    let on = ctx.doc.effective_value(&KeyPath::parse("hotkeys.enabled")).and_then(Value::as_bool).unwrap_or(true);
+    if !on {
+        return vec![kit::Part::set(ENABLED_OFF)];
+    }
+    let bindings = binding_entries(ctx.doc, &KeyPath::parse("hotkeys.bindings")).len();
+    let modes = mode_names(ctx.doc).len();
+    let mut parts = vec![count_part(bindings, "no bindings yet")];
+    match modes {
+        0 => {}
+        1 => parts.push(kit::Part::set("1 mode")),
+        n => parts.push(kit::Part::set(format!("{n} modes"))),
+    }
+    parts
+}
+
+/// The summary of the tile of a list of bindings: how many, and the first key combinations.
+fn bindings_summary(entries: &[&(String, Value)], none: &str) -> Vec<kit::Part> {
+    let mut parts = vec![count_part(entries.len(), none)];
+    if !entries.is_empty() {
+        let keys: Vec<String> = entries.iter().map(|(k, _)| k.clone()).collect();
+        parts.push(kit::Part::set(first_of(&keys, 4)));
+    }
+    parts
+}
+
+/// The summary of the tile of the bindings per application: how many, and for which
+/// applications.
+fn apps_summary(entries: &[&(String, Value)]) -> Vec<kit::Part> {
+    let mut parts = vec![count_part(entries.len(), "none")];
+    let mut apps: Vec<String> = Vec::new();
+    for (_, v) in entries {
+        if let Some(BindingForm::PerApp { apps: entries, .. }) = hotkeys::binding_form(v) {
+            for (exe, _) in entries {
+                if !apps.iter().any(|a| a.eq_ignore_ascii_case(&exe)) {
+                    apps.push(exe);
+                }
+            }
+        }
+    }
+    if !apps.is_empty() {
+        parts.push(kit::Part::set(first_of(&apps, 3)));
+    }
+    parts
+}
+
+/// The summary of the tile of a mode: the key that enters it and its bindings.
+fn mode_summary(ctx: &Ctx<'_>, mp: &KeyPath) -> Vec<kit::Part> {
+    let enter = kit::Part::of(
+        ctx,
+        &mp.key("enter"),
+        |v| format!("entered with {}", value::display_short(v)),
+        "no key enters it",
+    );
+    let bindings = binding_entries(ctx.doc, &mp.key("bindings")).len();
+    vec![enter, count_part(bindings, "no bindings")]
 }
 
 pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::page_title(
-        ui,
-        s::PAGE_HOTKEYS,
-        Some("Key combinations and the commands they run. Commands are checked with the same parser as Tessera."),
-    );
-    generic::fields(ui, ctx, &KeyPath::parse("hotkeys"), &["enabled"]);
-    let bindings_path = KeyPath::parse("hotkeys.bindings");
-    widgets::section_title_at(
-        ui,
-        Some((ctx, &bindings_path)),
-        "Bindings",
-        Some(
-            "Type a key combination or record it with ⏺. Combinations that Tessera or another program already \
-             uses cannot be recorded while it runs (Windows delivers them to that program); type them instead.",
-        ),
-    );
-    new_binding_row(ui, ctx, &bindings_path);
-    ui.add_space(theme::GAP_M);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Filter").weak());
-        ui.add(widgets::field(&mut ctx.state.hotkey_filter).hint_text("key or command").desired_width(200.0));
+    if let Some(sub) = ctx.state.sub.clone() {
+        match sub.id {
+            MODE => mode_page(ui, ctx, &sub),
+            APPS => apps_page(ui, ctx, &sub),
+            _ => bindings_page(ui, ctx, &sub),
+        }
+        return;
+    }
+    kit::page_header(ui, ctx, Page::Hotkeys, DESCRIPTION);
+    let hotkeys = KeyPath::parse("hotkeys");
+    let entries = binding_entries(ctx.doc, &hotkeys.key("bindings"));
+    let per_app: Vec<&(String, Value)> = entries.iter().filter(|(_, v)| is_per_app(v)).collect();
+    let everywhere: Vec<&(String, Value)> = entries.iter().filter(|(_, v)| !is_per_app(v)).collect();
+    kit::tiles(ui, |ui| {
+        let summary = enabled_summary(ctx);
+        let enabled = hotkeys.key("enabled");
+        kit::switch_tile(ui, ctx, Page::Hotkeys, &enabled, None, kit::Icon::Power, ENABLED_TITLE, &summary);
+        let summary = bindings_summary(&everywhere, "none yet");
+        kit::open_tile(ui, ctx, Page::Hotkeys, Sub::of(BINDINGS), kit::Icon::Keyboard, BINDINGS_TITLE, &summary);
+        let summary = apps_summary(&per_app);
+        kit::open_tile(ui, ctx, Page::Hotkeys, Sub::of(APPS), kit::Icon::Window, APPS_TITLE, &summary);
     });
-    bindings(ui, ctx, &bindings_path);
-    let modes_path = KeyPath::parse("hotkeys.modes");
-    widgets::section_title_at(
-        ui,
-        Some((ctx, &modes_path)),
-        "Modes",
-        Some("Modal sets of bindings (like i3/sway modes), e.g. a resize mode entered with alt+r."),
-    );
-    modes(ui, ctx);
+    let modes_path = hotkeys.key("modes");
+    kit::section_title(ui, Some((ctx, &modes_path)), MODES_TITLE, Some(MODES_INTRO));
+    let names = mode_names(ctx.doc);
+    if !names.is_empty() {
+        kit::tiles(ui, |ui| {
+            for name in &names {
+                let summary = mode_summary(ctx, &modes_path.key(name.clone()));
+                let sub = Sub::item(MODE, name.clone());
+                kit::open_tile(ui, ctx, Page::Hotkeys, sub, kit::Icon::Stack, &mode_title(name), &summary);
+            }
+        });
+    }
+    if !ctx.locked(&modes_path) {
+        new_mode_row(ui, ctx, &modes_path);
+    }
 }
 
-/// A key combination field: typed text (stored when it loses focus) and a record button.
-fn key_field(ui: &mut Ui, ctx: &mut Ctx<'_>, target: CaptureTarget, current: &str, buffer_key: &KeyPath) {
+/// The filter of the lists of bindings (the same on every subpage).
+fn filter_row(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(FILTER_LABEL).color(theme::palette().weak));
+        ui.add(widgets::field(&mut ctx.state.hotkey_filter).hint_text(FILTER_HINT).desired_width(200.0));
+    });
+}
+
+/// The subpage of the bindings that are the same in every application: the row that adds one and
+/// the list.
+fn bindings_page(ui: &mut Ui, ctx: &mut Ctx<'_>, sub: &Sub) {
+    let table = KeyPath::parse("hotkeys.bindings");
+    kit::sub_header(ui, ctx, Page::Hotkeys, sub, Some(BINDINGS_INTRO));
+    if !ctx.locked(&table) {
+        kit::section_title(ui, None, NEW_BINDING_SECTION, Some(RECORD_INTRO));
+        new_binding_row(ui, ctx, &table);
+    }
+    kit::section_title(ui, Some((ctx, &table)), BINDINGS_SECTION, None);
+    kit::card(ui, |ui| {
+        filter_row(ui, ctx);
+        bindings(ui, ctx, &table, Show::Everywhere);
+    });
+}
+
+/// The subpage of the bindings that differ per application.
+fn apps_page(ui: &mut Ui, ctx: &mut Ctx<'_>, sub: &Sub) {
+    let table = KeyPath::parse("hotkeys.bindings");
+    kit::sub_header(ui, ctx, Page::Hotkeys, sub, Some(APPS_INTRO));
+    let any = binding_entries(ctx.doc, &table).iter().any(|(_, v)| is_per_app(v));
+    kit::section(ui, BINDINGS_SECTION, None, |ui| {
+        if any {
+            filter_row(ui, ctx);
+            bindings(ui, ctx, &table, Show::PerApp);
+        } else {
+            widgets::hint(ui, NO_APP_BINDINGS);
+            if kit::link(ui, BINDINGS_TITLE).clicked() {
+                ctx.state.sub = Some(Sub::of(BINDINGS));
+            }
+        }
+    });
+}
+
+/// The subpage of a binding mode: its "⋯" menu (remove), the keys that enter and leave it and
+/// its bindings. The subpage of a mode that is gone closes.
+fn mode_page(ui: &mut Ui, ctx: &mut Ctx<'_>, sub: &Sub) {
+    let name = sub.item.clone().unwrap_or_default();
+    let mp = KeyPath::parse("hotkeys.modes").key(name.clone());
+    if ctx.doc.effective_value(&mp).is_none() {
+        ctx.state.sub = None;
+        return;
+    }
+    kit::sub_header(ui, ctx, Page::Hotkeys, sub, Some(MODE_INTRO));
+    let locked = ctx.locked(&mp);
+    let in_file = ctx.doc.user_value(&mp).is_some();
+    let remove = ui
+        .horizontal(|ui| {
+            widgets::status_icons(ui, ctx, &mp);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = match ctx.doc.inherited_value(&mp) {
+                    None => format!("Remove mode \"{name}\""),
+                    Some(_) => format!("Restore the default of mode \"{name}\""),
+                };
+                let reason = if locked {
+                    Some(s::LOCKED_HINT)
+                } else if !in_file {
+                    Some("The mode comes from the machine defaults, not from your file.")
+                } else {
+                    None
+                };
+                let items = [MenuItem::new(ModeAction::Remove, label).disabled_if(reason)];
+                widgets::menu(ui, &items) == Some(ModeAction::Remove)
+            })
+            .inner
+        })
+        .inner;
+    if remove {
+        ctx.reset(&mp);
+        if ctx.doc.effective_value(&mp).is_none() {
+            ctx.state.sub = None;
+        }
+        return;
+    }
+    mode_body(ui, ctx, &mp, locked);
+}
+
+/// A key combination field: typed text (stored when it loses focus) and a record button. Returns
+/// the response of the text field.
+fn key_field(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    target: CaptureTarget,
+    current: &str,
+    buffer_key: &KeyPath,
+) -> egui::Response {
     let mut text = ctx.state.buffers.get(buffer_key).cloned().unwrap_or_else(|| current.to_owned());
     let parsed = parse_hotkey(&text);
     let mut edit = widgets::field(&mut text).desired_width(175.0).font(egui::TextStyle::Monospace);
@@ -98,6 +371,7 @@ fn key_field(ui: &mut Ui, ctx: &mut Ctx<'_>, target: CaptureTarget, current: &st
         store_key(ctx, &target, &text);
     }
     record_button(ui, ctx, target, current);
+    resp
 }
 
 /// ⏺: records the key combination for `target`.
@@ -317,9 +591,11 @@ fn apply_binding_action(ctx: &mut Ctx<'_>, kp: &KeyPath, value: &Value, action: 
         (BindingAction::PerApp, Some(BindingForm::Always(commands))) => {
             let per_app = BindingForm::PerApp { default: Some(commands), apps: Vec::new() };
             ctx.set(kp, hotkeys::binding_value(&per_app));
+            follow_binding(ctx, kp);
         }
         (BindingAction::SameEverywhere, Some(BindingForm::PerApp { default: Some(commands), .. })) => {
             ctx.set(kp, hotkeys::actions_value(&commands));
+            follow_binding(ctx, kp);
         }
         (BindingAction::Remove, _) => ctx.reset(kp),
         _ => {}
@@ -327,19 +603,28 @@ fn apply_binding_action(ctx: &mut Ctx<'_>, kp: &KeyPath, value: &Value, action: 
     ctx.doc.end_edit();
 }
 
-/// The bindings of a table (`hotkeys.bindings` or a mode's bindings).
-fn bindings(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath) {
-    let entries: Vec<(String, Value)> = ctx
-        .doc
-        .effective_value(table)
-        .and_then(Value::as_table)
-        .map(|t| t.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-        .unwrap_or_default();
+/// A binding of `hotkeys.bindings` that became one per application (or the same everywhere
+/// again) moves to the other subpage: the page follows it there.
+fn follow_binding(ctx: &mut Ctx<'_>, kp: &KeyPath) {
+    if kp.parent().is_some_and(|t| t == KeyPath::parse("hotkeys.bindings")) {
+        ctx.act(Action::Open(Page::Hotkeys, Some(kp.clone())));
+    }
+}
+
+/// The bindings of a table (`hotkeys.bindings` or a mode's bindings) that `show` takes, and that
+/// match the filter.
+fn bindings(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath, show: Show) {
+    let entries: Vec<(String, Value)> =
+        binding_entries(ctx.doc, table).into_iter().filter(|(_, v)| show.shows(v)).collect();
     if entries.is_empty() {
-        widgets::hint(ui, "No bindings yet.");
+        widgets::hint(ui, NO_BINDINGS);
         return;
     }
     let filter = ctx.state.hotkey_filter.clone();
+    if !entries.iter().any(|(k, v)| matches_filter(&filter, k, v)) {
+        widgets::hint(ui, NO_MATCHES);
+        return;
+    }
     egui::Grid::new((table, "bindings")).striped(true).num_columns(4).spacing([10.0, 4.0]).show(ui, |ui| {
         for (key, value) in &entries {
             if !matches_filter(&filter, key, value) {
@@ -354,13 +639,15 @@ fn bindings(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath) {
             let written = ctx.doc.user_path(&kp).last_key().unwrap_or(key).to_owned();
             ui.add_enabled_ui(whole, |ui| {
                 ui.horizontal(|ui| {
-                    key_field(
+                    let resp = key_field(
                         ui,
                         ctx,
                         CaptureTarget::BindingKey(table.clone(), written.clone()),
                         &written,
                         &kp.key("#key"),
                     );
+                    // A jump to the binding (search, problems, a move between the subpages).
+                    ctx.take_highlight(&kp, &resp);
                 });
             });
             ui.add_enabled_ui(!locked, |ui| binding_editor(ui, ctx, &kp, value));
@@ -572,92 +859,54 @@ enum ModeAction {
     Remove,
 }
 
-fn modes(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    let modes_path = KeyPath::parse("hotkeys.modes");
-    let names: Vec<String> = ctx
-        .doc
-        .effective_value(&modes_path)
-        .and_then(Value::as_table)
-        .map(|t| t.keys().cloned().collect())
-        .unwrap_or_default();
-    for name in &names {
-        let mp = modes_path.key(name.clone());
-        let locked = ctx.locked(&mp);
-        let mut title = RichText::new(format!("Mode \"{name}\"")).strong();
-        title = widgets::marked(title, ctx.doc.worst_under(&mp));
-        let in_file = ctx.doc.user_value(&mp).is_some();
-        let remove = generic::collapsing_with_menu(
-            ui,
-            ctx,
-            &mp,
-            title,
-            false,
-            |ui, ctx| {
-                let label = match ctx.doc.inherited_value(&mp) {
-                    None => format!("Remove mode \"{name}\""),
-                    Some(_) => format!("Restore the default of mode \"{name}\""),
-                };
-                let reason = if locked {
-                    Some(s::LOCKED_HINT)
-                } else if !in_file {
-                    Some("The mode comes from the machine defaults, not from your file.")
-                } else {
-                    None
-                };
-                let items = [MenuItem::new(ModeAction::Remove, label).disabled_if(reason)];
-                widgets::menu(ui, &items) == Some(ModeAction::Remove)
-            },
-            |ui, ctx| mode_body(ui, ctx, &mp, locked),
-        );
-        if remove {
-            ctx.reset(&mp);
-        }
-    }
-    if ctx.locked(&modes_path) {
-        return;
-    }
-    new_mode_row(ui, ctx, &modes_path);
-}
-
-/// The settings and bindings of the mode at `mp`.
+/// The settings and bindings of the mode at `mp`, in cards.
 fn mode_body(ui: &mut Ui, ctx: &mut Ctx<'_>, mp: &KeyPath, locked: bool) {
     ui.add_enabled_ui(!locked, |ui| {
-        // Rows like those of the other pages (`enter` is required: it has the mark); neither has
-        // **Reset** (a mode needs its key, and the exits are edited in the list).
-        let opts = widgets::RowOpts { without_reset: true, ..widgets::RowOpts::default() };
-        widgets::grid(ui, (mp, "mode"), |ui| {
-            let enter_path = mp.key("enter");
-            widgets::row_with(ui, ctx, &enter_path, "Enter with", opts, |ui, ctx| {
-                let enter = ctx.value(&enter_path).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-                key_field(ui, ctx, CaptureTarget::Value(enter_path.clone()), &enter, &enter_path);
-            });
-            widgets::row_with(ui, ctx, &mp.key("exit"), "Leave with", opts, |ui, ctx| {
-                ui.vertical(|ui| {
-                    let exits = ctx.doc.own_items(&mp.key("exit"));
-                    let len = exits.len();
-                    for (i, e) in exits.iter().enumerate() {
-                        let ep = mp.key("exit").index(i);
-                        ui.horizontal(|ui| {
-                            let text = e.as_str().unwrap_or_default().to_owned();
-                            key_field(ui, ctx, CaptureTarget::Value(ep.clone()), &text, &ep);
-                            widgets::problem_icon(ui, ctx, &ep);
-                            if let Some(op) = widgets::element_menu(ui, i, len) {
-                                widgets::apply_element_op(ctx, &mp.key("exit"), i, op);
-                            }
-                        });
-                    }
-                    if ui.small_button(s::ADD).clicked() {
-                        ctx.insert(&mp.key("exit"), len, Value::String("escape".into()));
-                    }
-                });
+        kit::section_at(ui, ctx, mp, MODE_SECTION, None, |ui, ctx| mode_settings(ui, ctx, mp));
+        let mode_bindings = mp.key("bindings");
+        kit::section_title(ui, Some((ctx, &mode_bindings)), MODE_BINDINGS_SECTION, None);
+        new_binding_row(ui, ctx, &mode_bindings);
+        ui.add_space(theme::GAP_S);
+        kit::card(ui, |ui| {
+            filter_row(ui, ctx);
+            bindings(ui, ctx, &mode_bindings, Show::All);
+        });
+    });
+}
+
+/// The keys that enter and leave the mode at `mp`, and whether it ends after one command.
+fn mode_settings(ui: &mut Ui, ctx: &mut Ctx<'_>, mp: &KeyPath) {
+    // Rows like those of the other pages (`enter` is required: it has the mark); neither has
+    // **Reset** (a mode needs its key, and the exits are edited in the list).
+    let opts = widgets::RowOpts { without_reset: true, ..widgets::RowOpts::default() };
+    widgets::grid(ui, (mp, "mode"), |ui| {
+        let enter_path = mp.key("enter");
+        widgets::row_with(ui, ctx, &enter_path, "Enter with", opts, |ui, ctx| {
+            let enter = ctx.value(&enter_path).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+            key_field(ui, ctx, CaptureTarget::Value(enter_path.clone()), &enter, &enter_path);
+        });
+        widgets::row_with(ui, ctx, &mp.key("exit"), "Leave with", opts, |ui, ctx| {
+            ui.vertical(|ui| {
+                let exits = ctx.doc.own_items(&mp.key("exit"));
+                let len = exits.len();
+                for (i, e) in exits.iter().enumerate() {
+                    let ep = mp.key("exit").index(i);
+                    ui.horizontal(|ui| {
+                        let text = e.as_str().unwrap_or_default().to_owned();
+                        key_field(ui, ctx, CaptureTarget::Value(ep.clone()), &text, &ep);
+                        widgets::problem_icon(ui, ctx, &ep);
+                        if let Some(op) = widgets::element_menu(ui, i, len) {
+                            widgets::apply_element_op(ctx, &mp.key("exit"), i, op);
+                        }
+                    });
+                }
+                if ui.small_button(s::ADD).clicked() {
+                    ctx.insert(&mp.key("exit"), len, Value::String("escape".into()));
+                }
             });
         });
-        generic::fields(ui, ctx, mp, &["oneshot"]);
-        ui.label(RichText::new("Bindings in this mode").strong());
-        let mode_bindings = mp.key("bindings");
-        new_binding_row(ui, ctx, &mode_bindings);
-        bindings(ui, ctx, &mode_bindings);
     });
+    generic::fields(ui, ctx, mp, &["oneshot"]);
 }
 
 /// Applies a recorded key combination.
@@ -971,17 +1220,125 @@ mod tests {
         assert_eq!(values, ["firefox.exe"], "code.exe has an entry (names ignore case)");
         let mut d = doc("[hotkeys.bindings.\"alt+p\"]\ndefault = \"retile\"\napps = { \"code.exe\" = \"pass\" }\n\
              [hotkeys.modes.resize]\nenter = \"alt+r\"\n[hotkeys.modes.resize.bindings]\nh = \"resize left\"\n");
-        let mut state = UiState { new_mode_keys: "alt+".into(), ..UiState::default() };
-        state.new_keys.insert(KeyPath::parse("hotkeys.modes"), "move".into());
         let live = Live { windows, ..Live::default() };
-        let egui_ctx = egui::Context::default();
-        let _ = egui_ctx.run(egui::RawInput::default(), |c| {
-            egui::CentralPanel::default().show(c, |ui| {
-                let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        let subs = [None, Some(Sub::of(BINDINGS)), Some(Sub::of(APPS)), Some(Sub::item(MODE, "resize"))];
+        for sub in subs {
+            let mut state = UiState { new_mode_keys: "alt+".into(), sub: sub.clone(), ..UiState::default() };
+            state.new_keys.insert(KeyPath::parse("hotkeys.modes"), "move".into());
+            let texts = crate::ui::test_support::render(&mut d, &mut state, &live, page);
+            assert!(!d.is_dirty(), "{sub:?}: rendering changes nothing");
+            assert_eq!(state.sub, sub, "the subpage stays open");
+            let shows = |t: &str| texts.iter().any(|x| x == t);
+            match sub.as_ref().map(|s| s.id) {
+                None => assert!(shows(ENABLED_TITLE) && shows(APPS_TITLE) && shows("Mode \"resize\""), "{texts:?}"),
+                Some(APPS) => assert!(shows("code.exe") && shows("alt+p"), "{texts:?}"),
+                Some(BINDINGS) => assert!(!shows("alt+p"), "per application: on the other subpage: {texts:?}"),
+                _ => assert!(shows("Enter with") && shows("h") && shows(MODE_BINDINGS_SECTION), "{texts:?}"),
+            }
+        }
+    }
+
+    /// Settings of a mode open its subpage; a binding opens the subpage of its kind (per
+    /// application or not), also in another spelling of the key.
+    #[test]
+    fn locate_opens_the_subpage() {
+        let d = doc("[hotkeys.bindings]\n\"alt+h\" = \"focus left\"\n\
+             [hotkeys.bindings.\"alt+p\"]\ndefault = \"retile\"\napps = { \"code.exe\" = \"pass\" }\n\
+             [hotkeys.modes.resize]\nenter = \"alt+r\"\n");
+        let at = |k: &str| Page::Hotkeys.locate(&KeyPath::parse(k), &d);
+        assert_eq!(at("hotkeys.bindings"), Some(Sub::of(BINDINGS)));
+        assert_eq!(at("hotkeys.bindings.\"alt+h\""), Some(Sub::of(BINDINGS)));
+        assert_eq!(at("hotkeys.bindings.\"alt+p\".apps.\"code.exe\""), Some(Sub::of(APPS)));
+        assert_eq!(at("hotkeys.bindings.\"alt+p\".default"), Some(Sub::of(APPS)));
+        assert_eq!(at("hotkeys.bindings.\"alt+z\""), Some(Sub::of(BINDINGS)), "a binding not there yet");
+        assert_eq!(at("hotkeys.modes.resize.enter"), Some(Sub::item(MODE, "resize")));
+        assert_eq!(at("hotkeys.modes.resize.bindings.h"), Some(Sub::item(MODE, "resize")));
+        assert_eq!(at("hotkeys.modes"), None, "the modes are tiles of the page");
+        assert_eq!(at("hotkeys.enabled"), None, "a switch tile of the page");
+        assert_eq!(Page::Hotkeys.sub_title(&Sub::item(MODE, "resize"), &d), "Mode \"resize\"");
+        assert_eq!(Page::Hotkeys.sub_title(&Sub::of(APPS), &d), APPS_TITLE);
+    }
+
+    /// The summaries of the tiles say what is there and mark what is not set; the switch tile
+    /// writes `hotkeys.enabled`.
+    #[test]
+    fn summaries_and_the_switch() {
+        let mut d = doc("[hotkeys.modes.resize]\nexit = [\"escape\"]\n");
+        let mut state = UiState::default();
+        let live = Live::default();
+        let ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        let parts = enabled_summary(&ctx);
+        assert_eq!(parts, [kit::Part::unset("no bindings yet"), kit::Part::set("1 mode")]);
+        let parts = mode_summary(&ctx, &KeyPath::parse("hotkeys.modes.resize"));
+        assert!(parts.iter().all(|p| p.unset), "no key, no bindings: {parts:?}");
+        assert_eq!(apps_summary(&[]), [kit::Part::unset("none")]);
+        let e =
+            [
+                (
+                    "alt+p".to_owned(),
+                    toml::from_str::<Value>("x = { apps = { \"Code.exe\" = \"pass\" } }").unwrap()["x"].clone(),
+                ),
+                (
+                    "alt+q".to_owned(),
+                    toml::from_str::<Value>("x = { apps = { \"code.exe\" = \"close\", \"a.exe\" = \"pass\" } }")
+                        .unwrap()["x"]
+                        .clone(),
+                ),
+            ];
+        let refs: Vec<&(String, Value)> = e.iter().collect();
+        assert_eq!(apps_summary(&refs), [kit::Part::set("2 bindings"), kit::Part::set("Code.exe, a.exe")]);
+        assert_eq!(bindings_summary(&refs, "none yet")[1], kit::Part::set("alt+p, alt+q"));
+        // The switch tile: a click anywhere switches the built-in hotkeys off.
+        use crate::ui::test_support::{frame, themed};
+        let mut d = doc("");
+        let egui_ctx = themed(egui::Theme::Dark);
+        let draw = |d: &mut Document, state: &mut UiState, events: Vec<egui::Event>| {
+            frame(&egui_ctx, events, |ui| {
+                let mut ctx = Ctx { doc: &mut *d, state: &mut *state, live: &live };
                 page(ui, &mut ctx);
-            });
-        });
-        assert!(!d.is_dirty(), "rendering changes nothing");
+            })
+        };
+        let out = draw(&mut d, &mut state, Vec::new());
+        let texts = crate::ui::test_support::drawn_texts(&out);
+        let title = texts.iter().find(|(t, _, _)| t == ENABLED_TITLE).map(|(_, _, r)| *r).unwrap();
+        let at = title.center();
+        let click = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(&mut d, &mut state, vec![egui::Event::PointerMoved(at), click(true), click(false)]);
+        assert_eq!(d.user_value(&KeyPath::parse("hotkeys.enabled")), Some(&Value::Boolean(false)));
+    }
+
+    /// Making a binding differ per application moves it to the other subpage: the page follows.
+    #[test]
+    fn a_binding_made_per_application_is_followed() {
+        let mut d = doc("[hotkeys.bindings]\n\"alt+h\" = \"focus left\"\n[hotkeys.modes.m]\nenter = \"alt+m\"\n");
+        let mut state = UiState::default();
+        let live = Live::default();
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        let kp = KeyPath::parse("hotkeys.bindings.\"alt+h\"");
+        let value = ctx.value(&kp).unwrap();
+        apply_binding_action(&mut ctx, &kp, &value, BindingAction::PerApp);
+        assert!(matches!(ctx.state.actions.as_slice(), [Action::Open(Page::Hotkeys, Some(p))] if *p == kp));
+        assert_eq!(Page::Hotkeys.locate(&kp, ctx.doc), Some(Sub::of(APPS)));
+        // In a mode, all bindings are on the mode's subpage: nothing to follow.
+        ctx.state.actions.clear();
+        let mk = KeyPath::parse("hotkeys.modes.m.bindings.h");
+        ctx.set(&mk, Value::String("close".into()));
+        apply_binding_action(&mut ctx, &mk, &Value::String("close".into()), BindingAction::PerApp);
+        assert!(ctx.state.actions.is_empty());
+    }
+
+    /// The subpage of a mode that is gone closes.
+    #[test]
+    fn the_subpage_of_a_removed_mode_closes() {
+        let mut d = doc("");
+        let mut state = UiState { sub: Some(Sub::item(MODE, "gone")), ..UiState::default() };
+        crate::ui::test_support::show(&mut d, &mut state, &Live::default(), page);
+        assert_eq!(state.sub, None);
     }
 
     #[test]
