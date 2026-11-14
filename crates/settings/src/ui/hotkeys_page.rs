@@ -992,7 +992,7 @@ pub(crate) fn palette_window(egui_ctx: &egui::Context, ctx: &mut Ctx<'_>) {
                     }
                     ui.label(RichText::new(spec.args).monospace().weak());
                 });
-                ui.label(RichText::new(spec.description).small());
+                ui.label(RichText::new(crate::strings::neutral_help(spec.description).into_owned()).small());
             }
         });
     });

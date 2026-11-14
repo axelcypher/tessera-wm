@@ -84,6 +84,8 @@ fn every_subpage_renders_without_changes() {
                 let texts = render(&mut d, &mut st, &live, draw);
                 assert!(!d.is_dirty(), "{page:?} {sub:?}: rendering changes nothing");
                 assert!(!texts.is_empty(), "{page:?} {sub:?}: the page shows something");
+                let named: Vec<&String> = texts.iter().filter(|t| crate::strings::names_other_programs(t)).collect();
+                assert!(named.is_empty(), "{page:?} {sub:?}: names another program: {named:?}");
                 if let Some(sub) = &sub {
                     let title = page.sub_title(sub, &d);
                     assert!(texts.contains(&title), "{page:?} {sub:?}: the title {title:?} is shown: {texts:?}");
@@ -139,6 +141,8 @@ fn every_page_renders_without_changes() {
         let texts = render(&mut d, &mut st, &live, page);
         assert!(!d.is_dirty(), "{name}: rendering changes nothing");
         assert!(!texts.is_empty(), "{name}: the page shows something");
+        let named: Vec<&String> = texts.iter().filter(|t| crate::strings::names_other_programs(t)).collect();
+        assert!(named.is_empty(), "{name}: names another program: {named:?}");
         let Some(dir) = &dump else { continue };
         let mut out = String::new();
         for t in &texts {

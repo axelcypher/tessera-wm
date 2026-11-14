@@ -778,6 +778,7 @@ const NEUTRAL_HELP: &[(&str, &str)] = &[
     ("(disable when using whkd/AutoHotkey)", "(turn off when another program handles the hotkeys)"),
     (", like komorebi's `remove_titlebar_applications`", ""),
     ("Several komorebi options", "Several options of other window managers"),
+    ("Accepted for komorebic compatibility", "Accepted so that imported settings stay valid"),
     ("Accepted for komorebi compatibility", "Accepted so that imported settings stay valid"),
     (" (komorebi's default)", ""),
 ];
@@ -947,9 +948,18 @@ mod tests {
             .collect()
     }
 
-    /// Modules whose texts another change rewrites (the community rules text of the rules page);
-    /// remove an entry once that change is merged.
-    const REWORDED_ELSEWHERE: &[&str] = &["rules_page.rs"];
+    /// Modules whose texts another change rewrites; remove an entry once that change is merged.
+    const REWORDED_ELSEWHERE: &[&str] = &[];
+
+    /// The descriptions of the commands (the command list of the hotkeys, the mouse actions of the
+    /// bar) are shown through [`neutral_help`]: none names another program.
+    #[test]
+    fn command_descriptions_name_no_other_program() {
+        for spec in tessera_core::command::COMMANDS {
+            let shown = neutral_help(spec.description);
+            assert!(!names_other_programs(&shown), "{}: {shown}", spec.name);
+        }
+    }
 
     /// No string literal of the interface names komorebi, yasb or whkd (case does not matter).
     #[test]
