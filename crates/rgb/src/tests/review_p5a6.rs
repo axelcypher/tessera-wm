@@ -51,7 +51,7 @@ fn native(name: &str, backend: RgbBackend, matcher: Option<&str>) -> NativeDevic
 /// What `auto_add` adds and what it reports as natively driven, for the controllers `cs`.
 fn split(cs: Vec<crate::openrgb::Controller>, natives: Vec<NativeDevice>) -> (Vec<String>, Vec<String>) {
     let settings = Settings { auto_add: true, native: natives.into(), ..Settings::default() };
-    let link = Link { state: ConnectionState::Connected, error: None };
+    let link = Link::connected();
     let d = crate::openrgb::derive("127.0.0.1:6742", &[], &settings, &link, &Discovered::OpenRgb(cs.into()));
     let added = d.targets.iter().map(|t| t.name.clone()).collect();
     let left_out = d

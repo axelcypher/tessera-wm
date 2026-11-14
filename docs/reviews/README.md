@@ -75,6 +75,7 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung (Nachprüfung: P6v10-N1 bis N8, Längen mit Einheit) | 11 | 8.8 | **bestanden** | [phase-6-attempt-11.md](phase-6-attempt-11.md) |
 | 6 – Einstellungsanwendung (Nachtrag: appweites Design – nicht gesetzt, Pflichtfelder, Mehr-Optionen, Akkordeons, Zeilenhöhen) | 12 | 8.7 | **bestanden** | [phase-6-attempt-12.md](phase-6-attempt-12.md) |
 | 6 – Einstellungsanwendung (Nachprüfung: P6v12-M1, P6v12-N1 bis N3) | 13 | 8.9 | **bestanden** | [phase-6-attempt-13.md](phase-6-attempt-13.md) |
+| 6 – Einstellungsanwendung (Nachtrag, kurz: Lyrics-Widget auffindbar, Audio-Trace nach Modus gruppiert, Ausgabegerät) | 14 | 8.7 | **bestanden** | [phase-6-attempt-14.md](phase-6-attempt-14.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
@@ -125,9 +126,15 @@ abgelegt und begründet die vergebene Note.
 | 15 – App-Regeln (Nachtrag: ODER-Bedingungen, Pfad in Varianten, App-Icons) | 3 | 8.98 | **bestanden** | [phase-15-attempt-3.md](phase-15-attempt-3.md) |
 | 15 – App-Regeln (Nachprüfung: P15v3-M1, P15v3-N1/N2) | 4 | 8.83 | **bestanden** | [phase-15-attempt-4.md](phase-15-attempt-4.md) |
 | 15 – App-Regeln (Nachprüfung: P15v4-M1, P15v4-N1) | 5 | 9.35 | **bestanden** | [phase-15-attempt-5.md](phase-15-attempt-5.md) |
+| 15 – App-Regeln (Nachtrag: App-Gruppen) | 6 | 9.1 | **bestanden** | [phase-15-attempt-6.md](phase-15-attempt-6.md) |
 
-## Offene Punkte (Stand 12.11.2026)
+## Offene Punkte (Stand 14.11.2026)
 
+- **Phase 6, Nachtrag Lyrics-Widget und Audio-Trace in den Einstellungen (Versuch 14):** Auf die
+  Rückmeldung zu 0.3.0 („Lyrics-Widget nicht zu sehen, beim Heartbeat nur Beat/Lautstärke“) mit
+  8.7 bestanden. P6v14-N1 (Mittel: Namensvorschlag übersah platzierte eingebaute Widgets), N2
+  (Hinzufügen war zwei Undo-Schritte) und N3 (doppelter `choice`-Helfer) danach behoben, nicht
+  nachgeprüft; die Review-Tests sind in die Tests von `ui/bar.rs` übernommen.
 - **Phase 4, Nachtrag Widget `lyrics` (Versuch 9):** Mit 8.8 bestanden. P4v9-N1 bis N6 (alle
   niedrig: winzige Wiedergaberaten, absurde LRC-Zeitstempel, spät gemeldete Titellänge, Abfragen
   im Pausenzustand, fehlende Tests für Anzeige und Validierung, Doku-Kleinigkeiten und Tooltip bei
@@ -680,6 +687,10 @@ abgelegt und begründet die vergebene Note.
   aufgebrauchten Icon-Versuchen) in Versuch 5 (9.35). P15v5-N1 (Test über `update_at` und den
   egui-Context) ist danach ergänzt, nicht nachgeprüft. Offen, niedrig: `Cavea.exe` und
   `steamwebhelper.exe` bleiben ohne Icon, solange Windows ihren Pfad nirgends verzeichnet.
+  Nachtrag Versuch 6 (App-Gruppen `apps`, Wunsch des Auftraggebers vom 14.11.2026; die eigene
+  Regel einer App gewinnt immer über ihre Gruppe) mit 9.1 bestanden. P15v6-N1 (Grenze von 64
+  Alternativen bei „Make a group“ und „Add to group…“) und P15v6-N2 (falscher Schlüssel in einer
+  App-Tabelle wird jetzt genannt) sind danach behoben, nicht nachgeprüft.
 - **Phase 6, Nachtrag Versuch 12/13 (appweites Design, 11.11.2026):** Versuch 12 mit 8.7
   bestanden; P6v12-M1 (Mittel: „nicht gesetzt“ nur in den generischen Editoren ausgegraut) und
   P6v12-N1 bis N3 in `ac5dc1c` behoben, in Versuch 13 nachgeprüft (8.9). P6v13-N1 (Tasten eines

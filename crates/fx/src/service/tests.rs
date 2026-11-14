@@ -669,6 +669,8 @@ fn lists_status_and_devices() {
         led_count: Some(2),
         error: None,
         controller: None,
+        problem: None,
+        activity: tessera_rgb::Activity::default(),
     };
     let info = RuntimeInfo {
         telemetry: Telemetry {
@@ -692,6 +694,54 @@ fn lists_status_and_devices() {
     assert_eq!(value[0]["led_count"], 2);
     assert_eq!(value[0]["geometry"]["zones"][0]["leds"], 2, "the device geometry for the layout editor: {value}");
     assert!(value[1].get("leds").is_none(), "not known yet: {value}");
+}
+
+/// `rgb-retry` names a known device (or every device with a problem) and goes to the render
+/// thread through the outputs; it changes no setting and needs RGB.
+#[test]
+fn rgb_retry_goes_to_the_devices() {
+    use tessera_rgb::{Activity, ConnectionState, DeviceStatus, Problem};
+    let status = |name: &str, state, problem: Option<Problem>| DeviceStatus {
+        name: name.into(),
+        backend: tessera_config::fx::RgbBackend::Wled,
+        state,
+        led_count: None,
+        error: problem.map(|_| "no answer".to_owned()),
+        controller: None,
+        problem,
+        activity: Activity::default(),
+    };
+    let info = RuntimeInfo {
+        telemetry: Telemetry {
+            devices: vec![
+                status("Strip", ConnectionState::Failed, Some(Problem::Unreachable)),
+                status("Desk", ConnectionState::Connected, Some(Problem::Unreachable)),
+                status("Fine", ConnectionState::Connected, None),
+            ],
+            ..Telemetry::default()
+        },
+        ..RuntimeInfo::default()
+    };
+    let retry = |name: Option<&str>| FxRequest::RgbRetry { device: name.map(str::to_owned) };
+    let mut off = Fixture::new("");
+    let (response, outputs) = off.service.request(retry(Some("Strip")), &info);
+    assert!(matches!(response, Response::Error { ref message } if message.contains("RGB is disabled")), "{response:?}");
+    assert_eq!(outputs.rgb_retry, None);
+
+    let mut f = Fixture::new("[rgb]\nenabled = true\n");
+    let (response, outputs) = f.service.request(retry(Some(" Strip ")), &info);
+    assert!(matches!(response, Response::Ok { .. }), "{response:?}");
+    assert_eq!(outputs.rgb_retry, Some(Some("Strip".to_owned())));
+    let (response, outputs) = f.service.request(retry(None), &info);
+    assert_eq!(
+        response,
+        Response::Ok { message: Some("2 RGB device(s) with a problem try to connect again now".into()) }
+    );
+    assert_eq!(outputs.rgb_retry, Some(None));
+    let (response, outputs) = f.service.request(retry(Some("Ghost")), &info);
+    assert!(matches!(response, Response::Error { ref message } if message.contains("no RGB device named 'Ghost'")));
+    assert_eq!(outputs.rgb_retry, None);
+    assert!(crate::service::settings_changed_by(&retry(None)).is_empty());
 }
 
 /// Devices placed in desktop coordinates get a canvas frame in the plan: an effect covers the

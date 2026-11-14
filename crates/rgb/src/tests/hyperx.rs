@@ -407,6 +407,7 @@ fn an_unplugged_microphone_is_reported_and_comes_back() {
     wait_for("the 'not found' message", T, || {
         status(&m, "Mic").error.filter(|e| e.contains("found – is it connected?")).map(|_| ())
     });
+    assert_eq!(status(&m, "Mic").problem, Some(crate::Problem::NotFound));
     // Plugged in again: Tessera finds it and shows the colours.
     mic.lock().unwrap().gone = false;
     bus.plugged.store(true, Ordering::SeqCst);

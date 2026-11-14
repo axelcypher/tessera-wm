@@ -116,6 +116,11 @@ pub enum Job {
     },
     /// Ask the FX service for the RGB canvas (the device layout and its live colours).
     RgbPreview,
+    /// "Retry now" for an RGB device (`None`: every device with a problem).
+    RgbRetry {
+        /// The device's name as the FX service reports it.
+        device: Option<String>,
+    },
     /// List the recognised USB devices, for the `match` of USB RGB devices (only reads the
     /// device lists, see [`crate::backend::usb`]).
     UsbDevices,
@@ -193,6 +198,8 @@ pub enum Event {
     CommunityList(Result<Option<Box<crate::community::CommunityList>>, String>),
     /// Result of [`Job::RgbPreview`].
     RgbPreview(Box<crate::device_layout::Fetched>),
+    /// Result of [`Job::RgbRetry`]: the FX service's message, or why it failed.
+    RgbRetry(Result<Option<String>, String>),
     /// Result of [`Job::UsbDevices`].
     UsbDevices(Result<Vec<crate::choices::UsbChoice>, String>),
     /// Result of [`Job::ElevatedTask`]: the elevated task and the tasks that cannot be read.
@@ -431,6 +438,7 @@ fn handle(job: Job, status: &mut DaemonStatus) -> Vec<Event> {
             vec![Event::CommunityList(crate::community::CommunityList::load(&cache).map(|l| l.map(Box::new)))]
         }
         Job::RgbPreview => vec![Event::RgbPreview(Box::new(crate::device_layout::Fetched::fetch()))],
+        Job::RgbRetry { device } => vec![Event::RgbRetry(ipc::rgb_retry(device).map_err(|e| e.to_string()))],
         Job::UsbDevices => {
             vec![Event::UsbDevices(crate::backend::usb::recognised(&crate::backend::usb::SystemBus))]
         }

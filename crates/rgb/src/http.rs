@@ -12,8 +12,9 @@ use std::net::{IpAddr, TcpStream};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+use crate::Problem;
 use crate::net::{self, Service};
-use crate::worker::WorkerError;
+use crate::worker::{Failure as WorkerFailure, WorkerError};
 
 /// Largest accepted response head (status line and headers).
 const MAX_HEAD: usize = 16 * 1024;
@@ -138,7 +139,7 @@ pub(crate) enum HttpError {
     #[error("invalid URL \"{url}\": {reason}")]
     Url { url: String, reason: &'static str },
     #[error("{0}")]
-    Connect(String),
+    Connect(WorkerFailure),
     #[error("request to {url} failed: {source}")]
     Io { url: String, source: io::Error },
     #[error("no answer from {url} within {ms} ms")]
@@ -151,10 +152,15 @@ pub(crate) enum HttpError {
 
 impl From<HttpError> for WorkerError {
     fn from(e: HttpError) -> Self {
-        match e {
-            HttpError::Stopped => Self::Stopped,
-            e => Self::Failed(e.to_string()),
-        }
+        let problem = match &e {
+            HttpError::Stopped => return Self::Stopped,
+            HttpError::Connect(f) => return Self::Failed(f.clone()),
+            // No answer in time, or the connection broke: the network or the device.
+            HttpError::Timeout { .. } | HttpError::Io { .. } => Problem::Unreachable,
+            HttpError::Malformed { .. } => Problem::Protocol,
+            HttpError::Url { .. } => Problem::Config,
+        };
+        Self::problem(problem, e.to_string())
     }
 }
 
@@ -487,7 +493,7 @@ impl HttpClient {
         let stream =
             net::connect(&url.host, url.port, self.connect_timeout, self.service, stop).map_err(|e| match e {
                 WorkerError::Stopped => HttpError::Stopped,
-                WorkerError::Failed(m) => HttpError::Connect(m),
+                WorkerError::Failed(f) => HttpError::Connect(f),
             })?;
         let setup = |s: &TcpStream| -> io::Result<()> {
             s.set_nodelay(true)?;
@@ -764,7 +770,10 @@ mod tests {
             }
         };
         assert!(matches!(e, HttpError::Timeout { .. }), "{e}");
-        assert_eq!(WorkerError::from(e), WorkerError::Failed(format!("no answer from {url} within 200 ms")));
+        assert_eq!(
+            WorkerError::from(e),
+            WorkerError::problem(Problem::Unreachable, format!("no answer from {url} within 200 ms"))
+        );
         assert_eq!(WorkerError::from(HttpError::Stopped), WorkerError::Stopped);
     }
 }

@@ -292,6 +292,8 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
             led_count: keyboard.map(|k| u32::try_from(k.led_count).unwrap_or(u32::MAX)),
             error: link.error.clone(),
             controller: None,
+            problem: link.problem,
+            activity: crate::Activity::default(),
         },
     });
     out
@@ -339,7 +341,7 @@ impl Qmk {
     ) -> Result<(Box<dyn HidLink>, Keyboard, Claim), WorkerError> {
         let all = bus
             .devices(&HidFilter { usage_page: Some(USAGE_PAGE), usage: Some(USAGE), ..HidFilter::default() })
-            .map_err(|e| WorkerError::Failed(format!("cannot list the HID devices: {e}")))?;
+            .map_err(|e| WorkerError::problem(crate::Problem::Internal, format!("cannot list the HID devices: {e}")))?;
         let mut problems = Vec::new();
         let mut skipped = Vec::new();
         for device in all.iter().filter(|d| self.select.wants(d)) {
@@ -359,22 +361,29 @@ impl Qmk {
             }
         }
         let wanted = self.select.matcher.as_deref().map(|m| format!(" matching '{m}'")).unwrap_or_default();
-        Err(WorkerError::Failed(if !problems.is_empty() {
-            format!("no QMK keyboard{wanted} answered: {}", problems.join("; "))
-        } else if let Some(skipped) = skipped_message(&skipped) {
-            format!("no other QMK keyboard{wanted} found: {skipped}")
-        } else {
-            format!(
-                "no QMK keyboard{wanted} with raw HID found – is it connected, and is Tessera's (or SignalRGB's) RGB \
-                 module in its firmware (see docs/rgb.md)?"
+        Err(if !problems.is_empty() {
+            WorkerError::problem(
+                crate::Problem::NoReply,
+                format!("no QMK keyboard{wanted} answered: {}", problems.join("; ")),
             )
-        }))
+        } else if let Some(skipped) = skipped_message(&skipped) {
+            WorkerError::problem(crate::Problem::NotFound, format!("no other QMK keyboard{wanted} found: {skipped}"))
+        } else {
+            WorkerError::problem(
+                crate::Problem::NotFound,
+                format!(
+                    "no QMK keyboard{wanted} with raw HID found – is it connected, and is Tessera's (or SignalRGB's) \
+                     RGB module in its firmware (see docs/rgb.md)?"
+                ),
+            )
+        })
     }
 
     /// Sends the LEDs whose colours differ from `sent` (all of them if `all`), packet by packet.
     fn send_colors(session: &mut Session, colors: &[Rgb], all: bool) -> Result<(), WorkerError> {
         let label = session.label.clone();
-        let failed = |e: io::Error| WorkerError::Failed(format!("cannot send to {label}: {e}"));
+        let failed =
+            |e: io::Error| WorkerError::problem(crate::worker::usb_problem(&e), format!("cannot send to {label}: {e}"));
         if session.protocol == Protocol::SignalRgb && !session.mode_on {
             send_report(session.link.as_mut(), &srgb_command(SRGB_ENABLE)).map_err(failed)?;
             session.mode_on = true;
@@ -389,10 +398,10 @@ impl Qmk {
             }
             let report = match session.protocol {
                 Protocol::Tessera => {
-                    set_leds(u16::try_from(start).map_err(|_| WorkerError::Failed("too many LEDs".into()))?, part)
+                    set_leds(u16::try_from(start).map_err(|_| WorkerError::failed("too many LEDs"))?, part)
                 }
                 Protocol::SignalRgb => {
-                    srgb_stream(u8::try_from(start).map_err(|_| WorkerError::Failed("too many LEDs".into()))?, part)
+                    srgb_stream(u8::try_from(start).map_err(|_| WorkerError::failed("too many LEDs"))?, part)
                 }
             };
             send_report(session.link.as_mut(), &report).map_err(failed)?;
@@ -522,7 +531,7 @@ const MAX_LAYOUT_FILE: u64 = 4 << 20;
 
 /// Reads the LED positions of the configured `layout_file`.
 fn read_layout_file(path: &str) -> Result<Vec<[f32; 2]>, WorkerError> {
-    let failed = |e: String| WorkerError::Failed(format!("layout_file '{path}': {e}"));
+    let failed = |e: String| WorkerError::failed(format!("layout_file '{path}': {e}"));
     let size = std::fs::metadata(path).map_err(|e| failed(e.to_string()))?.len();
     if size > MAX_LAYOUT_FILE {
         return Err(failed(format!("{size} bytes is too large for a keyboard.json")));

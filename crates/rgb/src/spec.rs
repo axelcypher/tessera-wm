@@ -351,8 +351,10 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
         backend: d.backend,
         state,
         led_count: None,
+        problem: error.as_ref().map(|_| crate::Problem::Config),
         error,
         controller: None,
+        activity: crate::Activity::default(),
     };
     if !config.enabled {
         plan.statuses =
@@ -649,6 +651,8 @@ mod tests {
                     led_count: None,
                     error: None,
                     controller: None,
+                    problem: None,
+                    activity: crate::Activity::default(),
                 }
             )]
         );

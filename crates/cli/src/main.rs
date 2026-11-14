@@ -346,6 +346,18 @@ enum FxAction {
         #[arg(long)]
         positions: bool,
     },
+    /// Show the status of every RGB device: working or not, why, and whether the cause is the
+    /// network or the device, another program, the configuration or Tessera.
+    RgbStatus {
+        /// Print JSON (as `devices`, without LED positions).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Let an RGB device try to connect again now instead of waiting for its next attempt.
+    RgbRetry {
+        /// The device's name (as `rgb-status` shows it); without it, every device with a problem.
+        device: Option<String>,
+    },
     /// List the USB and HID devices of this PC (vendor:product id, usage page, interfaces, name)
     /// and the RGB devices among them that Tessera recognises. Works without a running Tessera
     /// (Windows only); send the output when asking for support for a device.
@@ -437,6 +449,23 @@ fn cmd_fx_devices(leds: bool, positions: bool) -> Result<()> {
     } else {
         let value = if positions { value } else { leds::without_positions(value) };
         outln!("{}", serde_json::to_string_pretty(&value)?);
+    }
+    Ok(())
+}
+
+/// `tesserac fx rgb-status`: the status of every RGB device in words (or as JSON).
+fn cmd_fx_rgb_status(json: bool) -> Result<()> {
+    let mut client = connect(SERVICE_FX)?;
+    let value = match client.request(&FxRequest::ListDevices)? {
+        Response::Json { value } => leds::without_positions(value),
+        other => return print_opt(expect_ok(other)?),
+    };
+    if json {
+        outln!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        let devices: Vec<tessera_rgb::DeviceStatus> =
+            serde_json::from_value(value).context("unexpected device list from the FX service")?;
+        out!("{}", format::rgb_status(&devices, tessera_rgb::now_ms()));
     }
     Ok(())
 }
@@ -1372,6 +1401,8 @@ fn run(cli: Cli) -> Result<()> {
                 FxAction::Effect { name } => FxRequest::SetEffect { name },
                 FxAction::Effects => FxRequest::ListEffects,
                 FxAction::Devices { leds, positions } => return cmd_fx_devices(leds, positions),
+                FxAction::RgbStatus { json } => return cmd_fx_rgb_status(json),
+                FxAction::RgbRetry { device } => FxRequest::RgbRetry { device },
                 FxAction::UsbDevices { json } => return cmd_usb_devices(json),
                 FxAction::Pause => FxRequest::SetPaused { paused: true },
                 FxAction::Resume => FxRequest::SetPaused { paused: false },

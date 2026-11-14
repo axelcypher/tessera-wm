@@ -32,7 +32,7 @@ use crate::color::{Calibration, Rgb};
 use crate::mapping::{AutoGeometry, Placement};
 use crate::openrgb::Controller;
 use crate::spec::{DeviceSpec, Settings, WorkerKey};
-use crate::{ConnectionState, DeviceStatus};
+use crate::{Activity, ConnectionState, DeviceStatus, Problem, now_ms};
 
 /// Locks a mutex, ignoring poisoning (no code panics while holding these locks, and the data
 /// stays consistent even if one did).
@@ -73,6 +73,11 @@ pub(crate) struct Timing {
     pub razer_sdk: String,
     /// WLED HTTP port (for `/json/info`).
     pub wled_http_port: u16,
+    /// WLED: connect and read timeout of `/json/info` (controllers on a weak Wi-Fi link take a
+    /// few seconds).
+    pub wled_http: Duration,
+    /// WLED: the reachability check while connected (`None`: none, as in most tests).
+    pub wled_probe: Option<ProbeTiming>,
     /// Nanoleaf: UDP port of external control (60222; tests use a mock).
     pub nanoleaf_stream_port: u16,
     /// QMK, Roccat, Corsair: the HID devices (the system's; tests use simulated devices).
@@ -99,10 +104,59 @@ impl Default for Timing {
             shutdown: Duration::from_secs(3),
             razer_sdk: crate::razer::DEFAULT_SDK.into(),
             wled_http_port: 80,
+            wled_http: Duration::from_secs(3),
+            wled_probe: Some(ProbeTiming::default()),
             nanoleaf_stream_port: crate::nanoleaf::STREAM_PORT,
             hid_bus: crate::hid::BusHandle::system(),
             hid_claims: crate::hid::Claims::default(),
         }
+    }
+}
+
+/// When the WLED reachability check runs (see `wled::Probe`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProbeTiming {
+    /// After a session starts (or the LEDs come back on): long enough for the controller to be
+    /// in realtime mode.
+    pub first: Duration,
+    /// Between checks while the controller answers.
+    pub interval: Duration,
+    /// After a failed check, doubling up to `retry_max`.
+    pub retry_min: Duration,
+    pub retry_max: Duration,
+    /// How long Tessera must have been sending before the controller is expected to be in
+    /// realtime mode (`live`).
+    pub grace: Duration,
+}
+
+impl Default for ProbeTiming {
+    fn default() -> Self {
+        Self {
+            first: Duration::from_secs(4),
+            interval: Duration::from_secs(30),
+            retry_min: Duration::from_secs(5),
+            retry_max: Duration::from_secs(60),
+            grace: Duration::from_secs(3),
+        }
+    }
+}
+
+/// A failure: what kind of problem it is and the human-readable message shown in the status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Failure {
+    pub problem: Problem,
+    pub message: String,
+}
+
+impl Failure {
+    pub(crate) fn new(problem: Problem, message: impl Into<String>) -> Self {
+        Self { problem, message: message.into() }
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
     }
 }
 
@@ -111,13 +165,46 @@ impl Default for Timing {
 pub(crate) enum WorkerError {
     /// The worker was asked to stop while waiting for I/O.
     Stopped,
-    /// A human-readable failure, shown in the device status.
-    Failed(String),
+    /// A failure, shown in the device status.
+    Failed(Failure),
+}
+
+impl WorkerError {
+    /// A failure of the device's protocol (an unexpected answer): the kind of a failure that
+    /// is not classified where it is made.
+    pub(crate) fn failed(message: impl Into<String>) -> Self {
+        Self::Failed(Failure::new(Problem::Protocol, message))
+    }
+
+    /// A USB device that is connected but failed during a session (it stopped replying, a
+    /// write failed): the reconnect then tells whether it is gone.
+    pub(crate) fn no_reply(message: impl Into<String>) -> Self {
+        Self::Failed(Failure::new(Problem::NoReply, message))
+    }
+
+    /// A failure of the given kind.
+    pub(crate) fn problem(problem: Problem, message: impl Into<String>) -> Self {
+        Self::Failed(Failure::new(problem, message))
+    }
+
+    /// The same failure with another message (`edit` gets the old one).
+    pub(crate) fn map_message(self, edit: impl FnOnce(String) -> String) -> Self {
+        match self {
+            Self::Failed(f) => Self::Failed(Failure { problem: f.problem, message: edit(f.message) }),
+            stopped @ Self::Stopped => stopped,
+        }
+    }
 }
 
 impl From<String> for WorkerError {
     fn from(message: String) -> Self {
-        Self::Failed(message)
+        Self::failed(message)
+    }
+}
+
+impl From<Failure> for WorkerError {
+    fn from(failure: Failure) -> Self {
+        Self::Failed(failure)
     }
 }
 
@@ -125,8 +212,28 @@ impl fmt::Display for WorkerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Stopped => f.write_str("stopped"),
-            Self::Failed(m) => f.write_str(m),
+            Self::Failed(m) => m.fmt(f),
         }
+    }
+}
+
+/// The kind of problem an I/O error of a USB device means: the device is gone (unplugged,
+/// switched off), another program holds it or access is denied, or it does not reply.
+pub(crate) fn usb_problem(e: &std::io::Error) -> Problem {
+    use std::io::ErrorKind;
+    // Windows: ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_DEVICE_NOT_CONNECTED,
+    // ERROR_NO_SUCH_DEVICE; ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_BUSY. A device that
+    // rejects a report (ERROR_GEN_FAILURE) is there, but does not reply as expected.
+    match e.raw_os_error() {
+        Some(2 | 3 | 1167 | 433) => return Problem::NotFound,
+        Some(5 | 32 | 170) => return Problem::InUse,
+        _ => {}
+    }
+    match e.kind() {
+        ErrorKind::NotFound | ErrorKind::NotConnected | ErrorKind::BrokenPipe => Problem::NotFound,
+        ErrorKind::PermissionDenied | ErrorKind::ResourceBusy => Problem::InUse,
+        ErrorKind::Unsupported => Problem::Internal,
+        _ => Problem::NoReply,
     }
 }
 
@@ -197,6 +304,22 @@ pub(crate) struct Entry {
 pub(crate) struct Link {
     pub state: ConnectionState,
     pub error: Option<String>,
+    /// The kind of problem `error` describes.
+    pub problem: Option<Problem>,
+}
+
+impl Link {
+    /// A connection without a problem.
+    #[cfg(test)]
+    pub(crate) const fn connected() -> Self {
+        Self { state: ConnectionState::Connected, error: None, problem: None }
+    }
+
+    /// A failed connection.
+    #[cfg(test)]
+    pub(crate) fn failed(problem: Problem, error: &str) -> Self {
+        Self { state: ConnectionState::Failed, error: Some(error.into()), problem: Some(problem) }
+    }
 }
 
 /// What a worker learned from its peer.
@@ -263,6 +386,16 @@ struct Inner {
     /// The `off_seq` whose black the backend has delivered (see [`Shared::wait_off_delivered`]).
     off_delivered: u64,
     link: Link,
+    /// When `link` got its state and problem (ms since the Unix epoch).
+    link_since: u64,
+    /// Failed connection attempts in a row, and when the next one is due.
+    attempts: u32,
+    retry_at: Option<u64>,
+    /// Requests to try again now ("Retry now", see [`Shared::request_retry`]).
+    retry_seq: u64,
+    /// Devices that never answer a frame (WLED): when the device last answered the
+    /// reachability check.
+    answered: Option<u64>,
     discovered: Discovered,
     targets: Arc<[Target]>,
     topo_gen: u64,
@@ -308,6 +441,9 @@ pub(crate) struct Shared {
     counter: Arc<AtomicU64>,
     /// Iterations of the streaming loop (each one ends in a wait): a measure of wakeups.
     loops: AtomicU64,
+    /// When a frame was last handed to the backend without an error (ms since the Unix epoch;
+    /// 0 = never). Kept out of the lock: it changes with every frame.
+    last_frame: AtomicU64,
 }
 
 impl Shared {
@@ -333,7 +469,12 @@ impl Shared {
                 reopen_seq: 0,
                 stop: false,
                 off_delivered: 0,
-                link: Link { state: ConnectionState::Connecting, error: None },
+                link: Link { state: ConnectionState::Connecting, error: None, problem: None },
+                link_since: now_ms(),
+                attempts: 0,
+                retry_at: None,
+                retry_seq: 0,
+                answered: None,
                 discovered: Discovered::Nothing,
                 targets: Arc::new([]),
                 topo_gen: 0,
@@ -348,6 +489,7 @@ impl Shared {
             topo_gen: AtomicU64::new(0),
             counter,
             loops: AtomicU64::new(0),
+            last_frame: AtomicU64::new(0),
         };
         let logs = {
             let mut inner = lock(&shared.inner);
@@ -532,9 +674,49 @@ impl Shared {
         (inner.targets.clone(), inner.topo_gen)
     }
 
-    /// The current device statuses.
+    /// The current device statuses, with the timing of the connection.
     pub(crate) fn statuses(&self) -> Vec<Entry> {
-        lock(&self.inner).statuses.clone()
+        let inner = lock(&self.inner);
+        let activity = Activity {
+            since: Some(inner.link_since),
+            last_frame: match self.last_frame.load(Ordering::Relaxed) {
+                0 => None,
+                t => Some(t),
+            },
+            attempts: inner.attempts,
+            retry_at: inner.retry_at,
+            answered: inner.answered,
+        };
+        inner
+            .statuses
+            .iter()
+            .map(|e| {
+                let mut e = e.clone();
+                e.status.activity = activity;
+                e
+            })
+            .collect()
+    }
+
+    /// Asks the worker to try again now: a failed connection skips the rest of its wait (and
+    /// starts over with the shortest one), a working one is opened anew.
+    pub(crate) fn request_retry(&self) {
+        lock(&self.inner).retry_seq += 1;
+        self.wake.notify_one();
+    }
+
+    /// Whether the connection failed or one of its devices has a problem (disabled entries
+    /// aside).
+    pub(crate) fn has_problem(&self) -> bool {
+        let inner = lock(&self.inner);
+        inner.link.state == ConnectionState::Failed
+            || inner.link.problem.is_some()
+            || inner.statuses.iter().any(|e| e.status.state != ConnectionState::Disabled && e.status.error.is_some())
+    }
+
+    /// The names of the devices this worker reports.
+    pub(crate) fn serves(&self, name: &str) -> bool {
+        lock(&self.inner).statuses.iter().any(|e| e.status.name == name)
     }
 }
 
@@ -555,6 +737,8 @@ pub(crate) struct Ctx {
     seen_specs: u64,
     /// The `reopen_seq` the current session started with.
     seen_reopen: u64,
+    /// The `retry_seq` last acted on.
+    seen_retry: u64,
     /// `(off_seq, topo_gen)` for which black was last handed out.
     seen_off: Option<(u64, u64)>,
     /// The connection error last logged as a warning. The same error after a reconnect (a
@@ -566,7 +750,16 @@ pub(crate) struct Ctx {
 
 impl Ctx {
     pub(crate) fn new(shared: Arc<Shared>, timing: Timing) -> Self {
-        Self { shared, timing, seen_specs: 0, seen_reopen: 0, seen_off: None, warned: None, announced: false }
+        Self {
+            shared,
+            timing,
+            seen_specs: 0,
+            seen_reopen: 0,
+            seen_retry: 0,
+            seen_off: None,
+            warned: None,
+            announced: false,
+        }
     }
 
     /// Whether a stop was requested.
@@ -582,13 +775,23 @@ impl Ctx {
     /// Updates the connection state. Each change is logged once, and a connection error is
     /// logged as a warning only when it differs from the last one: a server that stays
     /// unreachable, or a connection that keeps failing the same way, does not flood the log.
-    pub(crate) fn set_link(&mut self, state: ConnectionState, error: Option<String>) {
+    ///
+    /// A connected worker may have a problem nevertheless (`failure` with `Connected`: a WLED
+    /// controller that does not answer the reachability check); that is the backend's to log.
+    pub(crate) fn set_link(&mut self, state: ConnectionState, failure: Option<Failure>) {
+        let (problem, error) = match failure {
+            Some(f) => (Some(f.problem), Some(f.message)),
+            None => (None, None),
+        };
         let logs = {
             let mut inner = lock(&self.shared.inner);
-            if inner.link.state == state && inner.link.error == error {
+            if inner.link.state == state && inner.link.error == error && inner.link.problem == problem {
                 return;
             }
-            inner.link = Link { state, error: error.clone() };
+            if inner.link.state != state || inner.link.problem != problem {
+                inner.link_since = now_ms();
+            }
+            inner.link = Link { state, error: error.clone(), problem };
             self.shared.refresh(&mut inner)
         };
         let label = &self.shared.label;
@@ -611,6 +814,44 @@ impl Ctx {
     /// The current connection proved stable: the next failure is logged as a warning again.
     fn connection_stable(&mut self) {
         self.warned = None;
+    }
+
+    /// Records the failed attempts in a row and when the next one is due (`None` once
+    /// connected). Shown in the status; changes no state.
+    fn set_attempts(&self, attempts: u32, retry_at: Option<u64>) {
+        let mut inner = lock(&self.shared.inner);
+        inner.attempts = attempts;
+        inner.retry_at = retry_at;
+    }
+
+    /// Records that a frame (or black) was handed to the device without an error.
+    fn frame_delivered(&self) {
+        self.shared.last_frame.store(now_ms(), Ordering::Relaxed);
+    }
+
+    /// Records that the device answered its reachability check (WLED).
+    pub(crate) fn set_answered(&self, at: u64) {
+        lock(&self.shared.inner).answered = Some(at);
+    }
+
+    /// Waits before the next connection attempt: `Some(false)` once `deadline` passed,
+    /// `Some(true)` early for "Retry now", `None` on a stop request.
+    fn backoff_wait(&mut self, deadline: Instant) -> Option<bool> {
+        let mut inner = lock(&self.shared.inner);
+        loop {
+            if inner.stop {
+                return None;
+            }
+            if inner.retry_seq != self.seen_retry {
+                self.seen_retry = inner.retry_seq;
+                return Some(true);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Some(false);
+            }
+            inner = self.shared.wake.wait_timeout(inner, deadline - now).unwrap_or_else(PoisonError::into_inner).0;
+        }
     }
 
     /// Publishes what the worker discovered.
@@ -695,7 +936,7 @@ impl Ctx {
         let mut inner = lock(&self.shared.inner);
         loop {
             let content = inner.fresh || (inner.off && self.seen_off != Some((inner.off_seq, inner.topo_gen)));
-            let reopen = inner.reopen_seq != self.seen_reopen;
+            let reopen = inner.reopen_seq != self.seen_reopen || inner.retry_seq != self.seen_retry;
             if inner.stop || inner.specs_gen != self.seen_specs || reopen || (accept_frames && content) {
                 return;
             }
@@ -741,16 +982,20 @@ impl Ctx {
         changed
     }
 
-    /// Whether the device should be opened anew (see [`Shared::request_reopen`]).
+    /// Whether the device should be opened anew (see [`Shared::request_reopen`]), also for
+    /// "Retry now" ([`Shared::request_retry`]).
     fn reopen_requested(&self) -> bool {
-        lock(&self.shared.inner).reopen_seq != self.seen_reopen
+        let inner = lock(&self.shared.inner);
+        inner.reopen_seq != self.seen_reopen || inner.retry_seq != self.seen_retry
     }
 
     /// Forgets what was sent on the previous connection.
     fn new_session(&mut self) {
         self.seen_off = None;
-        // A session opened now is set up anew already.
-        self.seen_reopen = lock(&self.shared.inner).reopen_seq;
+        // A session opened now is set up anew already, and is the retry asked for.
+        let inner = lock(&self.shared.inner);
+        self.seen_reopen = inner.reopen_seq;
+        self.seen_retry = inner.retry_seq;
     }
 }
 
@@ -810,13 +1055,13 @@ pub(crate) fn run<B: Backend>(mut backend: B, mut ctx: Ctx) {
     let mut backoff = Backoff::new(ctx.timing.backoff_min, ctx.timing.backoff_max);
     let mut frame = Frame::default();
     let mut have_frame = false;
+    let mut attempts: u32 = 0;
     while !ctx.stopping() {
         let mut session = match backend.open(&mut ctx) {
             Ok(session) => session,
             Err(WorkerError::Stopped) => break,
             Err(WorkerError::Failed(e)) => {
-                ctx.set_link(ConnectionState::Failed, Some(e));
-                if ctx.sleep_until(Instant::now() + backoff.next()) {
+                if wait(&mut ctx, &mut backoff, &mut attempts, e) {
                     continue;
                 }
                 break;
@@ -824,6 +1069,8 @@ pub(crate) fn run<B: Backend>(mut backend: B, mut ctx: Ctx) {
         };
         let since = Instant::now();
         ctx.new_session();
+        attempts = 0;
+        ctx.set_attempts(0, None);
         ctx.set_link(ConnectionState::Connected, None);
         ctx.set_active(true);
         let result = stream(&mut backend, &mut session, &mut ctx, &mut frame, &mut have_frame);
@@ -851,11 +1098,30 @@ pub(crate) fn run<B: Backend>(mut backend: B, mut ctx: Ctx) {
                     backoff.reset();
                     ctx.connection_stable();
                 }
-                ctx.set_link(ConnectionState::Failed, Some(e));
-                if !ctx.sleep_until(Instant::now() + backoff.next()) {
+                if !wait(&mut ctx, &mut backoff, &mut attempts, e) {
                     break;
                 }
             }
+        }
+    }
+}
+
+/// Reports a failed attempt and waits before the next one (the backoff, ended early by "Retry
+/// now", which also starts the backoff over). `false` when the worker is to stop.
+fn wait(ctx: &mut Ctx, backoff: &mut Backoff, attempts: &mut u32, failure: Failure) -> bool {
+    *attempts = attempts.saturating_add(1);
+    let delay = backoff.next();
+    let due = now_ms().saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
+    ctx.set_attempts(*attempts, Some(due));
+    ctx.set_link(ConnectionState::Failed, Some(failure));
+    match ctx.backoff_wait(Instant::now() + delay) {
+        None => false,
+        Some(retry) => {
+            if retry {
+                debug!("{}: retrying now", ctx.shared.label);
+                backoff.reset();
+            }
+            true
         }
     }
 }
@@ -904,9 +1170,11 @@ fn stream<B: Backend>(
                     Content::Frame => {
                         *have_frame = true;
                         backend.send(session, ctx, Some(frame))?;
+                        ctx.frame_delivered();
                     }
                     Content::Off => {
                         backend.send(session, ctx, None)?;
+                        ctx.frame_delivered();
                         ctx.off_sent();
                     }
                 }
@@ -945,7 +1213,9 @@ impl Drop for ExitGuard {
                 inner.link = Link {
                     state: ConnectionState::Failed,
                     error: Some("internal error: the device worker stopped unexpectedly (see the log)".into()),
+                    problem: Some(Problem::Internal),
                 };
+                inner.link_since = now_ms();
                 shared.refresh(&mut inner)
             } else {
                 Vec::new()
@@ -1091,7 +1361,7 @@ mod tests {
         let recorder = Recorder::default();
         tracing::subscriber::with_default(recorder.clone(), || {
             let mut ctx = ctx(WorkerKey::Wled { host: "10.0.0.2".into(), port: 21324 }, Vec::new());
-            let failed = |e: &str| (ConnectionState::Failed, Some(e.to_owned()));
+            let failed = |e: &str| (ConnectionState::Failed, Some(Failure::new(Problem::Refused, e)));
             let connected = (ConnectionState::Connected, None);
             for (state, error) in [failed("refused"), failed("refused"), connected.clone()] {
                 ctx.set_link(state, error);
@@ -1103,12 +1373,12 @@ mod tests {
             }
             assert!(recorder.take(Level::WARN).is_empty());
             // A different error is; so is the same error once a connection had been stable.
-            ctx.set_link(ConnectionState::Failed, Some("timeout".into()));
+            ctx.set_link(ConnectionState::Failed, Some(Failure::new(Problem::Unreachable, "timeout")));
             assert_eq!(recorder.take(Level::WARN), ["WLED 10.0.0.2:21324: timeout"]);
             ctx.set_link(ConnectionState::Connected, None);
             assert_eq!(recorder.take(Level::INFO), ["WLED 10.0.0.2:21324: connected"]);
             ctx.connection_stable();
-            ctx.set_link(ConnectionState::Failed, Some("timeout".into()));
+            ctx.set_link(ConnectionState::Failed, Some(Failure::new(Problem::Unreachable, "timeout")));
             assert_eq!(recorder.take(Level::WARN).len(), 1);
         });
     }
@@ -1139,11 +1409,43 @@ mod tests {
             let warnings = recorder.take(Level::WARN);
             assert_eq!(warnings.len(), 1);
             assert!(warnings[0].starts_with("RGB device 'Ghost': no controller"), "{warnings:?}");
-            ctx.set_link(ConnectionState::Failed, Some("lost".into()));
+            ctx.set_link(ConnectionState::Failed, Some(Failure::new(Problem::Unreachable, "lost")));
             ctx.set_link(ConnectionState::Connected, None);
             assert_eq!(recorder.take(Level::WARN), ["OpenRGB server 127.0.0.1:6742: lost"]);
             assert_eq!(ctx.shared.statuses()[0].status.state, ConnectionState::Failed);
         });
+    }
+
+    #[test]
+    fn usb_errors_name_their_kind() {
+        use std::io::{Error, ErrorKind};
+        // Windows: unplugged, access denied / sharing violation, a rejected report.
+        assert_eq!(usb_problem(&Error::from_raw_os_error(1167)), Problem::NotFound);
+        assert_eq!(usb_problem(&Error::from_raw_os_error(2)), Problem::NotFound);
+        assert_eq!(usb_problem(&Error::from_raw_os_error(5)), Problem::InUse);
+        assert_eq!(usb_problem(&Error::from_raw_os_error(32)), Problem::InUse);
+        assert_eq!(usb_problem(&Error::from_raw_os_error(31)), Problem::NoReply);
+        assert_eq!(usb_problem(&Error::new(ErrorKind::NotFound, "the device is not connected")), Problem::NotFound);
+        assert_eq!(usb_problem(&Error::new(ErrorKind::PermissionDenied, "no")), Problem::InUse);
+        assert_eq!(usb_problem(&Error::new(ErrorKind::TimedOut, "slow")), Problem::NoReply);
+    }
+
+    #[test]
+    fn a_new_message_of_the_same_kind_keeps_the_time() {
+        let mut ctx = ctx(WorkerKey::Wled { host: "10.0.0.2".into(), port: 21324 }, Vec::new());
+        ctx.set_link(ConnectionState::Failed, Some(Failure::new(Problem::Unreachable, "timeout")));
+        let since = lock(&ctx.shared.inner).link_since;
+        std::thread::sleep(Duration::from_millis(5));
+        ctx.set_link(ConnectionState::Failed, Some(Failure::new(Problem::Unreachable, "host unreachable")));
+        assert_eq!(lock(&ctx.shared.inner).link_since, since);
+        std::thread::sleep(Duration::from_millis(5));
+        ctx.set_link(ConnectionState::Failed, Some(Failure::new(Problem::Refused, "refused")));
+        assert!(lock(&ctx.shared.inner).link_since > since, "another kind of problem");
+        // The statuses carry the timing.
+        ctx.set_attempts(3, Some(42));
+        ctx.frame_delivered();
+        let a = ctx.shared.statuses();
+        assert!(a.is_empty(), "no specs, no statuses");
     }
 
     #[test]

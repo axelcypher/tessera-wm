@@ -130,6 +130,8 @@ pub struct Outputs {
     pub watch: Option<Vec<PathBuf>>,
     /// Notifications for subscribers.
     pub notifications: Vec<Notification>,
+    /// "Retry now" for the RGB device of this name (`Some(None)`: every device with a problem).
+    pub rgb_retry: Option<Option<String>>,
 }
 
 /// Live values from other threads used for the status.
@@ -282,6 +284,7 @@ pub const fn settings_changed_by(request: &FxRequest) -> &'static [&'static str]
         | FxRequest::ListWallpapers
         | FxRequest::ListEffects
         | FxRequest::ListDevices
+        | FxRequest::RgbRetry { .. }
         | FxRequest::RgbPreview
         | FxRequest::Status
         | FxRequest::Subscribe
@@ -1369,8 +1372,17 @@ impl Service {
                 Outputs::default(),
             );
         }
+        let mut rgb_retry = None;
         let response = match request {
             FxRequest::SetWallpaper { monitor, name } => self.set_wallpaper(monitor, name.trim()),
+            FxRequest::RgbRetry { device } => {
+                let device = device.map(|d| d.trim().to_owned()).filter(|d| !d.is_empty());
+                let response = self.rgb_retry(device.as_deref(), info);
+                if matches!(response, Response::Ok { .. }) {
+                    rgb_retry = Some(device);
+                }
+                response
+            }
             FxRequest::SetEffect { name } => self.set_effect(name.trim()),
             FxRequest::SetPaused { paused } => {
                 self.overrides.paused = paused;
@@ -1416,8 +1428,38 @@ impl Service {
             FxRequest::Ping => Response::pong(),
             FxRequest::Subscribe => Response::error("subscribe is handled by the IPC transport"),
         };
-        let outputs = self.emit(Vec::new());
+        let mut outputs = self.emit(Vec::new());
+        outputs.rgb_retry = rgb_retry;
         (response, outputs)
+    }
+
+    /// The answer to `rgb-retry` (the render thread asks the devices).
+    fn rgb_retry(&self, device: Option<&str>, info: &RuntimeInfo) -> Response {
+        if !self.rgb.enabled {
+            return Response::error("RGB is disabled ([rgb] enabled = false)");
+        }
+        let devices = &info.telemetry.devices;
+        match device {
+            Some(name) if !devices.iter().any(|d| d.name == name) => {
+                let known: Vec<&str> = devices.iter().map(|d| d.name.as_str()).collect();
+                Response::error(format!("there is no RGB device named '{name}' (known: {})", known.join(", ")))
+            }
+            Some(name) => Response::Ok { message: Some(format!("'{name}' tries to connect again now")) },
+            None => {
+                let failing = devices
+                    .iter()
+                    .filter(|d| {
+                        d.state == tessera_rgb::ConnectionState::Failed
+                            || (d.state == tessera_rgb::ConnectionState::Connected && d.problem.is_some())
+                    })
+                    .count();
+                let message = match failing {
+                    0 => "no RGB device has a problem".to_owned(),
+                    n => format!("{n} RGB device(s) with a problem try to connect again now"),
+                };
+                Response::Ok { message: Some(message) }
+            }
+        }
     }
 
     fn known_names(registry: &Registry) -> String {

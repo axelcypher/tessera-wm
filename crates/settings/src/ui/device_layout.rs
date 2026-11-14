@@ -27,6 +27,7 @@ use crate::keypath::KeyPath;
 use crate::worker::Job;
 
 use super::generic;
+use super::rgb_status;
 use super::theme;
 use super::widgets::{self, Action, Ctx};
 
@@ -49,6 +50,9 @@ const LIVE_POLL: Duration = Duration::from_secs(1);
 /// time between two requests for the window manager's monitors while its snapshot does not fit
 /// the FX service's monitors.
 const IDLE_POLL: Duration = Duration::from_secs(5);
+/// How often the Lighting tab asks the FX service for the device status (while the window has
+/// the focus).
+const STATUS_POLL: Duration = Duration::from_secs(3);
 /// The grid sizes to choose from, in desktop pixels.
 const GRIDS: [f32; 5] = [5.0, 10.0, 20.0, 50.0, 100.0];
 
@@ -145,6 +149,11 @@ impl DeviceLayoutEditor {
     fn refresh(&mut self) {
         self.polled = None;
         self.refresh_monitors = true;
+    }
+
+    /// Asks the FX service again on the next frame (after "Retry now").
+    pub(crate) fn ask_soon(&mut self) {
+        self.polled = None;
     }
 }
 
@@ -377,31 +386,11 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
 
 /// The state of a device as a coloured sign.
 fn state_sign(live: Option<&LiveDevice>) -> RichText {
-    match live.map(|l| l.state.as_str()) {
-        Some("connected") => RichText::new("●").color(widgets::ok()),
-        Some("failed") => RichText::new("⚠").color(widgets::error()),
-        Some("disabled") => RichText::new("–").weak(),
-        Some(_) => RichText::new("○").weak(),
-        None => RichText::new(" ").weak(),
-    }
+    rgb_status::dot(live, tessera_rgb::now_ms())
 }
 
 fn device_tooltip(item: &Item, live: Option<&LiveDevice>) -> String {
-    let backend = serde_json::to_value(item.device.backend).ok().and_then(|v| v.as_str().map(str::to_owned));
-    let mut text = format!("{} ({})", item.device.name, backend.unwrap_or_default());
-    match live {
-        Some(l) => {
-            text.push_str(&format!("\n{}", l.state));
-            if let Some(n) = l.led_count {
-                text.push_str(&format!(", {n} LEDs"));
-            }
-            if let Some(e) = &l.error {
-                text.push_str(&format!("\n{e}"));
-            }
-        }
-        None => text.push_str("\nNot reported by the FX service (not running, or RGB is disabled)."),
-    }
-    text
+    rgb_status::tooltip(&item.device.name, item.device.backend, live, tessera_rgb::now_ms())
 }
 
 fn device_list(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>) {
@@ -907,6 +896,8 @@ fn draw_device(
         FontId::proportional(12.0),
         outline,
     );
+    // A device with a problem shows it on the canvas too (details in the list's tooltip).
+    rgb_status::canvas_dot(painter, top_left + Vec2::new(-7.0, -9.0), live, tessera_rgb::now_ms());
 }
 
 fn draw_handles(
@@ -1336,6 +1327,29 @@ const fn backend_hint(backend: RgbBackend) -> &'static str {
     }
 }
 
+/// Asks the FX service for the device status while the Lighting tab is shown (`devices`: the
+/// file has RGB devices) and the window has the focus: when nothing was asked yet, then every
+/// [`STATUS_POLL`] (the Device layout tab asks on its own schedule; both share the time asked).
+fn poll_status(ui: &Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, devices: bool) {
+    if !devices {
+        return;
+    }
+    let now = Instant::now();
+    let focused = ui.input(|i| i.focused);
+    let due = ed.polled.is_none_or(|at| focused && now >= at + STATUS_POLL);
+    let queued = ctx.state.actions.iter().any(|a| matches!(a, Action::Job(Job::RgbPreview)));
+    if due && !ctx.live.rgb_pending {
+        ed.polled = Some(now);
+        if !queued {
+            ctx.act(Action::Job(Job::RgbPreview));
+        }
+    }
+    if focused {
+        let next = ed.polled.map_or(STATUS_POLL, |at| (at + STATUS_POLL).saturating_duration_since(now));
+        ui.ctx().request_repaint_after(next.max(Duration::from_millis(100)));
+    }
+}
+
 /// The devices of `[[rgb.devices]]` on the Lighting tab: each with the fields of its backend (the
 /// generic editor, a QMK layout file with **Browse…**) and a "⋯" menu, and the "New device" row,
 /// which asks for the backend first.
@@ -1348,6 +1362,8 @@ pub(crate) fn lighting_devices(ui: &mut Ui, ctx: &mut Ctx<'_>) {
 fn lighting_devices_body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
     let list = KeyPath::parse("rgb.devices");
     take_picked_file(ui, ctx, &mut ed.picking);
+    poll_status(ui, ctx, ed, !ctx.doc.own_items(&list).is_empty());
+    let now = tessera_rgb::now_ms();
     widgets::section_title_at(
         ui,
         Some((&mut *ctx, &list)),
@@ -1387,6 +1403,12 @@ fn lighting_devices_body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEd
                 });
             },
         );
+        let name = element.get("name").and_then(Value::as_str).unwrap_or_default();
+        let live = backend.and_then(|b| match &ctx.live.rgb {
+            Some(Fetched { live: Ok(l), .. }) => l.device(name, b).cloned(),
+            _ => None,
+        });
+        ui.indent(("rgb-device-status", i), |ui| rgb_status::row(ui, ctx, i, live.as_ref(), now));
         if let Some(op) = op {
             widgets::apply_element_op(ctx, &list, i, op);
         }

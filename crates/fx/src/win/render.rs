@@ -126,6 +126,8 @@ pub(crate) enum RenderCommand {
     Suspend(Arc<Event>),
     /// The PC resumed.
     Resume,
+    /// "Retry now" for the RGB device of this name (`None`: every device with a problem).
+    RgbRetry(Option<String>),
     /// The display configuration changed (also during a driver installation): look for a
     /// hardware GPU while rendering in software, and end a GPU lockout if the GPUs changed.
     DisplayChanged,
@@ -1162,6 +1164,11 @@ impl Renderer {
                     }
                     rgb.suspended = false;
                     rgb.pacer.reset();
+                }
+            }
+            RenderCommand::RgbRetry(device) => {
+                if let Some(rgb) = self.rgb.as_ref() {
+                    rgb_ext::retry(&rgb.manager, device.as_deref());
                 }
             }
             RenderCommand::DisplayChanged => self.display_changed(Instant::now()),

@@ -2,7 +2,9 @@
 //! the behaviour of an app or window variant as one choice (Tessera decides / Tile / Float /
 //! Scratchpad / Ignore) and how it is read from and written to the keys of the file, which keys
 //! apply to which behaviour, and "Combine into one app" (several entries of one application
-//! become one entry with window variants, only when that behaves the same).
+//! become one entry with window variants, only when that behaves the same). App groups (entries
+//! with `apps`) are apps of the list of their own; "Make a group" turns single-app entries with
+//! the same settings into one group, again only when that behaves the same.
 //!
 //! Everything works on plain TOML values, so it is unit tested without the user interface.
 
@@ -270,6 +272,89 @@ pub fn simple_exe(t: &Table) -> Option<&str> {
     t.get("exe").and_then(Value::as_str)
 }
 
+/// The key of the apps of an app group (`apps = ["Discord.exe", { exe = "slack.exe", … }]`).
+pub const APPS: &str = "apps";
+
+/// The keys of the own conditions of an entry, or of an app of a group.
+pub const CONDITION_KEYS: [&str; 5] = ["exe", "class", "title", "path", "match"];
+
+/// Whether the entry is an app group (it has `apps`, also an empty list).
+#[must_use]
+pub fn is_group(t: &Table) -> bool {
+    t.contains_key(APPS)
+}
+
+/// The apps of a group entry (none for another entry).
+#[must_use]
+pub fn members(t: &Table) -> &[Value] {
+    t.get(APPS).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+/// Whether `t` has a condition on the executable, class, title or path.
+#[must_use]
+pub fn has_condition(t: &Table) -> bool {
+    ["exe", "class", "title", "path"].iter().any(|k| t.contains_key(*k))
+}
+
+/// The conditions of an app of a group as a table: a plain string is `exe = "…"`.
+#[must_use]
+pub fn member_table(m: &Value) -> Table {
+    match m {
+        Value::Table(t) => t.clone(),
+        Value::String(s) => {
+            let mut t = Table::new();
+            t.insert("exe".into(), Value::String(s.clone()));
+            t
+        }
+        _ => Table::new(),
+    }
+}
+
+/// The executable of an app of a group when it is plain text: the string, or the table's `exe`.
+#[must_use]
+pub fn member_exe(m: &Value) -> Option<&str> {
+    match m {
+        Value::String(s) => Some(s),
+        Value::Table(t) => simple_exe(t),
+        _ => None,
+    }
+}
+
+/// The name of an app of a group: its executable without `.exe`, else its conditions in words.
+#[must_use]
+pub fn member_name(m: &Value) -> String {
+    match member_exe(m).map(str::trim).filter(|e| !e.is_empty()) {
+        Some(e) => exe_stem(e).to_owned(),
+        None => crate::rules::conditions_text(&member_table(m)),
+    }
+}
+
+/// The app of a group with the conditions `t`: a plain string while it is only an executable
+/// written as text, else the table.
+#[must_use]
+pub fn member_value(t: Table) -> Value {
+    match (t.len(), t.get("exe")) {
+        (1, Some(Value::String(s))) => Value::String(s.clone()),
+        _ => Value::Table(t),
+    }
+}
+
+/// The own conditions of an entry (`exe`, `class`, `title`, `path`, `match`).
+#[must_use]
+pub fn conditions_of(t: &Table) -> Table {
+    CONDITION_KEYS.iter().filter_map(|k| t.get(*k).map(|v| ((*k).to_owned(), v.clone()))).collect()
+}
+
+/// Everything an entry sets apart from its name, its conditions and its apps: what "the same
+/// settings" compares (window variants included).
+#[must_use]
+pub fn settings_of(t: &Table) -> Table {
+    t.iter()
+        .filter(|(k, _)| k.as_str() != "name" && k.as_str() != APPS && !CONDITION_KEYS.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
 /// How an app of the list is identified across frames.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AppKey {
@@ -277,6 +362,8 @@ pub enum AppKey {
     Exe(String),
     /// A single entry (a complex executable condition, a path, or a plain window rule).
     Rule(usize),
+    /// An app group: the entry with `apps`.
+    Group(usize),
 }
 
 /// An app of the list: one or more `[[rules]]` entries.
@@ -293,6 +380,14 @@ pub struct App {
     pub other: bool,
 }
 
+impl App {
+    /// Whether the app is an app group (one entry with `apps`).
+    #[must_use]
+    pub const fn is_group(&self) -> bool {
+        matches!(self.key, AppKey::Group(_))
+    }
+}
+
 /// The executable without its `.exe`.
 #[must_use]
 pub fn exe_stem(exe: &str) -> &str {
@@ -304,17 +399,24 @@ fn name_of(t: &Table) -> Option<&str> {
     t.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty())
 }
 
-/// The entries grouped into apps: entries with the same plain executable (ignoring case) are one
-/// app; an entry with another `exe` or `path` condition is an app of its own; entries without
-/// either are "other window rules". Apps are sorted by name, the other rules follow in file
-/// order.
+/// The entries grouped into apps: app groups (entries with `apps`) come first, in file order,
+/// named by their `name` or "Group N"; entries with the same plain executable (ignoring case)
+/// are one app; an entry with another `exe` or `path` condition is an app of its own; entries
+/// without either are "other window rules". Apps are sorted by name, the other rules follow in
+/// file order. An app that is only in a group (no rule of its own) is not listed by itself.
 #[must_use]
 pub fn apps(rules: &[Value]) -> Vec<App> {
+    let mut groups: Vec<App> = Vec::new();
     let mut apps: Vec<App> = Vec::new();
     let mut others: Vec<App> = Vec::new();
     for (i, rule) in rules.iter().enumerate() {
         let empty = Table::new();
         let t = rule.as_table().unwrap_or(&empty);
+        if is_group(t) {
+            let name = name_of(t).map_or_else(|| format!("Group {}", groups.len() + 1), str::to_owned);
+            groups.push(App { key: AppKey::Group(i), rules: vec![i], name, exe: None, other: false });
+            continue;
+        }
         if let Some(exe) = simple_exe(t) {
             let key = AppKey::Exe(exe.to_lowercase());
             if let Some(app) = apps.iter_mut().find(|a| a.key == key) {
@@ -336,8 +438,9 @@ pub fn apps(rules: &[Value]) -> Vec<App> {
         }
     }
     apps.sort_by_key(|a| a.name.to_lowercase());
-    apps.extend(others);
-    apps
+    groups.extend(apps);
+    groups.extend(others);
+    groups
 }
 
 /// The app that contains the entry `index`.
@@ -360,7 +463,8 @@ fn plural(n: usize, one: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
 }
 
-/// The summary line of an app in the list, e.g. `Tile · Comms · 2 variants` or `Tile · 2 rules`.
+/// The summary line of an app in the list, e.g. `Tile · Comms · 2 variants`, `Tile · 2 rules` or,
+/// for a group, `Tile · Comms · 3 apps`.
 #[must_use]
 pub fn app_summary(rules: &[Value], app: &App) -> String {
     let empty = Table::new();
@@ -375,6 +479,9 @@ pub fn app_summary(rules: &[Value], app: &App) -> String {
     {
         parts.push(p);
     }
+    if app.is_group() {
+        parts.push(plural(members(first).len(), "app"));
+    }
     let variants = first.get(VARIANTS).and_then(Value::as_array).map_or(0, Vec::len);
     if variants > 0 {
         parts.push(plural(variants, "variant"));
@@ -383,7 +490,7 @@ pub fn app_summary(rules: &[Value], app: &App) -> String {
 }
 
 /// Whether the app matches the search text (its name, executable, conditions and keys, also of
-/// its variants), ignoring case.
+/// its variants and, for a group, the conditions of each of its apps), ignoring case.
 #[must_use]
 pub fn app_matches(rules: &[Value], app: &App, query: &str) -> bool {
     let q = query.trim().to_lowercase();
@@ -394,12 +501,179 @@ pub fn app_matches(rules: &[Value], app: &App, query: &str) -> bool {
     for t in app.rules.iter().filter_map(|i| rules.get(*i)).filter_map(Value::as_table) {
         hay.push('\n');
         hay.push_str(&crate::rules::summary(t).to_lowercase());
+        for m in members(t) {
+            hay.push('\n');
+            hay.push_str(&crate::rules::conditions_text(&member_table(m)).to_lowercase());
+        }
         for v in t.get(VARIANTS).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_table) {
             hay.push('\n');
             hay.push_str(&crate::rules::summary(v).to_lowercase());
         }
     }
     hay.contains(&q)
+}
+
+/// The app of a group that stands for `app`: its executable for an app of several entries, else
+/// the conditions of its entry (`None` for a group or an entry without conditions).
+#[must_use]
+pub fn app_member(rules: &[Value], app: &App) -> Option<Value> {
+    if app.is_group() {
+        return None;
+    }
+    match app.rules.as_slice() {
+        [i] => {
+            let c = conditions_of(rules.get(*i)?.as_table()?);
+            has_condition(&c).then(|| member_value(c))
+        }
+        _ => app.exe.clone().map(Value::String),
+    }
+}
+
+/// Whether the app `m` of a group is the app `app`: the same plain executable (ignoring case) or,
+/// for an app without one, the same conditions.
+#[must_use]
+pub fn is_member(rules: &[Value], app: &App, m: &Value) -> bool {
+    if app.is_group() {
+        return false;
+    }
+    if let Some(exe) = &app.exe {
+        return member_exe(m).is_some_and(|e| e.trim().eq_ignore_ascii_case(exe.trim()));
+    }
+    app_member(rules, app).is_some_and(|own| member_table(&own) == member_table(m))
+}
+
+/// The app groups (their entries) that `app` is in.
+#[must_use]
+pub fn groups_of(rules: &[Value], app: &App) -> Vec<usize> {
+    rules
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            r.as_table().is_some_and(|t| is_group(t) && members(t).iter().any(|m| is_member(rules, app, m)))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The other single-app entries with the same settings and window variants as the entry `i`
+/// (every key apart from the name and the conditions equal), offered for "Make a group"; none
+/// when the entry is a group or sets nothing but its conditions.
+#[must_use]
+pub fn same_settings(rules: &[Value], i: usize) -> Vec<usize> {
+    let Some(t) = rules.get(i).and_then(Value::as_table) else { return Vec::new() };
+    let settings = settings_of(t);
+    if is_group(t) || settings.is_empty() || !has_condition(t) {
+        return Vec::new();
+    }
+    rules
+        .iter()
+        .enumerate()
+        .filter(|(j, r)| {
+            *j != i && r.as_table().is_some_and(|x| !is_group(x) && has_condition(x) && settings_of(x) == settings)
+        })
+        .map(|(j, _)| j)
+        .collect()
+}
+
+/// The executable that conditions name as plain text (`is`, not negated), in lower case.
+fn plain_exe_key(t: &Table) -> Option<String> {
+    let m = crate::rules::simple_matcher(t.get("exe")?)?;
+    (m.op == crate::rules::MatchOp::Equals && !m.negate).then(|| m.text.trim().to_lowercase())
+}
+
+/// Whether two sets of conditions could match the same window: unless both name another
+/// executable as plain text, they could.
+fn may_overlap(a: &Table, b: &Table) -> bool {
+    match (plain_exe_key(a), plain_exe_key(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => true,
+    }
+}
+
+/// Turns the single-app entries `selected` (indices into `rules`) into one app group: an entry
+/// named after them (their names joined, else "Group") with their conditions as its `apps` and
+/// their (equal) settings and variants; [`combined_rules`] puts it at the place of the first one.
+///
+/// Refused (with the reason) when it would not behave the same: the entries differ in their
+/// settings or window variants, one is a group already or has no condition, or another entry
+/// could match the same windows (it names the same executable, or none, or one that is not plain
+/// text). Groups are applied before the rules of single apps, so the order between such an entry
+/// and the moved ones would change; only a group before the first of them stays before the new
+/// group. An entry's conditions (exe, class, title, path, `match`) are those of an app of a
+/// group, so every entry can be one app.
+pub fn make_group(rules: &[Value], selected: &[usize]) -> Result<Table, String> {
+    let mut chosen = selected.to_vec();
+    chosen.sort_unstable();
+    chosen.dedup();
+    if chosen.len() < 2 {
+        return Err("A group needs at least two apps with the same settings.".into());
+    }
+    let mut tables: Vec<(usize, &Table)> = Vec::new();
+    for &i in &chosen {
+        let t = rules.get(i).and_then(Value::as_table).ok_or_else(|| format!("{} is not a table.", label(rules, i)))?;
+        if is_group(t) {
+            return Err(format!("{} is an app group already.", label(rules, i)));
+        }
+        if !has_condition(t) {
+            return Err(format!("{} has no condition.", label(rules, i)));
+        }
+        tables.push((i, t));
+    }
+    let first = chosen[0];
+    let settings = settings_of(tables[0].1);
+    for &(i, t) in tables.iter().skip(1) {
+        let s = settings_of(t);
+        if s.get(VARIANTS) != settings.get(VARIANTS) {
+            return Err(format!("{} has other window variants than {}.", label(rules, i), label(rules, first)));
+        }
+        if s != settings {
+            return Err(format!("{} has other settings than {}.", label(rules, i), label(rules, first)));
+        }
+    }
+    for (x, rule) in rules.iter().enumerate() {
+        let Some(xt) = rule.as_table() else { continue };
+        // Every other entry counts, also a group before the selection: today the apps' own rules
+        // win over it; as members of a group they would only follow it in file order (and its
+        // `ignore` would win).
+        if chosen.contains(&x) {
+            continue;
+        }
+        let theirs: Vec<Table> =
+            if is_group(xt) { members(xt).iter().map(member_table).collect() } else { vec![conditions_of(xt)] };
+        if let Some((m, _)) = tables.iter().find(|(_, t)| theirs.iter().any(|c| may_overlap(&conditions_of(t), c))) {
+            return Err(format!(
+                "{} may match the same windows as {}: a group is applied before the rules of single apps, so it \
+                 could change which of them wins.",
+                label(rules, x),
+                label(rules, *m)
+            ));
+        }
+    }
+    let names: Vec<&str> = tables.iter().filter_map(|(_, t)| name_of(t)).collect();
+    let name = if names.is_empty() { "Group".to_owned() } else { names.join(", ") };
+    let mut group = Table::new();
+    group.insert("name".into(), Value::String(name));
+    group.insert(APPS.into(), Value::Array(tables.iter().map(|(_, t)| member_value(conditions_of(t))).collect()));
+    for (k, v) in settings {
+        group.insert(k, v);
+    }
+    within_alternatives(&group)?;
+    Ok(group)
+}
+
+/// P15v6-N1: an entry that Tessera can compile with respect to the limit of alternatives (every
+/// app of a group times its window variants): `Err` with the reason when it expands to more than
+/// [`tessera_core::rules::MAX_ALTERNATIVES`] flat rules. Entries that do not parse pass (their
+/// problem is reported where they are edited).
+pub fn within_alternatives(entry: &Table) -> Result<(), String> {
+    let Ok(rule) = Value::Table(entry.clone()).try_into::<tessera_core::rules::Rule>() else { return Ok(()) };
+    match rule.expand() {
+        Ok(_) => Ok(()),
+        Err(_) => Err(format!(
+            "The group would have more than {} combinations of apps and window variants; split it.",
+            tessera_core::rules::MAX_ALTERNATIVES
+        )),
+    }
 }
 
 /// The result of [`combine`].
@@ -559,6 +833,9 @@ pub fn combine(rules: &[Value], members: &[usize]) -> Result<Combined, String> {
     let mut tables: Vec<(usize, &Table)> = Vec::new();
     for &i in &members {
         let t = rules.get(i).and_then(Value::as_table).ok_or_else(|| format!("{} is not a table.", label(rules, i)))?;
+        if is_group(t) {
+            return Err(format!("{} is an app group; groups are not combined.", label(rules, i)));
+        }
         tables.push((i, t));
     }
     let Some(exe) = tables.first().and_then(|(_, t)| simple_exe(t)) else {
@@ -599,7 +876,8 @@ pub fn combine(rules: &[Value], members: &[usize]) -> Result<Combined, String> {
                 continue;
             }
             let Some(xt) = rules.get(x).and_then(Value::as_table) else { continue };
-            if simple_exe(xt).is_some_and(|e| e.to_lowercase() != exe_key) {
+            // A group is applied before the rules of single apps wherever it stands.
+            if is_group(xt) || simple_exe(xt).is_some_and(|e| e.to_lowercase() != exe_key) {
                 continue;
             }
             if let Some(k) = key_groups(xt).intersection(&key_groups(mt)).next() {
@@ -792,6 +1070,167 @@ mod tests {
             rules("[[rules]]\nexe = \"obs64.exe\"\n[[rules]]\nname = \"OBS\"\nexe = \"obs64.exe\"\nclass = \"x\"\n");
         assert_eq!(apps(&r)[0].name, "OBS");
         assert!(apps(&[]).is_empty());
+    }
+
+    const GROUPS: &str = "[[rules]]\nexe = \"Discord.exe\"\naction = \"float\"\n\
+        [[rules]]\nname = \"Chat\"\napps = [\"Discord.exe\", \"Telegram.exe\", { exe = \"slack.exe\", class = \"Chrome_WidgetWin_1\" }]\n\
+        action = \"tile\"\nworkspace = \"Comms\"\n\
+        [[rules]]\napps = [{ title = { contains = \"Picture\" } }]\naction = \"float\"\n\
+        [[rules.windows]]\ntitle = \"x\"\n\
+        [[rules]]\nexe = { regex = \"^steam\" }\n";
+
+    /// App groups are apps of the list of their own, before the apps; an app that is only in a
+    /// group is not listed; the summary counts the apps of the group.
+    #[test]
+    fn groups_in_the_list() {
+        let r = rules(GROUPS);
+        let a = apps(&r);
+        let names: Vec<&str> = a.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Chat", "Group 2", "Discord", "matches regex \"^steam\""]);
+        assert_eq!(a[0].key, AppKey::Group(1));
+        assert!(a[0].is_group() && a[1].is_group() && !a[2].is_group());
+        assert!(!names.iter().any(|n| n.contains("Telegram")), "only in its group");
+        assert_eq!(app_summary(&r, &a[0]), "Tile · Comms · 3 apps");
+        assert_eq!(app_summary(&r, &a[1]), "Float · 1 app · 1 variant");
+        // Search: the group's name and the conditions of each of its apps.
+        for q in ["chat", "telegram", "CHROME_WIDGET", "slack"] {
+            assert!(app_matches(&r, &a[0], q), "{q}");
+        }
+        assert!(app_matches(&r, &a[1], "picture") && !app_matches(&r, &a[1], "telegram"));
+        assert_eq!(app_of(&a, 1).map(|a| a.key.clone()), Some(AppKey::Group(1)));
+        // Members: plain strings and tables.
+        let chat = r[1].as_table().unwrap();
+        let m = members(chat);
+        assert_eq!(member_exe(&m[0]), Some("Discord.exe"));
+        assert_eq!(member_name(&m[2]), "slack");
+        assert_eq!(member_table(&m[1]), t("exe = \"Telegram.exe\""));
+        assert_eq!(member_value(t("exe = \"a.exe\"")), Value::String("a.exe".into()));
+        assert!(member_value(t("exe = { contains = \"a\" }")).is_table());
+        assert_eq!(member_name(&members(r[2].as_table().unwrap())[0]), "title contains \"Picture\"");
+        // An empty group is still a group.
+        let e = rules("[[rules]]\napps = []\n");
+        assert_eq!(apps(&e)[0].key, AppKey::Group(0));
+        assert_eq!(app_summary(&e, &apps(&e)[0]), "Tessera decides · 0 apps");
+    }
+
+    /// The groups an app is in (by its executable, or its conditions), and the member that adding
+    /// it to a group appends.
+    #[test]
+    fn membership_of_an_app() {
+        let r = rules(GROUPS);
+        let a = apps(&r);
+        let discord = a.iter().find(|a| a.name == "Discord").unwrap();
+        assert_eq!(groups_of(&r, discord), [1]);
+        assert_eq!(app_member(&r, discord), Some(Value::String("Discord.exe".into())));
+        let steam = a.iter().find(|a| a.key == AppKey::Rule(3)).unwrap();
+        assert!(groups_of(&r, steam).is_empty());
+        assert_eq!(app_member(&r, steam), Some(Value::Table(t("exe = { regex = \"^steam\" }"))));
+        assert!(groups_of(&r, &a[0]).is_empty() && app_member(&r, &a[0]).is_none(), "a group");
+        // A complex app is in a group with the same conditions.
+        let mut r2 = r.clone();
+        r2.push(Value::Table(t("apps = [{ exe = { regex = \"^steam\" } }]")));
+        assert_eq!(groups_of(&r2, steam), [4]);
+        // An app of several entries stands for its executable.
+        let several = rules("[[rules]]\nexe = \"a.exe\"\n[[rules]]\nexe = \"A.exe\"\ntitle = \"x\"\n");
+        assert_eq!(app_member(&several, &apps(&several)[0]), Some(Value::String("a.exe".into())));
+    }
+
+    #[test]
+    fn same_settings_and_making_a_group() {
+        let text = "[[rules]]\nname = \"Spotify\"\nexe = \"Spotify.exe\"\naction = \"tile\"\nworkspace = \"Media\"\n\
+                    [[rules]]\nexe = \"x.exe\"\naction = \"float\"\n\
+                    [[rules]]\nexe = \"mpv.exe\"\nworkspace = \"Media\"\naction = \"tile\"\n\
+                    [[rules]]\nexe = \"vlc.exe\"\npath = 'C:\\VLC\\vlc.exe'\nmatch = \"any\"\nclass = \"Qt\"\naction = \"tile\"\nworkspace = \"Media\"\n\
+                    [[rules]]\nexe = \"bare.exe\"\n[[rules]]\nexe = \"bare2.exe\"\n";
+        let r = rules(text);
+        assert_eq!(same_settings(&r, 0), [2, 3], "names and conditions do not count");
+        assert!(same_settings(&r, 4).is_empty(), "nothing but conditions: nothing offered");
+        assert!(same_settings(&r, 1).is_empty());
+        let g = make_group(&r, &[0, 2, 3]).unwrap();
+        let want = t("name = \"Spotify\"\n\
+                      apps = [\"Spotify.exe\", \"mpv.exe\", { exe = \"vlc.exe\", path = 'C:\\VLC\\vlc.exe', match = \"any\", class = \"Qt\" }]\n\
+                      action = \"tile\"\nworkspace = \"Media\"\n");
+        assert_eq!(g, want);
+        let out = combined_rules(&r, &[0, 2, 3], g);
+        assert_eq!(out.len(), 4);
+        assert!(is_group(out[0].as_table().unwrap()), "at the place of the first");
+        // The group is a valid rule that matches the windows of each app.
+        let rule: tessera_core::rules::Rule = out[0].clone().try_into().unwrap();
+        assert_eq!(rule.apps.len(), 3);
+        let set = tessera_core::rules::RuleSet::compile(std::slice::from_ref(&rule)).unwrap();
+        let w = tessera_core::WindowInfo { exe: "MPV.exe".into(), ..Default::default() };
+        assert_eq!(set.evaluate(&w).action, Some(tessera_core::rules::RuleAction::Tile));
+        // Without names: "Group".
+        let r = rules("[[rules]]\nexe = \"a.exe\"\nborder = false\n[[rules]]\nexe = \"b.exe\"\nborder = false\n");
+        assert_eq!(make_group(&r, &[1, 0]).unwrap()["name"].as_str(), Some("Group"));
+    }
+
+    /// P15v6-N1: a group with more combinations of apps and variants than Tessera compiles (five
+    /// apps with 13 variants each: 70 flat rules) is refused.
+    #[test]
+    fn making_a_group_stays_within_the_limit_of_alternatives() {
+        let variants: String =
+            (0..13).map(|i| format!("[[rules.windows]]\ntitle = \"t{i}\"\nborder = false\n")).collect();
+        let text: String =
+            (0..5).map(|i| format!("[[rules]]\nexe = \"a{i}.exe\"\nborder = true\n{variants}")).collect();
+        let e = make_group(&rules(&text), &[0, 1, 2, 3, 4]).unwrap_err();
+        assert!(e.contains("more than 64"), "{e}");
+        assert!(make_group(&rules(&text), &[0, 1, 2, 3]).is_ok(), "4 × 14 = 56 flat rules");
+        let mut big = Table::new();
+        big.insert(APPS.into(), Value::Array((0..65).map(|i| Value::String(format!("a{i}.exe"))).collect()));
+        assert!(within_alternatives(&big).is_err());
+    }
+
+    #[test]
+    fn making_a_group_is_refused_when_it_would_behave_differently() {
+        let err = |text: &str, chosen: &[usize]| make_group(&rules(text), chosen).unwrap_err();
+        let pair = "[[rules]]\nexe = \"a.exe\"\nborder = false\n[[rules]]\nexe = \"b.exe\"\nborder = false\n";
+        // Another rule for the same executable: the group would be applied before it.
+        let e = err(&format!("{pair}[[rules]]\nexe = \"A.exe\"\ntitle = \"x\"\nborder = true\n"), &[0, 1]);
+        assert!(e.contains("rule 3") && e.contains("may match the same windows"), "{e}");
+        // A rule without an executable (class or title only) may match any app's windows.
+        let e = err(&format!("[[rules]]\nclass = \"Dlg\"\naction = \"float\"\n{pair}"), &[1, 2]);
+        assert!(e.contains("rule 1"), "{e}");
+        // An executable that is not plain text may match the same windows.
+        let e = err(&format!("{pair}[[rules]]\nexe = {{ contains = \"x\" }}\n"), &[0, 1]);
+        assert!(e.contains("rule 3"), "{e}");
+        // A group with the same app, later or earlier: today b.exe's own rule wins over it; as a
+        // member of the new group it would only follow it in file order, and the earlier group's
+        // `ignore` would win.
+        let e = err(&format!("{pair}[[rules]]\napps = [\"b.exe\"]\nborder = true\n"), &[0, 1]);
+        assert!(e.contains("rule 3"), "{e}");
+        let e = err(&format!("[[rules]]\napps = [\"b.exe\"]\naction = \"ignore\"\n{pair}"), &[1, 2]);
+        assert!(e.contains("rule 1") && e.contains("may match the same windows"), "{e}");
+        // Other apps do not matter.
+        assert!(
+            make_group(&rules(&format!("{pair}[[rules]]\nexe = \"c.exe\"\naction = \"ignore\"\n")), &[0, 1]).is_ok()
+        );
+        // Different settings or variants.
+        let e = err("[[rules]]\nexe = \"a.exe\"\nborder = false\n[[rules]]\nexe = \"b.exe\"\nborder = true\n", &[0, 1]);
+        assert!(e.contains("other settings"), "{e}");
+        let e = err(
+            "[[rules]]\nexe = \"a.exe\"\n[[rules.windows]]\ntitle = \"x\"\n[[rules]]\nexe = \"b.exe\"\n[[rules.windows]]\ntitle = \"y\"\n",
+            &[0, 1],
+        );
+        assert!(e.contains("other window variants"), "{e}");
+        // A group, an entry without a condition, a single entry.
+        let e = err(&format!("{pair}[[rules]]\napps = [\"c.exe\"]\nborder = false\n"), &[0, 2]);
+        assert!(e.contains("app group already"), "{e}");
+        let e = err("[[rules]]\nexe = \"a.exe\"\nborder = false\n[[rules]]\nborder = false\n", &[0, 1]);
+        assert!(e.contains("no condition"), "{e}");
+        assert!(err(pair, &[0]).contains("at least two"));
+    }
+
+    /// A group is never part of "Combine into one app", and one between the rules of an app does
+    /// not stop combining them (groups are applied first wherever they stand).
+    #[test]
+    fn groups_and_combining() {
+        let text = "[[rules]]\nexe = \"a.exe\"\naction = \"tile\"\n[[rules]]\napps = [\"a.exe\"]\naction = \"ignore\"\n\
+                    [[rules]]\nexe = \"a.exe\"\ntitle = \"x\"\naction = \"float\"\n";
+        assert!(combine_text(text, &[0, 2]).is_ok());
+        let e = combine_text(text, &[0, 1]).unwrap_err();
+        assert!(e.contains("app group"), "{e}");
+        assert_eq!(apps(&rules(text))[1].rules, [0, 2], "the group is not part of the app");
     }
 
     #[test]

@@ -28,6 +28,12 @@ pub(crate) fn resumed(manager: &DeviceManager) {
     manager.resumed();
 }
 
+/// "Retry now": the connections of the named device (`None`: of every device with a problem)
+/// try again at once. Returns how many were asked.
+pub(crate) fn retry(manager: &DeviceManager, device: Option<&str>) -> usize {
+    manager.retry(device)
+}
+
 /// Turns every LED off and releases the device connections with a bounded wait (used when RGB
 /// is disabled and at exit).
 pub(crate) fn shutdown(manager: DeviceManager) {
@@ -45,6 +51,7 @@ mod tests {
         set_canvas_frame(&mut manager, Some(&CanvasFrame::default()));
         set_canvas_frame(&mut manager, None);
         resumed(&manager);
+        assert_eq!(retry(&manager, None), 0);
         assert!(led_positions(&mut manager).is_empty());
         shutdown(manager);
     }

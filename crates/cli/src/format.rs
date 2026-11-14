@@ -96,6 +96,48 @@ pub fn time(t: u64, now: u64) -> String {
     format!("{} ({})", format_time(t), relative_time(t, now))
 }
 
+/// `tesserac fx rgb-status`: one block per device – its level, name and backend, the status
+/// in words and where the cause lies, the error and what to check, and the timing.
+#[must_use]
+pub fn rgb_status(devices: &[tessera_rgb::DeviceStatus], now: u64) -> String {
+    use tessera_rgb::{ConnectionState, Level};
+    if devices.is_empty() {
+        return "no RGB devices (RGB is disabled, or none is configured)\n".to_owned();
+    }
+    let mut out = String::new();
+    for d in devices {
+        let s = d.summary(now);
+        let level = match s.level {
+            Level::Ok => "ok",
+            Level::Pending => "...",
+            Level::Warning => "warn",
+            Level::Error => "error",
+            Level::Off => "off",
+        };
+        let mut head = format!("{level:<6}{} ({}): {}", d.name, d.backend.label(), s.title);
+        if let Some(cause) = s.cause {
+            let _ = write!(head, " – cause: {}", cause.label());
+        } else if let Some(n) = d.led_count.filter(|_| d.state == ConnectionState::Connected) {
+            let _ = write!(head, ", {n} LEDs");
+        }
+        let _ = writeln!(out, "{head}");
+        if let Some(e) = &d.error {
+            let _ = writeln!(out, "      {e}");
+        }
+        if s.cause.is_some() && !s.advice.is_empty() {
+            let _ = writeln!(out, "      {}", s.advice);
+        }
+        let mut timing = d.timing(now);
+        if d.state == ConnectionState::Failed && d.activity.retry_at.is_some() {
+            timing.push("`tesserac fx rgb-retry` tries now".to_owned());
+        }
+        if !timing.is_empty() {
+            let _ = writeln!(out, "      {}", timing.join(", "));
+        }
+    }
+    out
+}
+
 /// `tesserac desktop-icons`.
 #[must_use]
 pub fn desktop_icons_status(s: &DesktopIconsStatus) -> String {
@@ -386,5 +428,60 @@ mod tests {
         let text = community_status(&off, now);
         assert!(text.contains("disabled by the machine policy") && text.contains("next check:      none"), "{text}");
         assert!(text.contains("downloaded:      never"), "{text}");
+    }
+
+    #[test]
+    fn renders_the_rgb_status() {
+        use tessera_rgb::{Activity, ConnectionState, DeviceStatus, Problem};
+        let now = 10_000_000;
+        let device = |name: &str, state, problem: Option<Problem>, error: Option<&str>| DeviceStatus {
+            name: name.into(),
+            backend: tessera_config::fx::RgbBackend::Wled,
+            state,
+            led_count: Some(31),
+            error: error.map(str::to_owned),
+            controller: None,
+            problem,
+            activity: Activity::default(),
+        };
+        assert!(rgb_status(&[], now).starts_with("no RGB devices"));
+        let mut fine = device("Desk", ConnectionState::Connected, None, None);
+        fine.activity = Activity { since: Some(now - 120_000), last_frame: Some(now - 10), ..Activity::default() };
+        let mut silent = device(
+            "Regal",
+            ConnectionState::Connected,
+            Some(Problem::Unreachable),
+            Some("Tessera sends its frames, but WLED 10.3.0.253:21324 does not answer"),
+        );
+        silent.activity = Activity {
+            since: Some(now - 180_000),
+            last_frame: Some(now),
+            answered: Some(now - 300_000),
+            ..Activity::default()
+        };
+        let mut gone = device("Cooler", ConnectionState::Failed, Some(Problem::NotFound), Some("no cooler found"));
+        gone.backend = tessera_config::fx::RgbBackend::CorsairHydro;
+        gone.activity =
+            Activity { since: Some(now - 5000), attempts: 4, retry_at: Some(now + 12_000), ..Activity::default() };
+        let off = device("Spare", ConnectionState::Disabled, None, None);
+        let text = rgb_status(&[fine, silent, gone, off], now);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "ok    Desk (WLED): Connected, 31 LEDs");
+        assert_eq!(lines[1], "      since 2 min, last frame now");
+        assert_eq!(lines[2], "warn  Regal (WLED): Not answering – cause: network or device – not Tessera");
+        assert_eq!(lines[3], "      Tessera sends its frames, but WLED 10.3.0.253:21324 does not answer");
+        assert!(lines[4].starts_with("      Tessera keeps sending, but the device does not answer"), "{text}");
+        assert_eq!(lines[5], "      since 3 min, last frame now, last answer 5 min ago");
+        assert_eq!(
+            lines[6],
+            "error Cooler (Corsair Hydro): Not found – cause: the device or its settings – not Tessera"
+        );
+        assert!(
+            text.contains(
+                "since 5 s, no frame yet, 4 failed attempts, next attempt in 12 s, `tesserac fx rgb-retry` tries now"
+            ),
+            "{text}"
+        );
+        assert_eq!(lines.last(), Some(&"off   Spare (WLED): Disabled"));
     }
 }

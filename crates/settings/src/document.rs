@@ -158,6 +158,8 @@ pub struct Document {
     undo: Vec<Step>,
     redo: Vec<Step>,
     last_edit: Option<KeyPath>,
+    /// How many undo steps were recorded so far ([`Document::undo_mark`]).
+    recorded: u64,
     /// The version of the file the current state was edited against ([`Document::edited_against`]).
     base: Arc<Base>,
     /// The working text of the save in flight and the version of the file it was edited against
@@ -208,6 +210,7 @@ impl Document {
             undo: Vec::new(),
             redo: Vec::new(),
             last_edit: None,
+            recorded: 0,
             base,
             saving_from: None,
         };
@@ -480,6 +483,7 @@ impl Document {
 
     /// Adds `step` to the undo history.
     fn push_undo(&mut self, step: Step) {
+        self.recorded += 1;
         self.undo.push(step);
         if self.undo.len() > HISTORY_LIMIT {
             self.undo.remove(0);
@@ -516,6 +520,7 @@ impl Document {
         self.edited = before;
         if pushed {
             self.undo.pop();
+            self.recorded -= 1;
         }
         self.last_edit = last_edit;
     }
@@ -697,6 +702,24 @@ impl Document {
     #[must_use]
     pub fn history(&self) -> (bool, bool) {
         (!self.undo.is_empty(), !self.redo.is_empty())
+    }
+
+    /// A mark of the undo history: the edits after it can be joined into one undo step with
+    /// [`Document::join_since`].
+    #[must_use]
+    pub fn undo_mark(&self) -> u64 {
+        self.recorded
+    }
+
+    /// Joins the undo steps recorded since `mark` ([`Document::undo_mark`]) into one: a single
+    /// undo goes back to the state before the first of them.
+    pub fn join_since(&mut self, mark: u64) {
+        let new = usize::try_from(self.recorded.saturating_sub(mark)).unwrap_or(usize::MAX);
+        if new > 1 {
+            let keep = self.undo.len().saturating_sub(new - 1);
+            self.undo.truncate(keep);
+            self.recorded -= u64::try_from(new - 1).unwrap_or(0);
+        }
     }
 
     /// Ends the current undo step (e.g. when a text field loses focus).
@@ -1362,6 +1385,23 @@ workspace = "chat"
         assert!(out.contains("resize_delta = 99   # px"));
         assert!(out.contains("default = \"rows\""), "my value wins");
         assert!(out.contains("# theirs\n[bar]\nheight = 40"), "{out}");
+    }
+
+    /// Edits joined with `join_since` are one undo step; the steps before stay.
+    #[test]
+    fn joined_edits_are_one_undo_step() {
+        let mut d = doc("[bar]\nheight = 30\n");
+        d.set(&KeyPath::parse("bar.height"), Value::Integer(32)).unwrap();
+        let mark = d.undo_mark();
+        d.set(&KeyPath::parse("bar.widgets.lyrics"), Value::Table(Table::new())).unwrap();
+        d.insert_element(&KeyPath::parse("bar.center"), 0, Value::String("lyrics".into())).unwrap();
+        d.join_since(mark);
+        d.join_since(d.undo_mark());
+        assert!(d.undo());
+        assert!(d.user_value(&KeyPath::parse("bar.widgets.lyrics")).is_none());
+        assert!(d.user_value(&KeyPath::parse("bar.center")).is_none());
+        assert_eq!(d.user_value(&KeyPath::parse("bar.height")), Some(&Value::Integer(32)));
+        assert!(d.undo() && !d.is_dirty() && !d.undo());
     }
 
     /// P6-M7: undoing "Apply text" (or an import) brings back the previous text with its

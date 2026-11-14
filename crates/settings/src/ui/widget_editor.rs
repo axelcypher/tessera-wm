@@ -162,19 +162,6 @@ const UNIT: (f32, f32) = (0.0, 1.0);
 const BAND_CHOICES: &[(&str, &str)] =
     &[("all", "the whole spectrum"), ("bass", "the bass"), ("mid", "the mids"), ("treble", "the treble")];
 
-/// A combo box of fixed choices stored as text.
-fn choice(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &str, options: &[(&str, &str)]) {
-    let shown = options.iter().find(|(v, _)| *v == current).map_or(current, |(_, label)| *label);
-    let shown = widgets::value_text(shown, widgets::is_unset(ctx, path));
-    widgets::combo(path).selected_text(shown).width(200.0).show_ui(ui, |ui| {
-        for (value, label) in options {
-            if ui.selectable_label(*value == current, *label).clicked() && *value != current {
-                ctx.set(path, Value::String((*value).to_owned()));
-            }
-        }
-    });
-}
-
 /// The size of a monitor in pixels and its DPI scale (1.0 = 96 DPI, clamped like the renderer
 /// does): the monitor `index`, else the first one reported, else 1920×1080 at 100 %.
 fn monitor_geometry(monitors: &[MonitorSnapshot], index: Option<usize>) -> ([f32; 2], f32) {
@@ -678,7 +665,15 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
                  pulses do not match the beat (trap, trance with an off-beat bass).",
             ),
             None,
-            |ui, ctx| choice(ui, ctx, &p, mode, &[("beat", "the beat (heart beats)"), ("level", "the loudness")]),
+            |ui, ctx| {
+                widgets::edit_choice(
+                    ui,
+                    ctx,
+                    &p,
+                    mode,
+                    &[("beat", "the beat (heart beats)"), ("level", "the loudness")],
+                )
+            },
         );
         let p = path.key("band");
         widgets::row_with_help(
@@ -695,38 +690,20 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
                 "Bass is 40–260 Hz, mids 260 Hz–3.6 kHz, treble 3.6–16 kHz. For the treble a sensitivity of 0.7–0.8 \
                  is recommended (soft hi-hats come out weak); a bass line of its own pulses only in part.",
             ),
-            |ui, ctx| choice(ui, ctx, &p, w.band.as_str(), BAND_CHOICES),
+            |ui, ctx| widgets::edit_choice(ui, ctx, &p, w.band.as_str(), BAND_CHOICES),
         );
-        let p = path.key("sensitivity");
-        widgets::row_with_help(
-            ui,
-            ctx,
-            &p,
-            "Sensitivity",
-            Some("Higher: weaker beats count and the pulses get taller."),
-            None,
-            |ui, ctx| slider(ui, ctx, &p, w.sensitivity, UNIT, ""),
-        );
-        let p = path.key("jitter");
-        widgets::row_with_help(
-            ui,
-            ctx,
-            &p,
-            "Jitter",
-            Some("A little unrest of the line with the loudness between beats; 0 = flat."),
-            None,
-            |ui, ctx| slider(ui, ctx, &p, w.jitter, UNIT, ""),
-        );
-        let p = path.key("smoothing");
-        widgets::row_with_help(
-            ui,
-            ctx,
-            &p,
-            "Smoothing",
-            Some("Calms the loudness that the line follows (loudness mode and jitter); 0 = none, 1 = half a second."),
-            None,
-            |ui, ctx| slider(ui, ctx, &p, w.smoothing, UNIT, ""),
-        );
+        // The rows of the mode; values the mode hides stay in the file (see `music_rows`).
+        for row in music_rows(w.mode, w.jitter, ctx.value(&path.key("smoothing")).is_some()) {
+            let p = path.key(row.key());
+            let (label, help, value) = match row {
+                MusicRow::Sensitivity => ("Sensitivity", row.help(w.mode), w.sensitivity),
+                MusicRow::Jitter => ("Jitter", row.help(w.mode), w.jitter),
+                MusicRow::Smoothing => ("Smoothing", row.help(w.mode), w.smoothing),
+            };
+            widgets::row_with_help(ui, ctx, &p, label, Some(help), None, |ui, ctx| {
+                slider(ui, ctx, &p, value, UNIT, "");
+            });
+        }
         let p = path.key("silence_threshold");
         widgets::row_with_help(
             ui,
@@ -749,18 +726,101 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
         );
         // Only with a dot (dot size above 0), unless it is set anyway.
         let p = path.key("dot_after_silence");
-        if w.dot_size <= 0.0 && ctx.value(&p).is_none() {
-            return;
+        if w.dot_size > 0.0 || ctx.value(&p).is_some() {
+            let dot = match w.dot_after_silence {
+                DotAfterSilence::Keep => "keep",
+                DotAfterSilence::Fade => "fade",
+                DotAfterSilence::Hide => "hide",
+            };
+            widgets::row(
+                ui,
+                ctx,
+                &p,
+                "Dot after silence",
+                Some("What the dot does once the line stopped."),
+                |ui, ctx| {
+                    widgets::edit_choice(
+                        ui,
+                        ctx,
+                        &p,
+                        dot,
+                        &[("keep", "stays"), ("fade", "fades out"), ("hide", "disappears")],
+                    );
+                },
+            );
         }
-        let dot = match w.dot_after_silence {
-            DotAfterSilence::Keep => "keep",
-            DotAfterSilence::Fade => "fade",
-            DotAfterSilence::Hide => "hide",
-        };
-        widgets::row(ui, ctx, &p, "Dot after silence", Some("What the dot does once the line stopped."), |ui, ctx| {
-            choice(ui, ctx, &p, dot, &[("keep", "stays"), ("fade", "fades out"), ("hide", "disappears")]);
-        });
+        output_device_row(ui, ctx);
     });
+}
+
+/// The output device whose sound is captured (`[wallpaper] audio_device`): one setting for every
+/// audio reactive wallpaper and widget, also on the Options tab.
+fn output_device_row(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    let p = KeyPath::parse("wallpaper.audio_device");
+    widgets::row_with_help(
+        ui,
+        ctx,
+        &p,
+        "Output device",
+        Some(
+            "For every audio reactive wallpaper and widget. Part of the device name; `tesserac fx status` lists them.",
+        ),
+        Some(
+            "Empty: the default output device. Case does not matter; an endpoint id works as well. Without a \
+             match the default device is captured.",
+        ),
+        |ui, ctx| {
+            let current = ctx.value(&p).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+            widgets::edit_string(ui, ctx, &p, &current, "Default device");
+        },
+    );
+}
+
+/// A slider of the music settings whose use depends on the mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MusicRow {
+    Sensitivity,
+    Jitter,
+    Smoothing,
+}
+
+impl MusicRow {
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Sensitivity => "sensitivity",
+            Self::Jitter => "jitter",
+            Self::Smoothing => "smoothing",
+        }
+    }
+
+    /// The help line in `mode`.
+    const fn help(self, mode: TraceMode) -> &'static str {
+        match (self, mode) {
+            (Self::Sensitivity, TraceMode::Beat) => {
+                "Which beats count and how tall they get: higher, weaker beats count."
+            }
+            (Self::Sensitivity, TraceMode::Level) => "The gain: higher, the dot jumps higher at the same loudness.",
+            (Self::Jitter, TraceMode::Beat) => "A little unrest of the line with the loudness between beats; 0 = flat.",
+            (Self::Jitter, TraceMode::Level) => "A little unrest on top of the loudness; 0 = none.",
+            (Self::Smoothing, TraceMode::Beat) => {
+                "Calms the jitter; 0 = none, 1 = half a second. Beats are not delayed."
+            }
+            (Self::Smoothing, TraceMode::Level) => "Calms the loudness the dot follows; 0 = none, 1 = half a second.",
+        }
+    }
+}
+
+/// The sliders of the music settings in `mode`, in their order: the beat mode has sensitivity,
+/// jitter and, only when there is jitter (or it is set), smoothing; the loudness mode has
+/// sensitivity (the gain), smoothing and jitter. A hidden value stays in the file.
+pub(crate) fn music_rows(mode: TraceMode, jitter: f32, smoothing_set: bool) -> Vec<MusicRow> {
+    match mode {
+        TraceMode::Beat if jitter > 0.0 || smoothing_set => {
+            vec![MusicRow::Sensitivity, MusicRow::Jitter, MusicRow::Smoothing]
+        }
+        TraceMode::Beat => vec![MusicRow::Sensitivity, MusicRow::Jitter],
+        TraceMode::Level => vec![MusicRow::Sensitivity, MusicRow::Smoothing, MusicRow::Jitter],
+    }
 }
 
 #[cfg(test)]
@@ -897,6 +957,99 @@ mod tests {
         trace.segments(PREVIEW_MONITOR, &mut segments);
         assert_eq!(trace.state(), TraceState::Drawing);
         assert_eq!(polylines(&segments).len(), 1, "one connected line");
+    }
+
+    /// The music settings follow the mode: "Listens to" right below "Reacts to"; the beat mode
+    /// shows smoothing only with jitter (or when it is set), the loudness mode shows the
+    /// sensitivity as the gain. Showing them changes nothing, so hidden values stay.
+    #[test]
+    fn the_music_settings_follow_the_mode() {
+        use MusicRow::{Jitter, Sensitivity, Smoothing};
+        assert_eq!(music_rows(TraceMode::Beat, 0.0, false), [Sensitivity, Jitter]);
+        assert_eq!(music_rows(TraceMode::Beat, 0.1, false), [Sensitivity, Jitter, Smoothing]);
+        assert_eq!(music_rows(TraceMode::Beat, 0.0, true), [Sensitivity, Jitter, Smoothing]);
+        assert_eq!(music_rows(TraceMode::Level, 0.0, false), [Sensitivity, Smoothing, Jitter]);
+
+        let texts = |extra: &str| {
+            let mut d = doc(&format!("[[wallpaper.widgets]]\nkind = \"audio-trace\"\n{extra}"));
+            let texts = render(&mut d, &mut UiState::default(), &Live::default(), editor);
+            assert!(!d.is_dirty(), "{extra}");
+            texts
+        };
+        let at = |texts: &[String], text: &str| texts.iter().position(|t| t == text).unwrap();
+        let flat = texts("jitter = 0.0\n");
+        assert!(at(&flat, "Reacts to") < at(&flat, "Listens to") && at(&flat, "Listens to") < at(&flat, "Sensitivity"));
+        assert!(shows(&flat, Sensitivity.help(TraceMode::Beat)) && shows(&flat, "Jitter"), "{flat:?}");
+        assert!(!shows(&flat, "Smoothing"), "no jitter, nothing to smooth: {flat:?}");
+        assert!(shows(&texts(""), "Smoothing"), "the default jitter");
+        assert!(shows(&texts("jitter = 0.0\nsmoothing = 0.4\n"), "Smoothing"), "set anyway");
+        let level = texts("mode = \"level\"\njitter = 0.0\n");
+        for shown in ["Smoothing", "Jitter", Sensitivity.help(TraceMode::Level), Smoothing.help(TraceMode::Level)] {
+            assert!(shows(&level, shown), "{shown}: {level:?}");
+        }
+        assert!(!shows(&level, Sensitivity.help(TraceMode::Beat)));
+    }
+
+    /// A frame of the widgets tab with `events`: the drawn texts with their rectangles.
+    fn tab_frame(
+        c: &egui::Context,
+        events: Vec<egui::Event>,
+        d: &mut crate::document::Document,
+        state: &mut UiState,
+    ) -> Vec<(String, egui::Rect)> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 4000.0))),
+            events,
+            ..egui::RawInput::default()
+        };
+        let live = Live::default();
+        let out = c.run(input, |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                let mut ctx = Ctx { doc: &mut *d, state: &mut *state, live: &live };
+                editor(ui, &mut ctx);
+            });
+        });
+        crate::ui::test_support::drawn_texts(&out).into_iter().map(|(t, _, r)| (t, r)).collect()
+    }
+
+    /// The music settings edit the output device of `[wallpaper] audio_device`, the one setting
+    /// for every audio reactive wallpaper and widget.
+    #[test]
+    fn the_output_device_is_the_global_one() {
+        let mut d = doc("[wallpaper]\naudio_device = \"QuadCast\"\n[[wallpaper.widgets]]\nkind = \"audio-trace\"\n");
+        let texts = render(&mut d, &mut UiState::default(), &Live::default(), editor);
+        assert!(shows(&texts, "Output device") && shows(&texts, "QuadCast"), "{texts:?}");
+
+        let mut d = doc("[[wallpaper.widgets]]\nkind = \"audio-trace\"\n");
+        let mut state = UiState::default();
+        let c = egui::Context::default();
+        theme::install(&c);
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = tab_frame(&c, Vec::new(), &mut d, &mut state);
+        }
+        let field = texts.iter().find(|(t, _)| t == "Default device").map(|(_, r)| r.center()).unwrap();
+        for events in crate::ui::test_support::click(field) {
+            tab_frame(&c, events, &mut d, &mut state);
+        }
+        tab_frame(&c, vec![egui::Event::Text("USB".into())], &mut d, &mut state);
+        let device = d.user_value(&KeyPath::parse("wallpaper.audio_device")).cloned();
+        assert_eq!(device, Some(Value::String("USB".into())));
+        assert!(d.user_value(&KeyPath::parse("wallpaper.widgets[0].audio_device")).is_none());
+    }
+
+    /// Review P6v14: set values stay visible (smoothing with jitter 0 in beat mode), the loudness
+    /// mode shows every slider, and band and output device show with it.
+    #[test]
+    fn music_rows_keep_set_values_visible() {
+        assert!(music_rows(TraceMode::Beat, 0.0, true).contains(&MusicRow::Smoothing));
+        assert_eq!(music_rows(TraceMode::Level, 0.0, false).len(), 3);
+        let mut d = doc(
+            "[[wallpaper.widgets]]\nkind = \"audio-trace\"\nmode = \"level\"\nband = \"treble\"\nsensitivity = 0.7\n",
+        );
+        let texts = render(&mut d, &mut UiState::default(), &Live::default(), editor);
+        assert!(shows(&texts, "the treble") && shows(&texts, "Output device"), "{texts:?}");
+        assert!(!d.is_dirty());
     }
 
     /// `band` and `smoothing` are read from the table, edited in the music settings and used by

@@ -90,6 +90,12 @@ impl Platform for WinPlatform {
     fn audio_device(&mut self, device: &str) {
         self.audio.set_device(device);
     }
+
+    fn rgb_retry(&mut self, device: Option<&str>) {
+        if !self.render.send(RenderCommand::RgbRetry(device.map(str::to_owned))) {
+            tracing::debug!("render thread is gone; retry dropped");
+        }
+    }
 }
 
 /// The internal compiler process (`tessera-fx --compile-shader <target>`): compiles the source

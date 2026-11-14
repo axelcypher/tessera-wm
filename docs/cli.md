@@ -318,6 +318,26 @@ Usage: `tesserac fx devices [OPTIONS]`
 | `--leds` | Draw where the LEDs of every device sit on the canvas (a text preview of the layout). |
 | `--positions` | Include the canvas position of every LED (`leds: [[x, y], ...]`, 0-1 from the top-left corner). |
 
+### `tesserac fx rgb-status`
+
+Show the status of every RGB device: working or not, why, and whether the cause is the network or the device, another program, the configuration or Tessera.
+
+Usage: `tesserac fx rgb-status [OPTIONS]`
+
+| Argument | Description |
+|---|---|
+| `--json` | Print JSON (as `devices`, without LED positions). |
+
+### `tesserac fx rgb-retry`
+
+Let an RGB device try to connect again now instead of waiting for its next attempt.
+
+Usage: `tesserac fx rgb-retry [DEVICE]`
+
+| Argument | Description |
+|---|---|
+| `<DEVICE>` | The device's name (as `rgb-status` shows it); without it, every device with a problem. |
+
 ### `tesserac fx usb-devices`
 
 List the USB and HID devices of this PC (vendor:product id, usage page, interfaces, name) and the RGB devices among them that Tessera recognises. Works without a running Tessera (Windows only); send the output when asking for support for a device.

@@ -273,7 +273,7 @@ your file.
 | **App rules** | The fixed places of applications (`[[rules]]`) and the community rules (`[community_rules]`), see [Rules](#rules). |
 | **Hotkeys** | Key bindings, application specific bindings and binding modes, see [Hotkeys](#hotkeys). |
 | **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
-| **Bar** | Whether and where the bar is shown and on which monitors (the list of monitors described above). Then the widgets of the left, center and right section (add, remove, reorder, move between sections) and **New widget** with its type (for example a second clock `clock2` of type `clock`). Select a widget to edit its options: only the options of its type are shown ([which ones](bar.md#widgets)); its **⋯** menu removes its options. *Mouse actions* offers per button the built-in behaviour, *nothing*, the bar actions that do something on this type (`popup`, `toggle-mute`, …) or **Commands…** (checked like hotkeys, with ⏷). *Per monitor* holds the `[[bar.overrides]]`: the monitors (chosen as above) and the options that differ there. The appearance (colours, fonts, sizes) is folded below. |
+| **Bar** | Whether and where the bar is shown and on which monitors (the list of monitors described above). Then the widgets of the left, center and right section (add, remove, reorder, move between sections) and **New widget** with its type (for example a second clock `clock2` of type `clock`); the list of types says what each one shows, and choosing a type suggests a free name, one that is neither defined nor in the bar (`clock2` while the built-in clock is in the center); **Add** refuses a taken name and is one undo step. While no lyrics widget is in the bar, **➕ Add lyrics** below it defines `[bar.widgets.lyrics]` and places it in the center section in one click ([the lyrics widget](bar.md#lyrics-05-s)). Select a widget to edit its options: only the options of its type are shown ([which ones](bar.md#widgets)); its **⋯** menu removes its options. A lyrics widget has a group of its own: the offset (a slider from −10000 to 10000 ms), **Look up online (LRCLIB)** (with the note that title, artist, album and length go to lrclib.net), the lyrics folder, how a line appears (word by word or whole) and what it shows without lyrics (artist and title, muted, or nothing). *Mouse actions* offers per button the built-in behaviour, *nothing*, the bar actions that do something on this type (`popup`, `toggle-mute`, …) or **Commands…** (checked like hotkeys, with ⏷). *Per monitor* holds the `[[bar.overrides]]`: the monitors (chosen as above) and the options that differ there. The appearance (colours, fonts, sizes) is folded below. |
 | **Wallpaper** | Animated wallpapers and the desktop icons, on five tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), how several monitors are covered (a wallpaper per monitor, one canvas over the desktop, or one window over all monitors), a different wallpaper per monitor (the monitor is chosen from the connected monitors; **Add monitor assignment** takes the first one without an assignment; or only a different span: a monitor with a picture of its own or as part of the desktop canvas) and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, audio capture and the output device it captures (`audio_device`, a part of the device name), schedules and additional package folders. **Desktop icons**: see below. |
 | **RGB lighting** | `[rgb]` on two tabs. **Lighting**: on/off, source, the effect (from the installed effect packages) and its parameters (both only with the source *effect*), brightness, workspace colours, the OpenRGB connection and the devices. **New device** asks for the backend first (and a name, the backend's name if none is typed), then **Add device** adds it and opens it. Each device shows the fields of its backend (`host` and `port` for WLED, `match` for the USB devices, `razer_device` for Razer, …), of its LED layout and of its placement; keys that it does not use but that are set are listed under *Set, but not used* with the reason and **Remove** (`tesserac check` warns about them too). A QMK keyboard's layout file has **Browse…**. When a device uses OpenRGB, the page asks the FX service once for the controllers it found, so that `match` offers them. **Device layout**: the devices on a canvas of the monitors, see below. |
 | **Daemon** | Start/Stop, the log folder, *Startup* (the switch **Start Tessera when I sign in**, see [Start at sign-in](#start-at-sign-in)), `[daemon]` in groups (*Logs*: level and retention; *Session*: session restore, configuration watching; *Tray and notifications*; *Companion programs*: starting the bar and the FX service) and which machine files apply. |
@@ -345,9 +345,15 @@ monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monit
   described under [The window](#the-window); the connected monitors come from the window manager,
   or else the FX service), dot position, direction
   (left, right, up, down or an angle), speed, height, colour, thickness, glow, dot size,
-  opacity, and what it reacts to (beat or loudness), what it listens to (the whole spectrum,
-  bass, mids or treble), sensitivity, jitter, smoothing, the silence threshold,
-  the timeout and what the dot does after it (only asked with a dot, a dot size above 0). The
+  opacity. The *Music* group starts with what it reacts to (beat or loudness) and, right below,
+  what it listens to (the whole spectrum, bass, mids or treble), then the sliders of that mode:
+  for the beat the sensitivity (which beats count and how tall), the jitter and, only with
+  jitter (or when it is set), the smoothing; for the loudness the sensitivity (the gain), the
+  smoothing and the jitter. A value the mode does not use stays in the file. Then the silence
+  threshold, the timeout and what the dot does after it (only asked with a dot, a dot size
+  above 0), and the **Output device** (`[wallpaper] audio_device`, a part of the device name;
+  empty = the default device): one setting for every audio reactive wallpaper and widget, the
+  same as on the Options tab. The
   monitor of the **New widget** row lists the connected monitors only. The explanation of
   **Reacts to** suggests the
   loudness for music whose pulses do not match the beat (trap, trance with an off-beat bass).
@@ -486,7 +492,30 @@ list (*2 rules*); each rule has its own card. **Combine into one app** turns the
 the rules without a class or title condition become its settings, the others its window
 variants (one undo step). It is offered only when the result behaves the same; otherwise the
 reason is shown (for example a rule of another app between them that sets the same key, or an
-`ignore` that would no longer win).
+`ignore` that would no longer win). App groups are never part of it.
+
+**App groups** (`[[rules]]` with `apps`, see [configuration.md](configuration.md)) are listed
+under *Groups* above the apps: the stacked icons of their first apps, the name (*Group 1* without
+one) and a line such as *Tile · Comms · 3 apps*. The search finds a group by its name or by the
+executable, class, title or path of one of its apps. An app that is only in a group (no rule of
+its own) appears only inside its group. **➕ New group** (next to **➕ Add app**) offers the
+executables of the open windows and of the listed apps and starts `{ name = "New group", apps =
+["…"] }`. A group's page has its name, **Apps** (one row per app: icon, executable, **⋯** to move
+or remove it, and *Conditions* under a fold for its class, title and path, which makes the plain
+executable a table; it is a plain string again once only the executable is left), **➕ Add app**
+(from the open windows or the list, or empty), the live check and then the same editor as an app:
+behaviour, where they go, more options and window variants. A group without apps is shown as an
+error.
+
+An app's own rule wins over its groups wherever it stands; its page says *Also in group Chat —
+its own rule wins* with **Show group**. Its **⋯** menu has **Add to group…** (it appends the
+app's conditions to the group; its own rule stays) and **Remove from group …**. When other
+single-app rules have the same settings and window variants (everything but the name and the
+conditions), the page offers *Apps with the same settings: Spotify, mpv* with **Make a group**:
+one group at the place of the first rule, one undo step. It is refused, with the reason, when it
+would behave differently: the settings or variants differ, or another rule could match the same
+windows (it names the same executable, a non-plain executable or none), since groups are applied
+before the rules of single apps.
 
 Windows that Tessera does not manage (for example because a rule ignores them) are not in the
 window list; type their executable or class instead.

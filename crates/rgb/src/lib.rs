@@ -43,10 +43,19 @@
 //!   and the connection state under the worker's lock, and carry a generation counter. The
 //!   manager recomputes LED positions only when the generation (or the canvas aspect) changes.
 //! * **Status.** [`DeviceManager::devices`] reports every configured device (and automatically
-//!   added OpenRGB controllers) with its [`ConnectionState`], LED count and last error.
-//!   [`DeviceManager::status_generation`] changes whenever a status may have changed. Each
-//!   state change is logged once; repeated identical failures are not, not even across the
-//!   reconnects of a flapping connection.
+//!   added OpenRGB controllers) with its [`ConnectionState`], LED count and last error, the kind
+//!   of [`Problem`] (and so its [`Cause`]: the network, the device, another program, the
+//!   configuration or Tessera) and the [`Activity`] of its connection: since when the state
+//!   holds, the last frame delivered, failed attempts and the next one. [`DeviceStatus::summary`]
+//!   puts it in words. [`DeviceManager::status_generation`] changes whenever a state or error
+//!   may have changed (not with every frame). Each state change is logged once; repeated
+//!   identical failures are not, not even across the reconnects of a flapping connection.
+//!   [`DeviceManager::retry`] ends the wait of failed connections ("Retry now").
+//! * **Reachability.** UDP gives no answer, so a connected WLED controller is asked for
+//!   `/json/info` now and then (every 30 s, every 5 s doubling to 60 s while it does not answer,
+//!   not while the LEDs are off), on a thread of its own so that it never delays a frame. Its
+//!   answer also tells whether the controller shows Tessera's frames (`live`) and from whom
+//!   (`lip`). The other backends notice a problem from the traffic they have anyway.
 //! * **Configuration changes.** [`DeviceManager::update_config`] keeps every worker whose
 //!   connection (backend and address; for Razer the announced device types) is unchanged and
 //!   hands it the new placement and calibration. Removed workers turn their LEDs off and exit
@@ -74,7 +83,7 @@
 //!   zone with `UPDATEZONELEDS`.
 //! * WLED: DRGB up to 490 LEDs, DNRGB (489 LEDs per packet) beyond; 2 s realtime timeout with a
 //!   keepalive every second while active, timeout 255 (no expiry) while off; LED count from the
-//!   configuration or `GET /json/info`.
+//!   configuration or `GET /json/info` (once, kept across reconnects).
 //! * Razer: one Chroma SDK REST session for all Razer devices, `CHROMA_CUSTOM`/`CHROMA_CUSTOM2`
 //!   effects with BGR colours, a heartbeat every 5 s.
 //!
@@ -123,6 +132,7 @@ mod qmk;
 mod razer;
 mod roccat;
 mod spec;
+mod status;
 mod this_pc;
 mod wled;
 mod worker;
@@ -137,6 +147,7 @@ use tessera_config::fx::RgbBackend;
 
 pub use hid::{HidDevice, Known, UsbDevice, hid_devices, identify, usb_devices};
 pub use manager::{DeviceLeds, DeviceManager};
+pub use status::{Activity, Cause, Level, Problem, RECONNECTING_FOR_MS, Summary, ago, now_ms, until};
 
 /// Connection state of one device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,4 +183,12 @@ pub struct DeviceStatus {
     /// controllers. `None` for configured devices and everything else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controller: Option<String>,
+    /// What kind of problem [`error`](Self::error) describes, and so where its cause lies
+    /// ([`Problem::cause`]). Set together with `error`; also while `connected` (the device is
+    /// driven, but has a problem nevertheless: a WLED controller that does not answer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Problem>,
+    /// Timing of the connection: since when the state holds, the last frame, the next attempt.
+    #[serde(default, flatten)]
+    pub activity: Activity,
 }

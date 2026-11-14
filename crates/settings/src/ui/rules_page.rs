@@ -1,7 +1,8 @@
 //! App rules: the user's rules as a list of apps (left) and the selected app (right): what
 //! happens with its windows, where they go, more options and its window variants, each with a
-//! live check against the open windows. Separate rules of one app can be combined into one. The
-//! community rules follow in a collapsible section.
+//! live check against the open windows. Separate rules of one app can be combined into one. App
+//! groups (one rule for several apps) are listed above the apps; their page edits their apps and
+//! then the same settings. The community rules follow in a collapsible section.
 
 use eframe::egui::{self, RichText, Ui};
 use tessera_config::community::{CommunityStatus, format_time, relative_time};
@@ -98,18 +99,21 @@ fn app_list(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], apps: &[App]) {
     let path = rules_path();
     let locked = ctx.locked(&path);
     ui.horizontal(|ui| {
-        let count = apps.iter().filter(|a| !a.other).count();
+        let count = apps.iter().filter(|a| !a.other && !a.is_group()).count();
         let resp = ui.label(RichText::new(format!("Apps ({count})")).strong().size(widgets::SECTION_SIZE));
         ctx.take_highlight(&path, &resp);
         widgets::status_icons(ui, ctx, &path);
     });
     ui.add(widgets::field(&mut ctx.state.rule_filter).hint_text("Search apps…").desired_width(f32::INFINITY));
     ui.add_enabled_ui(!locked, |ui| {
-        let text = if ctx.state.rule_adding { "Close" } else { "➕ Add app" };
-        let resp = ui.button(text).on_hover_text("Add an app from an open window or by its executable");
-        if resp.clicked() {
-            ctx.state.rule_adding = !ctx.state.rule_adding;
-        }
+        ui.horizontal(|ui| {
+            let text = if ctx.state.rule_adding { "Close" } else { s::ADD_APP };
+            let resp = ui.button(text).on_hover_text("Add an app from an open window or by its executable");
+            if resp.clicked() {
+                ctx.state.rule_adding = !ctx.state.rule_adding;
+            }
+            new_group_menu(ui, ctx, apps);
+        });
     });
     if ctx.state.rule_adding && !locked {
         add_picker(ui, ctx, apps);
@@ -122,22 +126,120 @@ fn app_list(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], apps: &[App]) {
     } else if shown.is_empty() {
         widgets::hint(ui, "No app matches the search.");
     }
-    let mut heading = false;
+    // Groups first, then the apps (with a heading only after groups), then the other rules.
+    let groups_shown = shown.iter().any(|a| a.is_group());
+    let mut section: Option<&str> = None;
     for app in shown {
-        if app.other && !heading {
+        let this = if app.is_group() {
+            s::GROUPS
+        } else if app.other {
+            "Other window rules"
+        } else {
+            "Apps"
+        };
+        if section != Some(this) && (this != "Apps" || groups_shown) {
             ui.add_space(theme::GAP_S);
-            ui.label(RichText::new("Other window rules").size(theme::SMALL_SIZE).weak());
-            heading = true;
+            ui.label(RichText::new(this).size(theme::SMALL_SIZE).weak());
         }
+        section = Some(this);
         let summary = app_rules::app_summary(own, app);
         let worst = app.rules.iter().filter_map(|i| ctx.doc.worst_under(&path.index(*i))).max();
-        let icon = ctx.state.app_icons.of_app(own, app).map(egui::TextureHandle::id);
+        let icons = row_icons(ctx, own, app);
         let selected = ctx.state.rule_app.as_ref() == Some(&app.key);
-        if app_row(ui, selected, icon, &app.name, &summary, worst, app.other).clicked() {
+        if app_row(ui, selected, &icons, &app.name, &summary, worst, app.other).clicked() {
             ctx.state.rule_app = Some(app.key.clone());
         }
     }
     widgets::appended_note(ui, ctx, &path, |v| v.as_table().map(rules::summary).unwrap_or_default());
+}
+
+/// The icons of an app in the list: its own, or for a group those of its first three apps
+/// (a letter tile of the group's name without any).
+fn row_icons(ctx: &Ctx<'_>, own: &[Value], app: &App) -> Vec<(Option<egui::TextureId>, String)> {
+    if app.is_group() {
+        let group = app.rules.first().and_then(|i| own.get(*i)).and_then(Value::as_table);
+        let icons: Vec<(Option<egui::TextureId>, String)> = group
+            .map(app_rules::members)
+            .unwrap_or_default()
+            .iter()
+            .take(3)
+            .map(|m| (ctx.state.app_icons.of_member(m).map(egui::TextureHandle::id), app_rules::member_name(m)))
+            .collect();
+        if !icons.is_empty() {
+            return icons;
+        }
+    }
+    vec![(ctx.state.app_icons.of_app(own, app).map(egui::TextureHandle::id), app.name.clone())]
+}
+
+/// The executables offered for a new group or a new app of a group: those of the open windows,
+/// then those of the apps in the list, each once (ignoring case), without the apps `except`.
+fn group_candidates(windows: &[rules::OpenWindow], apps: &[App], except: &[Value]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let open = windows.iter().map(|w| w.exe.as_str());
+    let listed = apps.iter().filter(|a| !a.is_group()).filter_map(|a| a.exe.as_deref());
+    for exe in open.chain(listed).map(str::trim).filter(|e| !e.is_empty()) {
+        let taken = except.iter().filter_map(app_rules::member_exe).any(|m| m.trim().eq_ignore_ascii_case(exe));
+        if !taken && !out.iter().any(|o| o.eq_ignore_ascii_case(exe)) {
+            out.push(exe.to_owned());
+        }
+    }
+    out
+}
+
+/// A menu of `exes` (and, with `empty`, an entry that adds an empty one); returns the one picked.
+fn exe_menu(ui: &mut Ui, button: &str, hint: &str, exes: &[String], empty: Option<&str>) -> Option<String> {
+    let (resp, inner) = egui::containers::menu::MenuButton::from_button(egui::Button::new(button)).ui(ui, |ui| {
+        ui.set_min_width(theme::MENU_MIN_WIDTH);
+        let mut picked = None;
+        if exes.is_empty() {
+            ui.label(RichText::new("No open window or app to pick (refresh the window list).").weak());
+        }
+        egui::ScrollArea::vertical().id_salt((button, "exes")).max_height(280.0).show(ui, |ui| {
+            for exe in exes {
+                if ui.button(exe).clicked() {
+                    picked = Some(exe.clone());
+                    ui.close();
+                }
+            }
+        });
+        if let Some(text) = empty {
+            ui.separator();
+            if ui.button(text).clicked() {
+                picked = Some(String::new());
+                ui.close();
+            }
+        }
+        picked
+    });
+    resp.on_hover_text(hint);
+    inner.and_then(|i| i.inner)
+}
+
+/// "+ New group": the executables of the open windows and of the apps in the list; the one
+/// picked starts `{ name = "New group", apps = ["<exe>"] }` at the end (one undo step).
+fn new_group_menu(ui: &mut Ui, ctx: &mut Ctx<'_>, apps: &[App]) {
+    let exes = group_candidates(&ctx.live.windows, apps, &[]);
+    let hint = "Start an app group: several apps that share one rule";
+    if let Some(exe) = exe_menu(ui, s::NEW_GROUP, hint, &exes, None) {
+        start_group(ctx, &exe);
+    }
+}
+
+/// Adds the group `{ name = "New group", apps = ["<exe>"] }` at the end and selects it.
+fn start_group(ctx: &mut Ctx<'_>, exe: &str) {
+    let len = ctx.doc.own_items(&rules_path()).len();
+    let mut t = Table::new();
+    t.insert("name".into(), Value::String(s::NEW_GROUP_NAME.into()));
+    t.insert(app_rules::APPS.into(), Value::Array(vec![Value::String(exe.to_owned())]));
+    ctx.doc.end_edit();
+    ctx.insert(&rules_path(), len, Value::Table(t));
+    ctx.doc.end_edit();
+    ctx.state.rule_app = Some(AppKey::Group(len));
+    ctx.act(Action::Notice(
+        NoticeKind::Success,
+        format!("New group with {exe}: add more apps and choose what happens with their windows."),
+    ));
 }
 
 /// "Add app": an executable typed in, or the application of an open window.
@@ -240,12 +342,42 @@ fn app_icon(ui: &mut Ui, icon: Option<egui::TextureId>, name: &str, other: bool)
     }
 }
 
-/// An entry of the app list: icon, name, summary line and the sign of its worst problem; the
-/// selected one on the accent background (like the navigation).
+/// The icons `icons` in `rect`: one icon, or up to three stacked (the first on top), each on the
+/// page background.
+fn paint_icons(ui: &Ui, rect: egui::Rect, icons: &[(Option<egui::TextureId>, String)], other: bool) {
+    let shown = &icons[..icons.len().min(3)];
+    let (step, size) = match shown.len() {
+        0 => return,
+        1 => {
+            paint_icon(ui, rect, shown[0].0, &shown[0].1, other);
+            return;
+        }
+        2 => (5.0, ICON - 5.0),
+        _ => (4.0, ICON - 8.0),
+    };
+    let bg = theme::of(theme::theme_of(ui.visuals())).bg;
+    let mut offset = step * if shown.len() == 2 { 1.0 } else { 2.0 };
+    for (icon, name) in shown.iter().rev() {
+        let r = egui::Rect::from_min_size(rect.min + egui::vec2(offset, offset), egui::vec2(size, size));
+        ui.painter().rect_filled(r.expand(1.0), egui::CornerRadius::same(6), bg);
+        paint_icon(ui, r, *icon, name, false);
+        offset -= step;
+    }
+}
+
+fn stacked_icon(ui: &mut Ui, icons: &[(Option<egui::TextureId>, String)]) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ICON, ICON), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        paint_icons(ui, rect, icons, false);
+    }
+}
+
+/// An entry of the app list: icon (stacked icons for a group), name, summary line and the sign of
+/// its worst problem; the selected one on the accent background (like the navigation).
 fn app_row(
     ui: &mut Ui,
     selected: bool,
-    icon: Option<egui::TextureId>,
+    icons: &[(Option<egui::TextureId>, String)],
     name: &str,
     summary: &str,
     worst: Option<Severity>,
@@ -262,7 +394,7 @@ fn app_row(
         }
         let center = egui::pos2(rect.left() + theme::NAV_PADDING + ICON / 2.0, rect.center().y);
         let icon_rect = egui::Rect::from_center_size(center, egui::vec2(ICON, ICON));
-        paint_icon(ui, icon_rect, icon, name, other);
+        paint_icons(ui, icon_rect, icons, other);
         let left = icon_rect.right() + theme::GAP_L;
         let mut right = rect.right() - theme::NAV_PADDING;
         if let Some(severity) = worst {
@@ -297,14 +429,24 @@ fn detail(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], apps: &[App]) {
     };
     let locked = ctx.locked(&rules_path());
     let icon = ctx.state.app_icons.of_app(own, &app).map(egui::TextureHandle::id);
-    ui.add_enabled_ui(!locked, |ui| match app.rules.as_slice() {
-        [i] => single_detail(ui, ctx, own, &app, *i, icon),
-        _ => group_detail(ui, ctx, own, &app, icon),
+    ui.add_enabled_ui(!locked, |ui| match (&app.key, app.rules.as_slice()) {
+        (AppKey::Group(_), [i]) => group_entry_detail(ui, ctx, own, &app, *i),
+        (_, [i]) => single_detail(ui, ctx, own, apps, &app, *i, icon),
+        _ => several_detail(ui, ctx, own, apps, &app, icon),
     });
 }
 
-/// An app of one entry: header (icon, name, "⋯"), then its editor.
-fn single_detail(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], app: &App, i: usize, icon: Option<egui::TextureId>) {
+/// An app of one entry: header (icon, name, "⋯"), the groups it is in, "Make a group", then its
+/// editor.
+fn single_detail(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    own: &[Value],
+    apps: &[App],
+    app: &App,
+    i: usize,
+    icon: Option<egui::TextureId>,
+) {
     let p = rules_path().index(i);
     let Some(t) = own.get(i).and_then(Value::as_table).cloned() else { return };
     let mut action = None;
@@ -315,7 +457,245 @@ fn single_detail(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], app: &App, i: us
         ctx.take_highlight(&p, &resp);
         widgets::problem_icon(ui, ctx, &p);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            action = widgets::menu(ui, &rule_items(i, own.len(), "Remove app"));
+            action = app_menu(ui, &rule_items(i, own.len(), "Remove app"), &group_choices(own, apps, app));
+            ui.label(
+                RichText::new(format!("rule {} of {} in the file", i + 1, own.len())).size(theme::SMALL_SIZE).weak(),
+            );
+        });
+    });
+    if apply_app_action(ctx, own, apps, app, i, action) {
+        return;
+    }
+    membership_lines(ui, ctx, own, apps, app);
+    make_group_offer(ui, ctx, own, apps, i);
+    entry_editor(ui, ctx, &p, &t, false);
+}
+
+/// The groups for the "⋯" menu of `app`: each group's entry, name and whether the app is in it.
+fn group_choices(own: &[Value], apps: &[App], app: &App) -> Vec<(usize, String, bool)> {
+    let member = app_rules::groups_of(own, app);
+    apps.iter()
+        .filter_map(|a| match a.key {
+            AppKey::Group(g) => Some((g, a.name.clone(), member.contains(&g))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An action of the "⋯" menu of an app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppAction {
+    Rule(RuleAction),
+    AddToGroup(usize),
+    RemoveFromGroup(usize),
+}
+
+/// The "⋯" menu of an app: the actions of its entry (`items`), "Add to group…" (a submenu of
+/// the groups) and "Remove from group <name>" for each group it is in (`groups`: entry, name,
+/// whether it is in it).
+fn app_menu(ui: &mut Ui, items: &[MenuItem<RuleAction>], groups: &[(usize, String, bool)]) -> Option<AppAction> {
+    // The default proportional font has no "⋯"; the monospace one has (as `widgets::menu`).
+    let button = egui::Button::new(RichText::new(s::ROW_MENU).monospace().strong()).small();
+    let (resp, inner) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+        ui.set_min_width(theme::MENU_MIN_WIDTH);
+        let mut chosen = None;
+        let (remove, rest) = items.split_last().map_or((None, items), |(last, rest)| (Some(last), rest));
+        for item in rest {
+            menu_item(ui, item, &mut chosen);
+        }
+        if !items.is_empty() {
+            ui.separator();
+        }
+        if groups.is_empty() {
+            let resp = ui.add_enabled(false, egui::Button::new(s::ADD_TO_GROUP));
+            resp.on_disabled_hover_text("There are no groups yet: start one with \"New group\".");
+        } else {
+            ui.menu_button(s::ADD_TO_GROUP, |ui| {
+                for (g, name, member) in groups {
+                    let resp = ui.add_enabled(!member, egui::Button::new(name));
+                    let resp = resp
+                        .on_hover_text("Add the app to this group; its own rule still wins over the group")
+                        .on_disabled_hover_text("It is in this group already.");
+                    if resp.clicked() {
+                        chosen = Some(AppAction::AddToGroup(*g));
+                        ui.close();
+                    }
+                }
+            });
+        }
+        for (g, name, _) in groups.iter().filter(|g| g.2) {
+            if ui.button(format!("Remove from group {name}")).clicked() {
+                chosen = Some(AppAction::RemoveFromGroup(*g));
+                ui.close();
+            }
+        }
+        if let Some(item) = remove {
+            menu_item(ui, item, &mut chosen);
+        }
+        chosen
+    });
+    resp.on_hover_text(s::ROW_MENU_HINT);
+    inner.and_then(|i| i.inner)
+}
+
+/// One entry of [`app_menu`] (as `widgets::menu` draws it).
+fn menu_item(ui: &mut Ui, item: &MenuItem<RuleAction>, chosen: &mut Option<AppAction>) {
+    if item.separator {
+        ui.separator();
+    }
+    let resp = ui.add_enabled(item.disabled.is_none(), egui::Button::new(&item.label));
+    let resp = match (&item.disabled, &item.hint) {
+        (Some(reason), _) => resp.on_disabled_hover_text(reason),
+        (None, Some(hint)) => resp.on_hover_text(hint),
+        (None, None) => resp,
+    };
+    if resp.clicked() {
+        *chosen = Some(AppAction::Rule(item.action));
+        ui.close();
+    }
+}
+
+/// Applies an action of [`app_menu`] of `app` (whose entry is `i`, if it has one); returns
+/// whether the entries changed.
+fn apply_app_action(
+    ctx: &mut Ctx<'_>,
+    own: &[Value],
+    apps: &[App],
+    app: &App,
+    i: usize,
+    action: Option<AppAction>,
+) -> bool {
+    match action {
+        None => false,
+        Some(AppAction::Rule(a)) => apply_rule_action(ctx, own, i, Some(a)),
+        Some(AppAction::AddToGroup(g)) => {
+            add_to_group(ctx, own, apps, app, g);
+            true
+        }
+        Some(AppAction::RemoveFromGroup(g)) => {
+            remove_from_group(ctx, own, apps, app, g);
+            true
+        }
+    }
+}
+
+fn group_name(apps: &[App], g: usize) -> String {
+    apps.iter().find(|a| a.key == AppKey::Group(g)).map_or_else(|| format!("rule {}", g + 1), |a| a.name.clone())
+}
+
+/// Appends the conditions of `app` to the apps of the group `g`.
+fn add_to_group(ctx: &mut Ctx<'_>, own: &[Value], apps: &[App], app: &App, g: usize) {
+    let Some(member) = app_rules::app_member(own, app) else {
+        ctx.act(Action::Notice(NoticeKind::Info, format!("{} has no condition to add to a group.", app.name)));
+        return;
+    };
+    let len = own.get(g).and_then(Value::as_table).map_or(0, |t| app_rules::members(t).len());
+    // P15v6-N1: not beyond the limit of alternatives (the file could not be saved then).
+    if let Some(mut grown) = own.get(g).and_then(Value::as_table).cloned() {
+        let mut list = app_rules::members(&grown).to_vec();
+        list.push(member.clone());
+        grown.insert(app_rules::APPS.into(), Value::Array(list));
+        if let Err(e) = app_rules::within_alternatives(&grown) {
+            ctx.act(Action::Notice(NoticeKind::Warning, e));
+            return;
+        }
+    }
+    ctx.doc.end_edit();
+    ctx.insert(&rules_path().index(g).key(app_rules::APPS), len, member);
+    ctx.doc.end_edit();
+    let group = group_name(apps, g);
+    ctx.act(Action::Notice(
+        NoticeKind::Success,
+        format!("{} is in the group {group} now; its own rule still wins over the group.", app.name),
+    ));
+}
+
+/// Removes `app` from the apps of the group `g` (one undo step).
+fn remove_from_group(ctx: &mut Ctx<'_>, own: &[Value], apps: &[App], app: &App, g: usize) {
+    let Some(t) = own.get(g).and_then(Value::as_table) else { return };
+    let kept: Vec<Value> =
+        app_rules::members(t).iter().filter(|m| !app_rules::is_member(own, app, m)).cloned().collect();
+    ctx.doc.end_edit();
+    ctx.set(&rules_path().index(g).key(app_rules::APPS), Value::Array(kept));
+    ctx.doc.end_edit();
+    let group = group_name(apps, g);
+    ctx.act(Action::Notice(NoticeKind::Success, format!("{} is no longer in the group {group}.", app.name)));
+}
+
+/// "Also in group Chat — its own rule wins", with a button that selects the group.
+fn membership_lines(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], apps: &[App], app: &App) {
+    for g in app_rules::groups_of(own, app) {
+        ui.horizontal(|ui| {
+            let text = format!("Also in group {} — its own rule wins", group_name(apps, g));
+            ui.label(RichText::new(text).size(theme::SMALL_SIZE).weak());
+            if ui.small_button(s::SHOW_GROUP).on_hover_text("Select the group").clicked() {
+                ctx.state.rule_app = Some(AppKey::Group(g));
+            }
+        });
+    }
+}
+
+/// "Apps with the same settings: X, Y — Make a group" for the entry `i` (or why it cannot).
+fn make_group_offer(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], apps: &[App], i: usize) {
+    let peers = app_rules::same_settings(own, i);
+    if peers.is_empty() {
+        return;
+    }
+    let names: Vec<String> = peers
+        .iter()
+        .map(|j| app_rules::app_of(apps, *j).map_or_else(|| format!("rule {}", j + 1), |a| a.name.clone()))
+        .collect();
+    let mut chosen = vec![i];
+    chosen.extend(&peers);
+    let result = app_rules::make_group(own, &chosen);
+    widgets::card(ui, |ui| {
+        ui.label(format!("Apps with the same settings: {}", names.join(", ")));
+        widgets::help_line(ui, "As a group they share one rule: one place to change what happens with their windows.");
+        let button = ui.add_enabled(result.is_ok(), egui::Button::new(s::MAKE_GROUP));
+        let button = match &result {
+            Ok(_) => button.on_hover_text("Replace these rules by one group (Undo brings them back)"),
+            Err(e) => button.on_disabled_hover_text(e.as_str()),
+        };
+        if let Err(e) = &result {
+            ui.label(RichText::new(e).size(theme::SMALL_SIZE).color(widgets::warning()));
+        }
+        if button.clicked()
+            && let Ok(group) = &result
+        {
+            make_group_now(ctx, own, &chosen, group.clone());
+        }
+    });
+}
+
+/// Replaces the entries `chosen` by the group `group` at the place of the first (one undo step).
+fn make_group_now(ctx: &mut Ctx<'_>, own: &[Value], chosen: &[usize], group: Table) {
+    let first = chosen.iter().copied().min().unwrap_or(0);
+    let name = group.get("name").and_then(Value::as_str).unwrap_or("Group").to_owned();
+    let new = app_rules::combined_rules(own, chosen, group);
+    ctx.doc.end_edit();
+    ctx.set(&rules_path(), Value::Array(new));
+    ctx.doc.end_edit();
+    ctx.state.rule_app = Some(AppKey::Group(first));
+    ctx.act(Action::Notice(
+        NoticeKind::Success,
+        format!("The {} apps are the group {name} now. Undo brings their rules back.", chosen.len()),
+    ));
+}
+
+/// An app group: header (stacked icons, name, "⋯"), its apps, the live check, then the same
+/// settings and window variants as an app.
+fn group_entry_detail(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], app: &App, i: usize) {
+    let p = rules_path().index(i);
+    let Some(t) = own.get(i).and_then(Value::as_table).cloned() else { return };
+    let icons = row_icons(ctx, own, app);
+    let mut action = None;
+    ui.horizontal(|ui| {
+        stacked_icon(ui, &icons);
+        let resp = name_field(ui, ctx, &p, &t, &app.name);
+        ctx.take_highlight(&p, &resp);
+        widgets::problem_icon(ui, ctx, &p);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            action = widgets::menu(ui, &rule_items(i, own.len(), "Remove group"));
             ui.label(
                 RichText::new(format!("rule {} of {} in the file", i + 1, own.len())).size(theme::SMALL_SIZE).weak(),
             );
@@ -324,7 +704,138 @@ fn single_detail(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], app: &App, i: us
     if apply_rule_action(ctx, own, i, action) {
         return;
     }
-    entry_editor(ui, ctx, &p, &t, false);
+    widgets::help_line(
+        ui,
+        "The settings below apply to the windows of every app of the group. An app's own rule wins over its group.",
+    );
+    members_section(ui, ctx, &p, &t, own);
+    live_line(ui, ctx, rules::matching_windows(&t, &ctx.live.windows));
+    settings_editor(ui, ctx, &p, &t, None, &[]);
+    variants_section(ui, ctx, &p, &t);
+}
+
+/// The apps of a group: one row each (icon, executable, ⋯) with its extra conditions under a
+/// fold, an error without any, and "+ Add app".
+fn members_section(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, own: &[Value]) {
+    let ap = p.key(app_rules::APPS);
+    let list = app_rules::members(t).to_vec();
+    ui.add_space(theme::GAP_S);
+    ui.horizontal(|ui| {
+        let resp = ui.label(RichText::new(format!("Apps ({})", list.len())).strong());
+        ctx.take_highlight(&ap, &resp);
+        widgets::problem_icon(ui, ctx, &ap);
+    });
+    if list.is_empty() {
+        ui.label(RichText::new("A group needs at least one app: add one below.").color(widgets::error()));
+    }
+    let len = list.len();
+    let mut op = None;
+    for (k, m) in list.iter().enumerate() {
+        let mp = ap.index(k);
+        ui.horizontal(|ui| {
+            let icon = ctx.state.app_icons.of_member(m).map(egui::TextureHandle::id);
+            app_icon(ui, icon, &app_rules::member_name(m), false);
+            member_exe_editor(ui, ctx, &mp, m);
+            widgets::problem_icon(ui, ctx, &mp);
+            if let Some(o) = widgets::menu(ui, &widgets::element_items(k, len, "Remove from the group")) {
+                op = Some((k, o));
+            }
+        });
+        ui.indent((&mp, "member"), |ui| member_conditions(ui, ctx, &mp, m));
+        // A table that is only an executable as text again is written as a plain string.
+        if let Some(Value::Table(after)) = ctx.value(&mp)
+            && Value::Table(after.clone()) != *m
+            && app_rules::member_value(after.clone()).is_str()
+        {
+            ctx.set(&mp, app_rules::member_value(after));
+        }
+    }
+    if let Some((k, o)) = op {
+        widgets::apply_element_op(ctx, &ap, k, o);
+    }
+    let apps = app_rules::apps(own);
+    let exes = group_candidates(&ctx.live.windows, &apps, &list);
+    let hint = "Add an app from an open window or the list, or by its executable";
+    if let Some(exe) = exe_menu(ui, s::ADD_APP, hint, &exes, Some("Empty (type its executable)")) {
+        ctx.insert(&ap, len, Value::String(exe));
+    }
+}
+
+/// The executable of an app of a group: a text field for a plain string (it stays one), the
+/// condition editor (operator, not, case) for a table.
+fn member_exe_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, mp: &KeyPath, m: &Value) {
+    match m {
+        Value::String(exe) => {
+            let mut text = exe.clone();
+            let resp = ui.add(widgets::field(&mut text).hint_text("app.exe").desired_width(200.0));
+            if resp.changed() {
+                ctx.set(mp, Value::String(text));
+            }
+            if resp.lost_focus() {
+                ctx.doc.end_edit();
+            }
+            ctx.take_highlight(mp, &resp);
+            let found = choices::choices(Source::OpenExes, mp, &ctx.known());
+            if let Some(Value::String(picked)) = widgets::suggestions(ui, (mp, "open"), &found) {
+                ctx.doc.end_edit();
+                ctx.set(mp, Value::String(picked));
+                ctx.doc.end_edit();
+            }
+        }
+        Value::Table(t) => {
+            let ep = mp.key("exe");
+            matcher_editor(ui, ctx, &ep, t.get("exe"));
+        }
+        other => widgets::edit_inline_toml(ui, ctx, mp, Some(other)),
+    }
+}
+
+/// The extra conditions of an app of a group under a fold: class, title and path with `match`
+/// for a table; for a plain executable the buttons that add one (they make it a table).
+fn member_conditions(ui: &mut Ui, ctx: &mut Ctx<'_>, mp: &KeyPath, m: &Value) {
+    let set = match m {
+        Value::Table(t) => ["class", "title", "path"].iter().filter(|k| t.contains_key(**k)).count(),
+        _ => 0,
+    };
+    let title = if set == 0 { "Conditions".to_owned() } else { format!("Conditions ({set} set)") };
+    let open = ["class", "title", "path", "match"].iter().any(|k| ctx.highlight_inside(&mp.key(*k))).then_some(true);
+    widgets::accordion(ui, title, (mp, "conditions")).default_open(false).open(open).show(ui, |ui| match m {
+        Value::Table(t) => {
+            let any = t.get("match").and_then(Value::as_str) == Some("any");
+            widgets::help_line(
+                ui,
+                if any {
+                    "One of them must match, in addition to the executable."
+                } else {
+                    "All of them must match, in addition to the executable."
+                },
+            );
+            conditions_grid(ui, ctx, mp, &["class", "title", "path"], None);
+            conditions_match_choice(ui, ctx, mp, t, "of this app");
+        }
+        _ => {
+            widgets::help_line(
+                ui,
+                "Only the executable is compared (ignoring case). A condition on the window class, title or path \
+                 narrows the app down.",
+            );
+            let mut add = None;
+            ui.horizontal(|ui| {
+                for (key, label) in [("class", "Window class"), ("title", "Title"), ("path", "Executable path")] {
+                    if ui.small_button(format!("➕ {label}")).clicked() {
+                        add = Some(key);
+                    }
+                }
+            });
+            if let Some(key) = add {
+                let mut t = app_rules::member_table(m);
+                t.insert(key.into(), Value::String(String::new()));
+                ctx.doc.end_edit();
+                ctx.set(mp, Value::Table(t));
+                ctx.doc.end_edit();
+            }
+        }
+    });
 }
 
 /// The name of an entry (removed when emptied).
@@ -360,15 +871,31 @@ fn apply_rule_action(ctx: &mut Ctx<'_>, own: &[Value], i: usize, action: Option<
     true
 }
 
-/// An app of several entries: "Combine into one app", then each entry on a card.
-fn group_detail(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], app: &App, icon: Option<egui::TextureId>) {
+/// An app of several entries: the groups it is in, "Combine into one app", then each entry on a
+/// card.
+fn several_detail(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    own: &[Value],
+    apps: &[App],
+    app: &App,
+    icon: Option<egui::TextureId>,
+) {
+    let mut action = None;
     ui.horizontal(|ui| {
         app_icon(ui, icon, &app.name, app.other);
         ui.label(RichText::new(&app.name).strong().size(widgets::SECTION_SIZE));
         if let Some(exe) = &app.exe {
             ui.label(RichText::new(exe).weak());
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            action = app_menu(ui, &[], &group_choices(own, apps, app));
+        });
     });
+    if apply_app_action(ctx, own, apps, app, app.rules.first().copied().unwrap_or(0), action) {
+        return;
+    }
+    membership_lines(ui, ctx, own, apps, app);
     combine_banner(ui, ctx, own, app);
     let len = own.len();
     for &i in &app.rules {
@@ -1924,6 +2451,178 @@ mod tests {
         d.insert_element(&vp, 1, Value::Table(v)).unwrap();
         let back: Table = toml::from_str(&d.render().unwrap()).unwrap();
         assert_eq!(back["rules"][0]["windows"][1]["action"].as_str(), Some("float"));
+    }
+
+    const GROUP: &str = "[[rules]]\nexe = \"Discord.exe\"\naction = \"float\"\n\
+        [[rules]]\nname = \"Chat\"\napps = [\"Discord.exe\", \"Telegram.exe\", { exe = \"slack.exe\", class = \"Chrome_WidgetWin_1\" }]\n\
+        action = \"tile\"\nworkspace = \"Comms\"\n\
+        [[rules.windows]]\nname = \"Calls\"\ntitle = { contains = \"Call\" }\naction = \"float\"\n\
+        [[rules]]\nexe = \"x.exe\"\n";
+
+    /// A group with apps and a variant: the Groups section above the apps, the group's apps (a
+    /// plain string and a table with its conditions), the live check of every app, the settings
+    /// and the variant; the app with its own rule says it is also in the group.
+    #[test]
+    fn a_group_with_apps_and_variants_renders() {
+        let mut d = doc(GROUP);
+        let windows = vec![
+            window(1, "Discord.exe", "Chrome", None, None),
+            window(2, "Telegram.exe", "Qt", None, None),
+            window(3, "slack.exe", "Chrome_WidgetWin_1", None, None),
+            window(4, "slack.exe", "Other", None, None),
+        ];
+        let live = Live { windows, ..Live::default() };
+        let mut state = UiState { rule_app: Some(AppKey::Group(1)), ..UiState::default() };
+        let egui_ctx = egui::Context::default();
+        theme::install(&egui_ctx);
+        // Open the variant and the conditions of the third app.
+        for h in ["rules[1].windows[0]", "rules[1].apps[2].class"] {
+            state.highlight = Some(KeyPath::parse(h));
+            let _ = ts::render_in(&egui_ctx, &mut d, &mut state, &live, page);
+        }
+        let texts = ts::render_in(&egui_ctx, &mut d, &mut state, &live, page);
+        for want in [
+            "Apps (2)",
+            s::GROUPS,
+            "Chat",
+            "Tile · Comms · 3 apps · 1 variant",
+            "Apps (3)",
+            "Telegram.exe",
+            "Conditions (1 set)",
+            "Window class",
+            "Matches 3 open windows",
+            "Window variants (1)",
+            "Calls: When title contains \"Call\" → Float",
+            "What happens with its windows",
+            s::NEW_GROUP,
+            s::ADD_APP,
+        ] {
+            assert!(ts::shows(&texts, want), "{want}: {texts:?}");
+        }
+        assert!(!d.is_dirty(), "rendering changes nothing");
+        // The app with a rule of its own.
+        state.rule_app = Some(AppKey::Exe("discord.exe".into()));
+        let texts = ts::render_in(&egui_ctx, &mut d, &mut state, &live, page);
+        assert!(ts::shows(&texts, "Also in group Chat — its own rule wins"), "{texts:?}");
+        assert!(ts::shows(&texts, s::SHOW_GROUP));
+        assert!(!d.is_dirty(), "rendering changes nothing");
+        // An empty group says that it needs an app.
+        let mut d = doc("[[rules]]\napps = []\n");
+        let texts = ts::render(&mut d, &mut UiState::default(), &Live::default(), page);
+        assert!(ts::shows(&texts, "A group needs at least one app: add one below."), "{texts:?}");
+        assert!(ts::shows(&texts, "Group 1") && !d.is_dirty(), "{texts:?}");
+    }
+
+    /// The menus render (open): "+ New group" with the open windows' and the apps' executables,
+    /// "+ Add app" of a group and the "⋯" menu of an app with "Add to group…".
+    #[test]
+    fn the_group_menus_render() {
+        let own: Vec<Value> = doc(GROUP).own_items(&rules_path());
+        let apps = app_rules::apps(&own);
+        let windows = vec![window(1, "Spotify.exe", "", None, None), window(2, "discord.exe", "", None, None)];
+        assert_eq!(group_candidates(&windows, &apps, &[]), ["Spotify.exe", "discord.exe", "x.exe"]);
+        let chat = app_rules::members(own[1].as_table().unwrap()).to_vec();
+        assert_eq!(group_candidates(&windows, &apps, &chat), ["Spotify.exe", "x.exe"], "not the group's apps");
+        let x = apps.iter().find(|a| a.name == "x").unwrap();
+        assert_eq!(group_choices(&own, &apps, x), [(1, "Chat".to_owned(), false)]);
+        let discord = apps.iter().find(|a| a.name == "Discord").unwrap();
+        assert_eq!(group_choices(&own, &apps, discord), [(1, "Chat".to_owned(), true)]);
+        // Open each menu by clicking its button and draw it.
+        for (label, want) in [(s::NEW_GROUP, "Spotify.exe"), (s::ROW_MENU, s::ADD_TO_GROUP)] {
+            let egui_ctx = ts::themed(egui::Theme::Dark);
+            let draw = |ui: &mut Ui| {
+                ui.horizontal(|ui| {
+                    let _ = exe_menu(ui, s::NEW_GROUP, "", &group_candidates(&windows, &apps, &[]), None);
+                    let _ = app_menu(ui, &rule_items(2, 3, "Remove app"), &group_choices(&own, &apps, x));
+                });
+            };
+            let out = ts::frame(&egui_ctx, Vec::new(), draw);
+            let at = ts::drawn_texts(&out).into_iter().find(|(t, _, _)| t == label).map(|(_, _, r)| r.center());
+            let at = at.unwrap_or_else(|| panic!("{label} not drawn"));
+            for events in ts::click(at) {
+                let _ = ts::frame(&egui_ctx, events, draw);
+            }
+            let out = ts::frame(&egui_ctx, Vec::new(), draw);
+            let texts: Vec<String> = ts::drawn_texts(&out).into_iter().map(|(t, _, _)| t).collect();
+            assert!(ts::shows(&texts, want), "{label}: {texts:?}");
+        }
+    }
+
+    /// "Make a group" is offered for apps with the same settings and turns them into one group
+    /// (one undo step); when it would behave differently, the reason is shown.
+    #[test]
+    fn making_a_group_from_apps() {
+        let text = "[[rules]]\nexe = \"Spotify.exe\"\naction = \"tile\"\nworkspace = \"Media\"\n\
+                    [[rules]]\nexe = \"mpv.exe\"\naction = \"tile\"\nworkspace = \"Media\"\n";
+        let mut d = doc(text);
+        let mut state = UiState { rule_app: Some(AppKey::Exe("spotify.exe".into())), ..UiState::default() };
+        let live = Live::default();
+        let texts = ts::render(&mut d, &mut state, &live, page);
+        assert!(ts::shows(&texts, "Apps with the same settings: mpv") && ts::shows(&texts, s::MAKE_GROUP), "{texts:?}");
+        assert!(!d.is_dirty(), "rendering changes nothing");
+        let own = d.own_items(&rules_path());
+        let group = app_rules::make_group(&own, &[0, 1]).unwrap();
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        make_group_now(&mut ctx, &own, &[0, 1], group);
+        let rules = ctx.doc.user_value(&rules_path()).and_then(Value::as_array).cloned().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0]["apps"].as_array().map(Vec::len), Some(2));
+        assert_eq!(ctx.state.rule_app, Some(AppKey::Group(0)));
+        assert!(ctx.doc.undo());
+        assert_eq!(ctx.doc.user_value(&rules_path()).and_then(Value::as_array).map(Vec::len), Some(2), "one step");
+        // Another rule of the same executable: the reason instead of the button.
+        let mut d = doc(&format!("{text}[[rules]]\nexe = \"mpv.exe\"\ntitle = \"x\"\naction = \"float\"\n"));
+        let mut state = UiState { rule_app: Some(AppKey::Exe("spotify.exe".into())), ..UiState::default() };
+        let texts = ts::render(&mut d, &mut state, &live, page);
+        assert!(ts::shows_part(&texts, "may match the same windows"), "{texts:?}");
+    }
+
+    /// Adding an app to a group appends its conditions; removing it takes them out again; a new
+    /// group starts with one app (each one undo step).
+    #[test]
+    fn adding_and_removing_apps_of_groups() {
+        let mut d = doc(GROUP);
+        let mut state = UiState::default();
+        let live = Live::default();
+        let own = d.own_items(&rules_path());
+        let apps = app_rules::apps(&own);
+        let x = apps.iter().find(|a| a.name == "x").cloned().unwrap();
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        add_to_group(&mut ctx, &own, &apps, &x, 1);
+        let ap = KeyPath::parse("rules[1].apps");
+        assert_eq!(ctx.doc.user_value(&ap.index(3)), Some(&Value::String("x.exe".into())));
+        let own2 = ctx.doc.own_items(&rules_path());
+        remove_from_group(&mut ctx, &own2, &apps, &x, 1);
+        assert_eq!(ctx.doc.user_value(&ap).and_then(Value::as_array).map(Vec::len), Some(3));
+        assert!(ctx.doc.undo());
+        assert_eq!(ctx.doc.user_value(&ap).and_then(Value::as_array).map(Vec::len), Some(4));
+        // A new group: one app, selected, one undo step.
+        let before = ctx.doc.own_items(&rules_path()).len();
+        ctx.state.rule_app = None;
+        start_group(&mut ctx, "Spotify.exe");
+        let rules = ctx.doc.own_items(&rules_path());
+        assert_eq!(rules.len(), before + 1);
+        assert_eq!(rules[before]["apps"].as_array().cloned(), Some(vec![Value::String("Spotify.exe".into())]));
+        assert_eq!(rules[before]["name"].as_str(), Some(s::NEW_GROUP_NAME));
+        assert_eq!(ctx.state.rule_app, Some(AppKey::Group(before)));
+        assert!(ctx.doc.undo());
+        assert_eq!(ctx.doc.own_items(&rules_path()).len(), before);
+    }
+
+    /// A plain-string app of a group gets a condition (it becomes a table) and is a plain string
+    /// again when only its executable is left.
+    #[test]
+    fn an_app_of_a_group_becomes_a_table_and_back() {
+        let mut d = doc(GROUP);
+        let mp = KeyPath::parse("rules[1].apps[1]");
+        let mut t = app_rules::member_table(d.user_value(&mp).unwrap());
+        t.insert("title".into(), Value::String("Main".into()));
+        d.set(&mp, Value::Table(t.clone())).unwrap();
+        let back: tessera_core::rules::Rule =
+            d.effective_value(&KeyPath::parse("rules[1]")).cloned().unwrap().try_into().unwrap();
+        assert!(matches!(back.apps[1], tessera_core::rules::AppMatch::Conditions(_)));
+        t.remove("title");
+        assert_eq!(app_rules::member_value(t), Value::String("Telegram.exe".into()));
     }
 
     /// An empty configuration: the empty list with its hint, nothing selected.

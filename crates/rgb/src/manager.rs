@@ -193,6 +193,8 @@ impl DeviceManager {
                                 led_count: None,
                                 error: Some(format!("cannot start a worker thread: {e}")),
                                 controller: None,
+                                problem: Some(crate::Problem::Internal),
+                                activity: crate::Activity::default(),
                             },
                         )
                     }));
@@ -314,6 +316,29 @@ impl DeviceManager {
                 worker.handle.shared.request_reopen();
             }
         }
+    }
+
+    /// "Retry now": the connections of the named device (`None`: of every device that has a
+    /// problem) try again at once. A failed connection skips the rest of its wait and starts its
+    /// backoff over; a working one is opened anew (a WLED controller is checked again). Returns
+    /// how many connections were asked. Never blocks.
+    pub fn retry(&self, device: Option<&str>) -> usize {
+        let mut asked = 0;
+        for worker in &self.workers {
+            let shared = &worker.handle.shared;
+            let wanted = match device {
+                Some(name) => shared.serves(name),
+                None => shared.has_problem(),
+            };
+            if wanted {
+                shared.request_retry();
+                asked += 1;
+            }
+        }
+        if asked > 0 {
+            info!("RGB: retrying {asked} connection(s) now");
+        }
+        asked
     }
 
     /// Turns all LEDs off, closes every connection (WLED gets a final frame that hands the

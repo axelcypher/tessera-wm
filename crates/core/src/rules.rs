@@ -380,13 +380,38 @@ pub struct Rule {
 // A handful of groups, each read once from the configuration: the size of a variant does not
 // matter, and an unboxed table keeps the type easy to build and match.
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum AppMatch {
     /// The executable file name.
     Exe(String),
     /// Conditions on the window, as in a rule.
     Conditions(AppConditions),
+}
+
+/// A string is an executable, a table the conditions: read by hand (not untagged), so that an
+/// error in the table names its key (`unknown field "titel"`) instead of "did not match any
+/// variant".
+impl<'de> Deserialize<'de> for AppMatch {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = AppMatch;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an executable name or a table of conditions (exe, class, title, path, match)")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<AppMatch, E> {
+                Ok(AppMatch::Exe(v.to_owned()))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<AppMatch, A::Error> {
+                AppConditions::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(AppMatch::Conditions)
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 /// The conditions of one app of an app group.

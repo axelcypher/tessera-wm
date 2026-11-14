@@ -251,6 +251,8 @@ fn other_roccat_devices_are_named() {
     assert!(error.contains("ROCCAT Kone Pure (1e7d:2dbe)") && error.contains("usb-devices"), "{error}");
     let none = hid_manager(SimBus::default(), "roccat", json!({ "match": "aimo" }));
     assert!(wait_failure(&none, "Device").starts_with("no Roccat Kone Aimo matching 'aimo' found – is it connected?"));
+    assert_eq!(status(&none, "Device").problem, Some(crate::Problem::NotFound));
+    assert_eq!(status(&m, "Device").problem, Some(crate::Problem::NotFound));
 }
 
 /// A manager for the configured mice `Mouse` and `Remastered` with these `match` texts.

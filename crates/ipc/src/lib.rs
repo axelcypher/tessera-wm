@@ -109,8 +109,16 @@ pub enum FxRequest {
     },
     /// List installed effect packages.
     ListEffects,
-    /// List detected RGB devices with their LED counts.
+    /// List detected RGB devices with their LED counts and status.
     ListDevices,
+    /// "Retry now": the RGB device `device` (`None`: every device with a problem) tries to
+    /// connect again at once instead of waiting for its next attempt.
+    RgbRetry {
+        /// The device's name as `list-devices` reports it; `None` for every device with a
+        /// problem.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+    },
     /// The RGB canvas for the live preview of the device layout: the monitors, where the canvas
     /// lies on the desktop, its last image and the devices with their geometry (answered with
     /// `json`, see `docs/ipc.md`).

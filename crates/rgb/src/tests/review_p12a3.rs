@@ -14,7 +14,6 @@
 use serde_json::{Value, json};
 
 use super::support::*;
-use crate::ConnectionState;
 use crate::openrgb::Controller;
 use crate::openrgb::protocol::testing::TestController;
 use crate::spec::{DeviceSpec, Settings, WorkerKey};
@@ -41,7 +40,7 @@ fn specs(devices: &[Value]) -> Vec<DeviceSpec> {
 /// `(name, controller index, auto-added)` of every target, and the errors of the statuses.
 fn derive(devices: &[Value], cs: &[Controller]) -> (Vec<(String, usize, bool)>, Vec<String>) {
     let settings = Settings { auto_add: true, ..Settings::default() };
-    let link = Link { state: ConnectionState::Connected, error: None };
+    let link = Link::connected();
     let d = crate::openrgb::derive("h:1", &specs(devices), &settings, &link, &Discovered::OpenRgb(cs.to_vec().into()));
     let auto: Vec<String> =
         d.statuses.iter().filter(|e| matches!(e.key, StatusKey::Auto(_))).map(|e| e.status.name.clone()).collect();

@@ -469,7 +469,7 @@ impl CorsairHydro {
     ) -> Result<(Session, Vec<[f32; 2]>), WorkerError> {
         let all = bus
             .devices(&HidFilter { vid: Some(VID), ..HidFilter::default() })
-            .map_err(|e| WorkerError::Failed(format!("cannot list the HID devices: {e}")))?;
+            .map_err(|e| WorkerError::problem(crate::Problem::Internal, format!("cannot list the HID devices: {e}")))?;
         let min = u16::try_from(REPORT_LEN + 1).unwrap_or(u16::MAX);
         let mut problems = Vec::new();
         let mut skipped = Vec::new();
@@ -504,11 +504,14 @@ impl CorsairHydro {
             }
         }
         if !problems.is_empty() {
-            return Err(WorkerError::Failed(problems.join("; ")));
+            return Err(WorkerError::no_reply(problems.join("; ")));
         }
         let matching = self.select.matcher.as_deref().map(|m| format!(" matching '{m}'")).unwrap_or_default();
         if let Some(skipped) = skipped_message(&skipped) {
-            return Err(WorkerError::Failed(format!("no other Corsair cooler{matching} found: {skipped}")));
+            return Err(WorkerError::problem(
+                crate::Problem::NotFound,
+                format!("no other Corsair cooler{matching} found: {skipped}"),
+            ));
         }
         // Not HID: the Asetek-made coolers only show up in the USB device list.
         let usb = bus.usb_devices().unwrap_or_default();
@@ -523,12 +526,15 @@ impl CorsairHydro {
             }
         }
         if !unsupported.is_empty() {
-            return Err(WorkerError::Failed(unsupported.join("; ")));
+            return Err(WorkerError::problem(crate::Problem::Config, unsupported.join("; ")));
         }
-        Err(WorkerError::Failed(format!(
-            "no Corsair Hydro Platinum, Pro XT, Elite RGB or CoolIT-made cooler{matching} found – is its USB cable \
+        Err(WorkerError::problem(
+            crate::Problem::NotFound,
+            format!(
+                "no Corsair Hydro Platinum, Pro XT, Elite RGB or CoolIT-made cooler{matching} found – is its USB cable \
              connected to a motherboard header? `tesserac fx usb-devices` lists the USB devices"
-        )))
+            ),
+        ))
     }
 }
 
@@ -569,13 +575,13 @@ impl Backend for CorsairHydro {
             Some(_) => Ok(()),
             None => session.show(&vec![[0; 3]; session.led_count()]),
         };
-        result.map_err(WorkerError::Failed)
+        result.map_err(WorkerError::no_reply)
     }
 
     fn tick(&mut self, session: &mut Session, _ctx: &mut Ctx, _specs_changed: bool) -> Result<(), WorkerError> {
         match &mut session.kind {
-            Kind::Platinum(p) => p.tick().map_err(WorkerError::Failed),
-            Kind::CoolIt(c) => c.tick().map_err(WorkerError::Failed),
+            Kind::Platinum(p) => p.tick().map_err(WorkerError::no_reply),
+            Kind::CoolIt(c) => c.tick().map_err(WorkerError::no_reply),
         }
     }
 

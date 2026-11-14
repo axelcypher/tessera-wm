@@ -467,9 +467,9 @@ impl HyperxMic {
     fn connect(&self, bus: &dyn HidBus, claims: &Claims, owner: &str) -> Result<Session, WorkerError> {
         let mut all = Vec::new();
         for vid in [VID_KINGSTON, VID_HP] {
-            let found = bus
-                .devices(&HidFilter { vid: Some(vid), ..HidFilter::default() })
-                .map_err(|e| WorkerError::Failed(format!("cannot list the HID devices: {e}")))?;
+            let found = bus.devices(&HidFilter { vid: Some(vid), ..HidFilter::default() }).map_err(|e| {
+                WorkerError::problem(crate::Problem::Internal, format!("cannot list the HID devices: {e}"))
+            })?;
             all.extend(found);
         }
         let mut candidates: Vec<(&HidDevice, Lights)> =
@@ -496,19 +496,25 @@ impl HyperxMic {
         }
         let matching = self.select.matcher.as_deref().map(|m| format!(" matching '{m}'")).unwrap_or_default();
         if !problems.is_empty() {
-            return Err(WorkerError::Failed(format!(
-                "the HyperX microphone{matching} cannot be opened: {}",
-                problems.join("; ")
-            )));
+            return Err(WorkerError::problem(
+                crate::Problem::InUse,
+                format!("the HyperX microphone{matching} cannot be opened: {}", problems.join("; ")),
+            ));
         }
         if let Some(skipped) = skipped_message(&skipped) {
-            return Err(WorkerError::Failed(format!("no other HyperX microphone{matching} found: {skipped}")));
+            return Err(WorkerError::problem(
+                crate::Problem::NotFound,
+                format!("no other HyperX microphone{matching} found: {skipped}"),
+            ));
         }
-        Err(WorkerError::Failed(format!(
-            "no HyperX QuadCast S, DuoCast or QuadCast 2 S{matching} found{} – is it connected? `tesserac fx \
+        Err(WorkerError::problem(
+            crate::Problem::NotFound,
+            format!(
+                "no HyperX QuadCast S, DuoCast or QuadCast 2 S{matching} found{} – is it connected? `tesserac fx \
              usb-devices` lists the USB devices",
-            others(&all)
-        )))
+                others(&all)
+            ),
+        ))
     }
 }
 
@@ -557,7 +563,7 @@ impl Backend for HyperxMic {
         let count = session.lights.led_count();
         match frame {
             Some(f) if f.topo_gen == generation && f.colors.len() == count => {
-                session.show(&f.colors).map_err(WorkerError::Failed)
+                session.show(&f.colors).map_err(WorkerError::no_reply)
             }
             Some(_) => Ok(()),
             None => {
@@ -572,13 +578,13 @@ impl Backend for HyperxMic {
                 {
                     return Err(WorkerError::Stopped);
                 }
-                session.write(&black).map_err(WorkerError::Failed)
+                session.write(&black).map_err(WorkerError::no_reply)
             }
         }
     }
 
     fn tick(&mut self, session: &mut Session, _ctx: &mut Ctx, _specs_changed: bool) -> Result<(), WorkerError> {
-        session.tick().map_err(WorkerError::Failed)
+        session.tick().map_err(WorkerError::no_reply)
     }
 
     fn next_tick(&self, session: &Session) -> Option<Instant> {

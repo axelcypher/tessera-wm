@@ -19,6 +19,7 @@ use tessera_config::desktop_space::{DesktopRect, rotate_point};
 use tessera_config::fx::{RazerDevice, RgbBackend, RgbDevice};
 use tessera_config::openrgb as openrgb_names;
 use tessera_config::rgb_layout::{self, AutoGeometry, CanvasFrame, Placement};
+use tessera_rgb::{Activity, ConnectionState, DeviceStatus, Problem, Summary};
 use toml::{Table, Value};
 
 use crate::document::{Document, EditError};
@@ -223,6 +224,45 @@ pub struct LiveDevice {
     /// An OpenRGB controller added automatically: the controller's name as OpenRGB reports it
     /// (`name` adds ` #2`, ` #3` … for identical controllers). `None` for configured devices.
     pub controller: Option<String>,
+    /// The kind of problem `error` describes (and so where its cause lies).
+    pub problem: Option<Problem>,
+    /// Since when the state holds, the last frame, the attempts and the next one.
+    pub activity: Activity,
+}
+
+impl LiveDevice {
+    /// The status as `tessera-rgb` reports it (for [`DeviceStatus::summary`]).
+    #[must_use]
+    pub fn status(&self) -> DeviceStatus {
+        DeviceStatus {
+            name: self.name.clone(),
+            backend: self.backend,
+            state: serde_json::from_value(serde_json::Value::String(self.state.clone()))
+                .unwrap_or(ConnectionState::Connecting),
+            led_count: self.led_count.and_then(|n| u32::try_from(n).ok()),
+            error: self.error.clone(),
+            controller: self.controller.clone(),
+            problem: self.problem,
+            activity: self.activity,
+        }
+    }
+
+    /// The status in words at `now` (ms since the Unix epoch).
+    #[must_use]
+    pub fn summary(&self, now: u64) -> Summary {
+        self.status().summary(now)
+    }
+
+    /// Whether "Retry now" makes sense: the device failed or has a problem (not while it is
+    /// disabled or connecting for the first time).
+    #[must_use]
+    pub fn can_retry(&self) -> bool {
+        match self.state.as_str() {
+            "failed" => true,
+            "connected" => self.problem.is_some() || self.error.is_some(),
+            _ => false,
+        }
+    }
 }
 
 /// The canvas image of the FX service (8-bit RGB, row by row).
@@ -340,6 +380,8 @@ impl LiveData {
                             geometry: serde_json::from_value(d["geometry"].clone()).ok(),
                             error: d["error"].as_str().map(str::to_owned),
                             controller: d["controller"].as_str().map(str::to_owned),
+                            problem: serde_json::from_value(d["problem"].clone()).unwrap_or(None),
+                            activity: serde_json::from_value(d.clone()).unwrap_or_default(),
                         })
                     })
                     .collect()
@@ -1102,6 +1144,8 @@ mod tests {
             geometry: None,
             error: None,
             controller: controller.map(str::to_owned),
+            problem: None,
+            activity: tessera_rgb::Activity::default(),
         };
         // Two identical RAM sticks: the first is configured, the second is still added
         // automatically, listed as "… #2" (its place among the controllers of that name).
@@ -1197,6 +1241,8 @@ mod tests {
             geometry: Some(AutoGeometry::grid(2, 2)),
             error: None,
             controller: None,
+            problem: None,
+            activity: tessera_rgb::Activity::default(),
         };
         let leds = led_points(&item, Some(&live), &legacy);
         assert_eq!(leds.len(), 4);
@@ -1265,6 +1311,8 @@ mod tests {
             geometry: None,
             error: None,
             controller: controller.map(str::to_owned),
+            problem: None,
+            activity: tessera_rgb::Activity::default(),
         };
         let live = LiveData {
             devices: vec![
@@ -1362,5 +1410,27 @@ mod tests {
         assert!(Item::new(0, &Value::Table(t)).is_some(), "a valid device");
         let board = configured_device("", RgbBackend::GigabyteFusion2, &[]);
         assert_eq!(board.get("name").and_then(Value::as_str), Some("Gigabyte Fusion 2"));
+    }
+
+    #[test]
+    fn the_status_of_a_device_is_read() {
+        let v = serde_json::json!({ "monitors": [], "devices": [
+            { "name": "Regal", "backend": "wled", "state": "connected", "error": "no answer",
+              "problem": "unreachable", "since": 5, "last_frame": 7, "answered": 3 },
+            { "name": "Old", "backend": "qmk", "state": "failed", "error": "no keyboard" },
+        ] });
+        let live = LiveData::from_json(&v).unwrap();
+        let regal = &live.devices[0];
+        assert_eq!(regal.problem, Some(Problem::Unreachable));
+        assert_eq!(
+            regal.activity,
+            Activity { since: Some(5), last_frame: Some(7), answered: Some(3), ..Activity::default() }
+        );
+        assert_eq!(regal.status().state, ConnectionState::Connected);
+        assert_eq!(regal.summary(10).title, "Not answering");
+        // A service without the new fields: no kind, no timing, still a status.
+        let old = &live.devices[1];
+        assert_eq!((old.problem, old.activity), (None, Activity::default()));
+        assert_eq!(old.summary(10).level, tessera_rgb::Level::Error);
     }
 }

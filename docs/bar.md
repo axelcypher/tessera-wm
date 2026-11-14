@@ -150,7 +150,7 @@ Options of every widget (`[bar.widgets.<name>]`):
 | `online` | `lyrics`: look lyrics up on LRCLIB (default `true`); `false` uses only local files and the cache. |
 | `lyrics_dir` | `lyrics`: a folder with `.lrc` files named `Artist - Title.lrc` or `Title.lrc` (they win over the cache and LRCLIB). |
 | `reveal` | `lyrics`: `"word"` builds the line up word by word as it is sung (default), `"line"` shows each line whole. |
-| `fallback` | `lyrics`: what it shows while a track has no synchronized lyrics: `"hide"` (default) or `"title"` (artist and title, muted). |
+| `fallback` | `lyrics`: what it shows while a track has no synchronized lyrics, while they are looked up and when they cannot be fetched: `"title"` (artist and title, muted; default) or `"hide"` (nothing). |
 
 `type`, `format`, `alt_format`, `icon`, `max_length`, the colours, the styling options below
 and the `on_*` actions apply to every widget. The other options are read only by some types,
@@ -544,7 +544,7 @@ offset_ms = 0                 # positive: words later, negative: earlier
 online = true                 # ask LRCLIB when no local file and no cached copy has the lyrics
 lyrics_dir = "D:\\Music\\Lyrics"   # optional: your own .lrc files
 reveal = "word"               # or "line": each line whole from its start
-fallback = "hide"             # or "title": artist and title (muted) while there are no lyrics
+fallback = "title"            # artist and title (muted) while there are no lyrics; "hide": nothing
 max_length = 60               # long lines keep their end (the newest words)
 ```
 
@@ -579,7 +579,8 @@ max_length = 60               # long lines keep their end (the newest words)
   line, on empty lines and in long instrumental parts (three seconds after a line was sung, when
   the next line is more than a second away) it shows `♪`, as for a track marked instrumental.
   Seeking or skipping is followed at the next reading. Without a media session the widget is
-  hidden; without lyrics (or while they are being looked up) it shows what `fallback` says.
+  hidden; without lyrics (or while they are being looked up) it shows what `fallback` says:
+  artist and title, muted (the default), or nothing with `fallback = "hide"`.
 - **Timing:** while a track plays the session is read every `interval_ms` (default 500 ms, at
   least 100 ms; every 2 s while it is paused or nothing plays, so resuming shows within 2 s) and
   the position is carried forward between readings at the playback rate, so the words do not jump.
