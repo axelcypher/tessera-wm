@@ -14,6 +14,8 @@ such as `-rc.1`.
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-11-14
+
 ### Configuration
 
 * `[[rules]]`: new key `apps` for app groups: one rule for several applications that should
