@@ -113,6 +113,10 @@ pub struct WidgetTelemetry {
     pub state: TraceState,
     /// Points of the line.
     pub samples: usize,
+    /// Why a lyrics widget cannot be drawn (no text rasterizer or shader, a failed picture);
+    /// the status then says `unavailable`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -208,11 +212,20 @@ pub struct Widgets {
     audio: bool,
     /// The segments of a line (kept for its allocation).
     segments: Vec<[f32; 4]>,
+    /// Why lyrics cannot be drawn on this surface (see [`Self::set_text_problem`]).
+    text_problem: Option<String>,
 }
 
 impl Default for Widgets {
     fn default() -> Self {
-        Self { running: Vec::new(), last: None, was_animating: false, audio: true, segments: Vec::new() }
+        Self {
+            running: Vec::new(),
+            last: None,
+            was_animating: false,
+            audio: true,
+            segments: Vec::new(),
+            text_problem: None,
+        }
     }
 }
 
@@ -306,6 +319,12 @@ impl Widgets {
             }
         }
         changed
+    }
+
+    /// Why the text of lyrics widgets cannot be drawn on this surface (`None`: it can); the
+    /// telemetry reports it for every lyrics widget.
+    pub fn set_text_problem(&mut self, problem: Option<String>) {
+        self.text_problem = problem;
     }
 
     /// Whether the surface has an enabled lyrics widget.
@@ -431,6 +450,7 @@ impl Widgets {
                     (WidgetKind::Lyrics, _) => TraceState::Idle,
                 },
                 samples: if r.is_trace() { r.trace.len() } else { 0 },
+                problem: if r.is_lyrics() { self.text_problem.clone() } else { None },
             })
             .collect()
     }
@@ -710,6 +730,13 @@ mod tests {
         // The source stopped: hidden.
         assert!(widgets.set_lyrics(&HashMap::new()));
         assert_eq!(widgets.telemetry()[0].state, TraceState::Idle);
+        // P9v9-N3: a surface that cannot draw text says why, for its lyrics widgets only.
+        widgets.sync(&[lyrics_plan(0, 0, |_| {}), plan(1, 0, [0.0, 0.0, 1920.0, 1080.0], |_| {})]);
+        widgets.set_text_problem(Some("no rasterizer".into()));
+        let t = widgets.telemetry();
+        assert_eq!((t[0].problem.as_deref(), t[1].problem.as_deref()), (Some("no rasterizer"), None));
+        widgets.set_text_problem(None);
+        assert_eq!(widgets.telemetry()[0].problem, None);
     }
 
     #[test]

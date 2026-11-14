@@ -34,6 +34,8 @@ mod review_p11;
 mod review_p11a2;
 #[cfg(test)]
 mod review_p11a3;
+#[cfg(test)]
+mod review_p9a9;
 mod text;
 mod ui;
 mod util;

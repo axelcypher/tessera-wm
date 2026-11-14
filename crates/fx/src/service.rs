@@ -1568,6 +1568,7 @@ impl Service {
                 let running = t.and_then(|t| t.widgets.iter().find(|x| (x.index, x.monitor) == (w.index, w.monitor)));
                 let state = match (a.pause, running) {
                     (Some(_), _) => json!("paused"),
+                    (None, Some(r)) if r.problem.is_some() => json!("unavailable"),
                     (None, Some(r)) => json!(r.state),
                     (None, None) => Value::Null,
                 };
@@ -1579,6 +1580,7 @@ impl Service {
                     "state": state,
                     "points": running.map(|r| r.samples),
                     "audio_problem": if w.widget.uses_audio() { audio_problem.clone() } else { None },
+                    "problem": running.and_then(|r| r.problem.clone()),
                 })
             })
             .collect()

@@ -102,6 +102,7 @@ impl ShownText {
 pub fn clean(s: &str) -> String {
     let bidi = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     let mut out = String::with_capacity(s.len().min(MAX_CHARS * 4));
+    let mut count = 0;
     let mut space = false;
     for c in s.chars() {
         if c.is_whitespace() {
@@ -111,7 +112,9 @@ pub fn clean(s: &str) -> String {
         if c.is_control() || bidi(c) {
             continue;
         }
-        if out.chars().count() >= MAX_CHARS {
+        // The space before a word counts as well (P9v9-N4).
+        let needed = if space { 2 } else { 1 };
+        if count + needed > MAX_CHARS {
             break;
         }
         if space {
@@ -119,6 +122,7 @@ pub fn clean(s: &str) -> String {
             space = false;
         }
         out.push(c);
+        count += needed;
     }
     out
 }
@@ -275,6 +279,35 @@ pub fn place(layout: &TextLayout, size: [f32; 2], area: [f32; 4]) -> [f32; 2] {
         if extent >= length { start + (length - extent) / 2.0 } else { v.clamp(start, start + length - extent) }
     };
     [into(x, area[0], area[2], size[0]), into(y, area[1], area[3], size[1])]
+}
+
+/// Where a laid-out text lies in its picture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PictureFrame {
+    /// Where the origin of the layout box lies in the picture (whole pixels).
+    pub origin: [f32; 2],
+    /// The picture's size in pixels.
+    pub size: [u32; 2],
+    /// Where the text block (the part [`place`] positions) starts in the picture.
+    pub block: [f32; 2],
+}
+
+/// The picture around a laid-out text: the text block (`[left, top, width, height]` in layout
+/// coordinates) and its ink (`[left, top, right, bottom]`, which reaches beyond the block where
+/// glyphs overhang: script fonts, italics, hooks, stacked accents), plus `margin` pixels on
+/// every side (the shadow); at most `max_side` pixels per side.
+#[must_use]
+pub fn picture_frame(block: [f32; 4], ink: [f32; 4], margin: f32, max_side: f32) -> PictureFrame {
+    let finite = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
+    let [bx, by, bw, bh] = block;
+    let x0 = finite(ink[0], bx).min(bx).floor();
+    let y0 = finite(ink[1], by).min(by).floor();
+    let x1 = finite(ink[2], bx + bw).max(bx + bw).ceil();
+    let y1 = finite(ink[3], by + bh).max(by + bh).ceil();
+    let margin = margin.max(0.0).ceil();
+    let side = |extent: f32| (extent + 2.0 * margin).clamp(1.0, max_side) as u32;
+    let origin = [margin - x0, margin - y0];
+    PictureFrame { origin, size: [side(x1 - x0), side(y1 - y0)], block: [bx + origin[0], by + origin[1]] }
 }
 
 /// The soft shadow of a text: blurred by `radius` pixels and moved by `offset`.
@@ -463,6 +496,12 @@ mod tests {
     fn player_text_is_cleaned() {
         assert_eq!(clean("  a\tb \u{7}c\u{202e}d\n "), "a b cd");
         assert_eq!(clean(&"x".repeat(400)).len(), MAX_CHARS);
+        // P9v9-N4: a space that would be the character beyond the limit is left out.
+        let words = clean(&"ab ".repeat(200));
+        assert_eq!(words.chars().count(), MAX_CHARS - 1, "ab ab … ab (299), not one more space");
+        assert!(!words.ends_with(' '));
+        let odd = clean(&format!("{} c", "x".repeat(MAX_CHARS - 1)));
+        assert_eq!(odd.chars().count(), MAX_CHARS - 1, "no trailing space");
         let messy = LyricsInfo { line: "Hello\u{0}  there\tworld".into(), sung: "Hello  there".into(), ..info(READY) };
         let shown = shown_text(Some(&messy), &lyrics()).unwrap();
         assert_eq!((shown.text.as_str(), &shown.text[..shown.visible]), ("Hello there world", "Hello there"));
@@ -541,6 +580,22 @@ mod tests {
         assert_eq!(place(&at(TextAlign::Left, [1050.0, 495.0]), [200.0, 40.0], area), [900.0, 460.0]);
         assert_eq!(place(&at(TextAlign::Right, [120.0, 0.0]), [200.0, 40.0], area), [100.0, 0.0]);
         assert_eq!(place(&at(TextAlign::Center, [600.0, 250.0]), [1200.0, 40.0], area), [0.0, 230.0]);
+    }
+
+    /// P9v9-N1: glyphs that overhang their block widen the picture on that side; the block stays
+    /// where `place` puts it.
+    #[test]
+    fn overhanging_ink_widens_the_picture() {
+        let block = [100.0, 0.0, 200.0, 40.0];
+        let plain = picture_frame(block, [100.5, 2.0, 299.5, 38.0], 3.0, 8192.0);
+        assert_eq!((plain.origin, plain.size, plain.block), ([-97.0, 3.0], [206, 46], [3.0, 3.0]));
+        // Ink 12 px left of the block and 9 px below it.
+        let script = picture_frame(block, [88.0, -1.5, 300.0, 49.0], 3.0, 8192.0);
+        assert_eq!((script.origin, script.size, script.block), ([-85.0, 5.0], [218, 57], [15.0, 5.0]));
+        // Broken metrics fall back to the block; the size is capped.
+        let broken = picture_frame(block, [f32::NAN, f32::INFINITY, f32::NAN, f32::NEG_INFINITY], 1.0, 8192.0);
+        assert_eq!(broken.size, [202, 42]);
+        assert_eq!(picture_frame([0.0, 0.0, 9000.0, 10.0], block, 1.0, 8192.0).size[0], 8192);
     }
 
     #[test]

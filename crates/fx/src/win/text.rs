@@ -17,9 +17,9 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory,
-    IDWriteTextLayout,
+    DWRITE_OVERHANG_METRICS, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_WORD_WRAPPING_WRAP,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
@@ -30,7 +30,7 @@ use windows::core::{Interface, PCWSTR, w};
 use windows_numerics::Vector2;
 
 use super::util::ComGuard;
-use crate::lyrics::{Shadow, TextRequest, compose, fit_font, place};
+use crate::lyrics::{Shadow, TextRequest, compose, fit_font, picture_frame, place};
 
 /// The largest picture, in pixels per side (a line at most as wide as its monitor).
 const MAX_SIDE: f32 = 8192.0;
@@ -102,7 +102,7 @@ impl TextRasterizer {
         size: f32,
         max_width: f32,
         align: TextAlign,
-    ) -> windows::core::Result<(IDWriteTextLayout, DWRITE_TEXT_METRICS)> {
+    ) -> windows::core::Result<(IDWriteTextLayout, DWRITE_TEXT_METRICS, DWRITE_OVERHANG_METRICS)> {
         // SAFETY: NUL-terminated family name and locale that outlive the calls; the text slice
         // outlives the layout's creation (DirectWrite copies it).
         unsafe {
@@ -120,7 +120,8 @@ impl TextRasterizer {
             let layout = self.dwrite.CreateTextLayout(text, &format, max_width, MAX_SIDE)?;
             let mut metrics = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&raw mut metrics)?;
-            Ok((layout, metrics))
+            let overhang = layout.GetOverhangMetrics()?;
+            Ok((layout, metrics, overhang))
         }
     }
 
@@ -137,7 +138,7 @@ impl TextRasterizer {
         let max_width = l.max_width.min(MAX_SIDE / 2.0);
         let mut failure = None;
         let font_px = fit_font(l.font_px, |size| match self.layout(&text, &family, size, max_width, l.align) {
-            Ok((_, m)) => m.lineCount as usize,
+            Ok((_, m, _)) => m.lineCount as usize,
             Err(e) => {
                 failure = Some(e);
                 1
@@ -146,15 +147,21 @@ impl TextRasterizer {
         if let Some(e) = failure {
             return Err(format!("DirectWrite layout: {e}"));
         }
-        let (layout, metrics) =
+        let (layout, metrics, overhang) =
             self.layout(&text, &family, font_px, max_width, l.align).map_err(fail("DirectWrite layout"))?;
         let shadow = request.shadow.then(|| Shadow::for_font(font_px));
-        let margin = shadow.map_or(1, |s| s.reach() + 1) as f32;
+        // Anti-aliasing and hinting reach a little beyond the overhangs DirectWrite reports.
+        let bleed = (font_px / 16.0).ceil().max(2.0);
+        let margin = shadow.map_or(0, Shadow::reach) as f32 + bleed;
         let block = [metrics.width.max(1.0).ceil(), metrics.height.max(1.0).ceil()];
-        let width = (block[0] + 2.0 * margin).min(MAX_SIDE) as u32;
-        let height = (block[1] + 2.0 * margin).min(MAX_SIDE) as u32;
+        // The ink of glyphs that reach beyond the block (script fonts, italics, hooks, stacked
+        // accents): the overhangs count from the layout box (`max_width` x `MAX_SIDE`).
+        let ink = [-overhang.left, -overhang.top, max_width + overhang.right, MAX_SIDE + overhang.bottom];
+        let frame = picture_frame([metrics.left, metrics.top, block[0], block[1]], ink, margin, MAX_SIDE);
+        let [width, height] = frame.size;
+        // The block lies where `place` puts it, whatever the ink adds around it.
         let corner = place(l, block, request.area);
-        let at = [(corner[0] - margin).round(), (corner[1] - margin).round()];
+        let at = [(corner[0] - frame.block[0]).round(), (corner[1] - frame.block[1]).round()];
 
         // SAFETY: COM objects of this thread; the bitmap, target and brushes live until the end
         // of the block; the pixel buffer has room for `height` rows of `width * 4` bytes.
@@ -195,7 +202,7 @@ impl TextRasterizer {
             target.BeginDraw();
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             target.Clear(Some(&raw const clear));
-            let origin = Vector2 { X: (margin - metrics.left).round(), Y: (margin - metrics.top).round() };
+            let origin = Vector2 { X: frame.origin[0], Y: frame.origin[1] };
             target.DrawTextLayout(origin, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
             target.EndDraw(None, None).map_err(fail("EndDraw"))?;
             let stride = width * 4;

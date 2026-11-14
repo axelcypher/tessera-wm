@@ -605,6 +605,14 @@ impl LyricsState {
         });
         r.as_ref().ok()
     }
+
+    /// Why no rasterizer could be created, once that was tried.
+    fn problem(&self) -> Option<String> {
+        match &self.rasterizer {
+            Some(Err(e)) => Some(format!("lyrics: {e}")),
+            _ => None,
+        }
+    }
 }
 
 /// Inputs every frame of this loop iteration shares.
@@ -652,6 +660,8 @@ struct Surface {
     wanted_texts: Vec<TextRequest>,
     /// The [`LyricsState::serial`] the widgets last took their text from.
     lyrics_seen: u64,
+    /// Why the last pictures of the lyrics widgets could not be made or drawn (`None`: fine).
+    text_error: Option<String>,
     /// Render one frame even while paused (new or resized swap chain, new program).
     needs_frame: bool,
     /// We hold a frame slot of the latency waitable object (waited but not yet presented).
@@ -685,6 +695,7 @@ impl Surface {
             texts: Vec::new(),
             wanted_texts: Vec::new(),
             lyrics_seen: 0,
+            text_error: None,
             needs_frame: true,
             token: false,
             not_ready_since: None,
@@ -906,14 +917,36 @@ impl Surface {
         backbuffer: &ID3D11RenderTargetView,
         lyrics: &mut LyricsState,
     ) -> Result<(), GpuError> {
-        self.draw_traces(gpu, backbuffer)?;
+        // A failed trace pass does not keep the lyrics from being drawn (P9v9-N5); only the loss
+        // of the device ends the frame at once.
+        let traces = self.draw_traces(gpu, backbuffer);
+        if let Err(GpuError::Lost(_)) = traces {
+            return traces;
+        }
+        let texts = self.draw_texts(gpu, backbuffer, lyrics);
+        self.text_error = match &texts {
+            Err(GpuError::Failed(e)) => Some(e.clone()),
+            _ => None,
+        };
+        texts?;
+        traces?;
+        self.widget_error = None;
+        Ok(())
+    }
+
+    /// Draws the pictures of the lyrics widgets (made anew where their text changed).
+    fn draw_texts(
+        &mut self,
+        gpu: &Gpu,
+        backbuffer: &ID3D11RenderTargetView,
+        lyrics: &mut LyricsState,
+    ) -> Result<(), GpuError> {
         self.update_texts(gpu, lyrics)?;
         for slot in &self.texts {
             if let Some((picture, rect)) = &slot.picture {
                 gpu.draw_text(backbuffer, picture, *rect)?;
             }
         }
-        self.widget_error = None;
         Ok(())
     }
 
@@ -2212,6 +2245,13 @@ impl Renderer {
             surface.lyrics_seen = lyrics.serial;
             surface.widgets.set_lyrics(&lyrics.infos);
         }
+        // The status says why lyrics are not drawn (P9v9-N3).
+        let text_problem = if gpu.can_draw_text() {
+            lyrics.problem().or_else(|| surface.text_error.clone())
+        } else {
+            Some("lyrics: the text shader is unavailable (see the log)".to_owned())
+        };
+        surface.widgets.set_text_problem(text_problem);
 
         // An image or video: the picture once it is ready; when it cannot be shown, the
         // fallback package (the program switches below) or the background colour.

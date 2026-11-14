@@ -1150,6 +1150,7 @@ fn widgets_are_planned_on_their_monitors() {
                     monitor: 1,
                     state: tessera_config::trace::TraceState::Drawing,
                     samples: 400,
+                    problem: None,
                 }],
                 media: None,
             }],
@@ -1192,6 +1193,37 @@ fn lyrics_widgets_run_the_lyrics_source() {
     queries.sort();
     assert_eq!(run.plan.queries, queries, "the disabled widget asks for nothing");
     assert_eq!((run.plan.interval, run.paused), (crate::lyrics::READ_INTERVAL, false));
+
+    // P9v9-N3: a lyrics widget the render thread cannot draw is `unavailable`, with the reason.
+    let telemetry = |problem: Option<&str>| RuntimeInfo {
+        telemetry: Telemetry {
+            surfaces: vec![SurfaceTelemetry {
+                key: SurfaceKey::Monitor("A".into()),
+                width: 1920,
+                height: 1080,
+                fps: 30.0,
+                frame_ms: 0.4,
+                gpu_ms: None,
+                frames: 10,
+                layer_errors: Vec::new(),
+                widgets: vec![crate::widgets::WidgetTelemetry {
+                    index: 1,
+                    monitor: 0,
+                    state: tessera_config::trace::TraceState::Drawing,
+                    samples: 0,
+                    problem: problem.map(str::to_owned),
+                }],
+                media: None,
+            }],
+            ..Telemetry::default()
+        },
+        ..RuntimeInfo::default()
+    };
+    let widget = f.service.status(&telemetry(None))["wallpaper"]["monitors"][0]["widgets"][0].clone();
+    assert_eq!((&widget["state"], &widget["problem"]), (&json!("drawing"), &Value::Null));
+    let widget =
+        f.service.status(&telemetry(Some("lyrics: no font")))["wallpaper"]["monitors"][0]["widgets"][0].clone();
+    assert_eq!((&widget["state"], &widget["problem"]), (&json!("unavailable"), &json!("lyrics: no font")));
 
     // A paused wallpaper pauses the source; resumed, it reads again.
     let out = f.ok(FxRequest::SetPaused { paused: true });

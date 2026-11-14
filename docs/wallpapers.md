@@ -1269,7 +1269,9 @@ folder is always safe.
 **Problems.** The bar's lyrics widget and the wallpaper widget work independently; both may run
 at the same time (each program reads the media session itself; they share the cache). Lyrics
 that run ahead or behind: set `offset_ms`. `tesserac fx status` lists a lyrics widget with
-`kind = "lyrics"` and `state` = `drawing` (it shows text), `idle` or `paused`.
+`kind = "lyrics"` and `state` = `drawing` (it shows text), `idle`, `paused` or `unavailable`
+(the text cannot be drawn; `problem` says why, for example a missing text shader or a picture
+that could not be made).
 
 ## Commands and configuration
 
