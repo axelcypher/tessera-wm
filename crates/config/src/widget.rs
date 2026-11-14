@@ -1,10 +1,14 @@
 //! `[[wallpaper.widgets]]`: widgets drawn over the wallpaper on chosen monitors.
 //!
-//! Every entry has a `kind`, the settings every kind shares (`name`, `enabled`, `monitors`) and
-//! the settings of its kind. The only kind so far is `audio-trace`, a heart monitor trace that
-//! jumps with the music ([`crate::trace`] is its behaviour). Settings of other kinds are added
-//! to [`WallpaperWidget`] the way the backend specific fields of an RGB device are, with a
-//! note in their documentation which kind uses them.
+//! Every entry has a `kind`, the settings every kind shares (`name`, `enabled`, `monitors`,
+//! `position`, `color`, `opacity`) and the settings of its kind. The kinds are `audio-trace`, a
+//! heart monitor trace that jumps with the music ([`crate::trace`] is its behaviour), and
+//! `lyrics`, the line of the playing song built up word by word as it is sung (drawn by
+//! `tessera-fx` with the lyrics of `tessera-lyrics`, like the bar's `lyrics` widget). The
+//! settings of a kind are fields of [`WallpaperWidget`] like the backend specific fields of an
+//! RGB device, with a note in their documentation which kind uses them;
+//! [`WallpaperWidget::unused_keys`] names those a widget sets although its kind does not read
+//! them.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -13,7 +17,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tessera_core::Color;
 
-use crate::bar::{BarMonitor, MonitorFacts};
+use crate::bar::{BarMonitor, LyricsFallback, LyricsReveal, MonitorFacts};
 
 /// The most widgets `[[wallpaper.widgets]]` may list.
 pub const MAX_WIDGETS: usize = 16;
@@ -29,6 +33,12 @@ pub const THICKNESS_RANGE: (f32, f32) = (0.5, 20.0);
 pub const DOT_SIZE_RANGE: (f32, f32) = (0.0, 40.0);
 /// Range of `position` per axis (fractions of the monitor; outside 0–1 is off the monitor).
 pub const POSITION_RANGE: (f32, f32) = (-0.5, 1.5);
+/// Range of `font_size` of a lyrics widget (pixels at 100 % scaling).
+pub const FONT_SIZE_RANGE: (f32, f32) = (8.0, 160.0);
+/// Range of `max_width` of a lyrics widget (fractions of the monitor width).
+pub const MAX_WIDTH_RANGE: (f32, f32) = (0.1, 1.0);
+/// The font of a lyrics widget without `font_family`.
+pub const DEFAULT_LYRICS_FONT: &str = "Segoe UI";
 
 /// What a widget shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
@@ -39,19 +49,72 @@ pub enum WidgetKind {
     /// `silence_timeout`.
     #[default]
     AudioTrace,
+    /// The current line of the playing song (Windows media session), built up word by word as
+    /// it is sung, with the synchronized lyrics of a local `.lrc` file, the cache or LRCLIB.
+    /// Hidden while nothing plays.
+    Lyrics,
 }
 
 impl WidgetKind {
-    /// The name used in the configuration (`"audio-trace"`).
+    /// The name used in the configuration (`"audio-trace"`, `"lyrics"`).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::AudioTrace => "audio-trace",
+            Self::Lyrics => "lyrics",
         }
     }
 
     /// Every kind, for lists in user interfaces.
-    pub const ALL: [Self; 1] = [Self::AudioTrace];
+    pub const ALL: [Self; 2] = [Self::AudioTrace, Self::Lyrics];
+
+    /// Where a widget of this kind sits without `position`: the dot of a trace right of the
+    /// centre, lyrics centred in the lower part of the monitor.
+    #[must_use]
+    pub const fn default_position(self) -> [f32; 2] {
+        match self {
+            Self::AudioTrace => [0.75, 0.5],
+            Self::Lyrics => [0.5, 0.82],
+        }
+    }
+
+    /// The colour of a widget of this kind without `color`: a heart monitor green for a trace,
+    /// white for lyrics.
+    #[must_use]
+    pub const fn default_color(self) -> Color {
+        match self {
+            Self::AudioTrace => TRACE_COLOR,
+            Self::Lyrics => LYRICS_COLOR,
+        }
+    }
+}
+
+/// How the lines of a lyrics widget sit at its `position`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum TextAlign {
+    /// The lines start at the position.
+    Left,
+    /// The lines are centred on the position.
+    #[default]
+    Center,
+    /// The lines end at the position.
+    Right,
+}
+
+impl TextAlign {
+    /// The name used in the configuration (`"left"`, `"center"`, `"right"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Center => "center",
+            Self::Right => "right",
+        }
+    }
+
+    /// Every alignment, for lists in user interfaces.
+    pub const ALL: [Self; 3] = [Self::Left, Self::Center, Self::Right];
 }
 
 /// Where the line of an audio trace travels: `"left"`, `"right"`, `"up"`, `"down"` or an angle
@@ -261,9 +324,12 @@ pub struct WallpaperWidget {
     /// empty = every monitor. In span mode it is drawn in the area of each listed monitor.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub monitors: Vec<BarMonitor>,
-    /// `audio-trace`: where the dot sits, `[x, y]` as fractions of the monitor (`[0.5, 0.5]` is
-    /// the centre, `[0.75, 0.5]` right of it).
-    pub position: [f32; 2],
+    /// Where the widget sits, `[x, y]` as fractions of the monitor (`[0.5, 0.5]` is the
+    /// centre). `audio-trace`: the dot (default `[0.75, 0.5]`, right of the centre). `lyrics`:
+    /// the anchor of the text: the vertical centre of its lines and, per `align`, where they
+    /// start, their centre or where they end (default `[0.5, 0.82]`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<[f32; 2]>,
     /// `audio-trace`: where the line travels: `"left"`, `"right"`, `"up"`, `"down"` or an angle in
     /// degrees (counterclockwise from right).
     pub direction: TraceDirection,
@@ -297,8 +363,10 @@ pub struct WallpaperWidget {
     /// `audio-trace`: seconds of silence after which no new line is drawn; the rest of the line
     /// travels out (1–30; 3–5 look best).
     pub silence_timeout: f32,
-    /// `audio-trace`: colour of the line and the dot (with alpha).
-    pub color: Color,
+    /// Colour (with alpha). `audio-trace`: of the line and the dot (default a heart monitor
+    /// green, `#3dff8b`). `lyrics`: of the text (default white).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
     /// `audio-trace`: width of the line in pixels at 100 % scaling (0.5–20).
     pub thickness: f32,
     /// `audio-trace`: strength of the glow around the line (0.0–1.0; 0 = none).
@@ -309,10 +377,46 @@ pub struct WallpaperWidget {
     pub dot_after_silence: DotAfterSilence,
     /// Opacity of the whole widget (0.0–1.0).
     pub opacity: f32,
+    /// `lyrics`: the font (a font family installed on the PC; empty = Segoe UI).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub font_family: String,
+    /// `lyrics`: the font size in pixels at 100 % scaling (8–160).
+    pub font_size: f32,
+    /// `lyrics`: how the lines sit at `position`: `"left"` (they start there), `"center"` or
+    /// `"right"` (they end there).
+    pub align: TextAlign,
+    /// `lyrics`: the widest a line may be, as a fraction of the monitor width (0.1–1.0). A
+    /// longer line wraps onto a second line; one that does not fit on two lines is drawn
+    /// smaller.
+    pub max_width: f32,
+    /// `lyrics`: a soft dark shadow behind the text, so that it stays readable on bright
+    /// wallpapers.
+    pub shadow: bool,
+    /// `lyrics`: shifts the lyrics in time, in milliseconds (-10000–10000). Positive values show
+    /// every word later, negative values earlier (for players whose reported position is ahead
+    /// of or behind what you hear).
+    #[schemars(range(min = -10000, max = 10000))]
+    pub offset_ms: i32,
+    /// `lyrics`: look lyrics up on LRCLIB (lrclib.net) when no local file and no cached copy
+    /// has them. Sends the title, artist, album and length of the playing track to lrclib.net.
+    pub online: bool,
+    /// `lyrics`: a folder with `.lrc` files named `Artist - Title.lrc` or `Title.lrc`; they win
+    /// over the cache and LRCLIB (empty = none).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub lyrics_dir: String,
+    /// `lyrics`: `"word"` builds the line up word by word as it is sung, `"line"` shows each
+    /// line whole from its start.
+    pub reveal: LyricsReveal,
+    /// `lyrics`: what it shows while a track has no synchronized lyrics, while they are looked
+    /// up and when they cannot be fetched: `"title"` (artist and title, dimmed) or `"hide"`
+    /// (nothing).
+    pub fallback: LyricsFallback,
 }
 
 /// The default colour of an audio trace (a heart monitor green).
 pub const TRACE_COLOR: Color = Color::rgb(0x3d, 0xff, 0x8b);
+/// The default colour of lyrics (white).
+pub const LYRICS_COLOR: Color = Color::rgb(0xff, 0xff, 0xff);
 
 impl Default for WallpaperWidget {
     fn default() -> Self {
@@ -321,7 +425,7 @@ impl Default for WallpaperWidget {
             name: String::new(),
             enabled: true,
             monitors: Vec::new(),
-            position: [0.75, 0.5],
+            position: None,
             direction: TraceDirection::Left,
             speed: 0.2,
             amplitude: 0.12,
@@ -332,12 +436,22 @@ impl Default for WallpaperWidget {
             smoothing: 0.0,
             silence_threshold: 0.08,
             silence_timeout: 4.0,
-            color: TRACE_COLOR,
+            color: None,
             thickness: 2.5,
             glow: 0.6,
             dot_size: 8.0,
             dot_after_silence: DotAfterSilence::Keep,
             opacity: 1.0,
+            font_family: String::new(),
+            font_size: 32.0,
+            align: TextAlign::Center,
+            max_width: 0.6,
+            shadow: true,
+            offset_ms: 0,
+            online: true,
+            lyrics_dir: String::new(),
+            reveal: LyricsReveal::Word,
+            fallback: LyricsFallback::Title,
         }
     }
 }
@@ -366,6 +480,73 @@ impl WallpaperWidget {
     pub const fn uses_audio(&self) -> bool {
         matches!(self.kind, WidgetKind::AudioTrace)
     }
+
+    /// Whether the widget shows lyrics (the lyrics source must run while it is visible).
+    #[must_use]
+    pub const fn uses_lyrics(&self) -> bool {
+        matches!(self.kind, WidgetKind::Lyrics)
+    }
+
+    /// `position`, or the default of the kind.
+    #[must_use]
+    pub fn position(&self) -> [f32; 2] {
+        self.position.unwrap_or(self.kind.default_position())
+    }
+
+    /// `color`, or the default of the kind.
+    #[must_use]
+    pub fn color(&self) -> Color {
+        self.color.unwrap_or(self.kind.default_color())
+    }
+
+    /// `font_family` trimmed, or [`DEFAULT_LYRICS_FONT`].
+    #[must_use]
+    pub fn font(&self) -> &str {
+        match self.font_family.trim() {
+            "" => DEFAULT_LYRICS_FONT,
+            f => f,
+        }
+    }
+
+    /// The keys this widget sets (to other values than their defaults) although its kind does
+    /// not read them.
+    #[must_use]
+    pub fn unused_keys(&self) -> Vec<&'static str> {
+        let d = Self::default();
+        let trace = [
+            ("direction", self.direction != d.direction),
+            ("speed", self.speed != d.speed),
+            ("amplitude", self.amplitude != d.amplitude),
+            ("mode", self.mode != d.mode),
+            ("band", self.band != d.band),
+            ("sensitivity", self.sensitivity != d.sensitivity),
+            ("jitter", self.jitter != d.jitter),
+            ("smoothing", self.smoothing != d.smoothing),
+            ("silence_threshold", self.silence_threshold != d.silence_threshold),
+            ("silence_timeout", self.silence_timeout != d.silence_timeout),
+            ("thickness", self.thickness != d.thickness),
+            ("glow", self.glow != d.glow),
+            ("dot_size", self.dot_size != d.dot_size),
+            ("dot_after_silence", self.dot_after_silence != d.dot_after_silence),
+        ];
+        let lyrics = [
+            ("font_family", self.font_family != d.font_family),
+            ("font_size", self.font_size != d.font_size),
+            ("align", self.align != d.align),
+            ("max_width", self.max_width != d.max_width),
+            ("shadow", self.shadow != d.shadow),
+            ("offset_ms", self.offset_ms != d.offset_ms),
+            ("online", self.online != d.online),
+            ("lyrics_dir", self.lyrics_dir != d.lyrics_dir),
+            ("reveal", self.reveal != d.reveal),
+            ("fallback", self.fallback != d.fallback),
+        ];
+        let other: &[(&'static str, bool)] = match self.kind {
+            WidgetKind::AudioTrace => &lyrics,
+            WidgetKind::Lyrics => &trace,
+        };
+        other.iter().filter(|(_, set)| *set).map(|(key, _)| *key).collect()
+    }
 }
 
 #[cfg(test)]
@@ -384,10 +565,13 @@ mod tests {
         assert_eq!(cfg.widgets.len(), 3);
         let w = &cfg.widgets[0];
         assert_eq!(w.monitors, [BarMonitor::Index(0), BarMonitor::Primary, BarMonitor::Name("DELL".into())]);
-        assert_eq!((w.direction, w.position, w.speed, w.silence_timeout), (TraceDirection::Up, [0.75, 0.5], 0.2, 4.0));
+        assert_eq!(
+            (w.direction, w.position(), w.speed, w.silence_timeout),
+            (TraceDirection::Up, [0.75, 0.5], 0.2, 4.0)
+        );
         assert!(w.enabled && w.uses_audio());
         let w = &cfg.widgets[1];
-        assert_eq!((w.direction.degrees(), w.mode, w.color), (45.0, TraceMode::Level, Color::rgb(255, 0, 0)));
+        assert_eq!((w.direction.degrees(), w.mode, w.color()), (45.0, TraceMode::Level, Color::rgb(255, 0, 0)));
         assert_eq!(w.dot_after_silence, DotAfterSilence::Fade);
         assert_eq!(cfg.widgets[2], WallpaperWidget::default(), "every field has a default");
 
@@ -397,6 +581,56 @@ mod tests {
         assert!(err.contains("unknown field `sped`"), "{err}");
         let err = toml::from_str::<WallpaperConfig>("[[widgets]]\ndirection = \"north\"\n").unwrap_err().to_string();
         assert!(err.contains("unknown direction \"north\""), "{err}");
+    }
+
+    #[test]
+    fn lyrics_widgets_parse_with_their_own_defaults() {
+        let cfg: WallpaperConfig = toml::from_str(
+            "[[widgets]]\nkind = \"lyrics\"\n\
+             [[widgets]]\nkind = \"lyrics\"\nposition = [0.1, 0.9]\ncolor = \"#ff000080\"\nfont_family = \" Bahnschrift \"\n\
+             font_size = 48\nalign = \"left\"\nmax_width = 0.4\nshadow = false\noffset_ms = -250\nonline = false\n\
+             lyrics_dir = 'D:\\Lyrics'\nreveal = \"line\"\nfallback = \"hide\"\n",
+        )
+        .unwrap();
+        let w = &cfg.widgets[0];
+        assert_eq!(
+            (w.kind, w.position(), w.color(), w.font()),
+            (WidgetKind::Lyrics, [0.5, 0.82], LYRICS_COLOR, "Segoe UI")
+        );
+        assert_eq!((w.font_size, w.align, w.max_width, w.shadow), (32.0, TextAlign::Center, 0.6, true));
+        assert_eq!((w.offset_ms, w.online, w.lyrics_dir.as_str()), (0, true, ""));
+        assert_eq!((w.reveal, w.fallback), (LyricsReveal::Word, LyricsFallback::Title));
+        assert!(w.uses_lyrics() && !w.uses_audio() && w.unused_keys().is_empty());
+        let w = &cfg.widgets[1];
+        assert_eq!((w.position(), w.color(), w.font()), ([0.1, 0.9], Color::rgba(255, 0, 0, 0x80), "Bahnschrift"));
+        assert_eq!((w.font_size, w.align, w.max_width, w.shadow), (48.0, TextAlign::Left, 0.4, false));
+        assert_eq!((w.offset_ms, w.online, w.lyrics_dir.as_str()), (-250, false, "D:\\Lyrics"));
+        assert_eq!((w.reveal, w.fallback), (LyricsReveal::Line, LyricsFallback::Hide));
+        // Unset position and colour are not written; the kind's defaults apply when read.
+        let text = toml::to_string(&cfg.widgets[0]).unwrap();
+        assert!(text.contains("kind = \"lyrics\"") && !text.contains("position") && !text.contains("color"), "{text}");
+        assert_eq!(toml::from_str::<WallpaperWidget>(&text).unwrap(), cfg.widgets[0], "round trip");
+        let err = toml::from_str::<WallpaperConfig>("[[widgets]]\nkind = \"lyrics\"\nalign = \"justify\"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown variant `justify`"), "{err}");
+    }
+
+    #[test]
+    fn keys_of_the_other_kind_are_named() {
+        let w = WallpaperWidget { kind: WidgetKind::Lyrics, speed: 1.0, glow: 0.0, ..WallpaperWidget::default() };
+        assert_eq!(w.unused_keys(), ["speed", "glow"]);
+        let w = WallpaperWidget { font_size: 50.0, shadow: false, online: false, ..WallpaperWidget::default() };
+        assert_eq!(w.unused_keys(), ["font_size", "shadow", "online"]);
+        assert!(WallpaperWidget::default().unused_keys().is_empty());
+        // Shared keys belong to every kind.
+        let w = WallpaperWidget {
+            position: Some([0.2, 0.2]),
+            color: Some(Color::rgb(1, 2, 3)),
+            ..WallpaperWidget::default()
+        };
+        assert!(w.unused_keys().is_empty());
+        assert_eq!(WidgetKind::ALL.map(WidgetKind::as_str), ["audio-trace", "lyrics"]);
     }
 
     #[test]

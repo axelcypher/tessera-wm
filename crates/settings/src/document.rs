@@ -1191,9 +1191,9 @@ workspace = "chat"
         let [first, second] = cfg.wallpaper.widgets.as_slice() else { panic!("{out}") };
         assert_eq!((first.name.as_str(), first.glow), ("Pulse", 0.25));
         assert_eq!(second.monitors, [tessera_config::bar::BarMonitor::Index(1)]);
-        assert_eq!((second.speed, second.silence_timeout, second.position), (0.35, 3.0, [0.5, 0.8]));
+        assert_eq!((second.speed, second.silence_timeout, second.position()), (0.35, 3.0, [0.5, 0.8]));
         assert_eq!((second.direction, second.dot_after_silence), (TraceDirection::Up, DotAfterSilence::Fade));
-        assert_eq!(second.color, tessera_core::Color::rgb(0xff, 0x33, 0x55));
+        assert_eq!(second.color(), tessera_core::Color::rgb(0xff, 0x33, 0x55));
 
         // Duplicating, moving and removing (the "⋯" menu) change only the list.
         let mut again = doc(&out);

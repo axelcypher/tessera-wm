@@ -304,7 +304,7 @@ impl Widgets {
         for r in self.running.iter().filter(|r| r.plan.widget.enabled) {
             let w = &r.plan.widget;
             let [x, y, width, height] = r.plan.area;
-            let color = w.color.to_f32();
+            let color = w.color().to_f32();
             let alpha = color[3] * if w.opacity.is_finite() { w.opacity.clamp(0.0, 1.0) } else { 1.0 };
             if alpha <= 0.0 || width < 1.0 || height < 1.0 {
                 continue;
@@ -330,6 +330,8 @@ impl Widgets {
                         capsules.push(Capsule { a: p, b: p, radius: dot, alpha: a });
                     }
                 }
+                // Lyrics are text, drawn from their own texture (not yet).
+                WidgetKind::Lyrics => continue,
             }
             let mine = &capsules[start..];
             if mine.is_empty() {
@@ -470,7 +472,7 @@ mod tests {
         assert!(samples > 0);
         assert_eq!(drawn(&mut widgets).1.len(), 1, "disabled widgets are not drawn");
         // New settings keep the line; a removed widget goes.
-        widgets.sync(&[plan(0, 0, area, |w| w.color = tessera_core::Color::rgb(255, 0, 0))]);
+        widgets.sync(&[plan(0, 0, area, |w| w.color = Some(tessera_core::Color::rgb(255, 0, 0)))]);
         let t = widgets.telemetry();
         assert_eq!((t.len(), t[0].samples), (1, samples));
         assert_eq!(drawn(&mut widgets).1[0].color, [1.0, 0.0, 0.0, 1.0]);
@@ -598,7 +600,7 @@ mod tests {
         let area = [0.0, 0.0, 1920.0, 1080.0];
         widgets.sync(&[
             plan(0, 0, area, |w| w.opacity = 0.0),
-            plan(1, 0, area, |w| w.color = tessera_core::Color::TRANSPARENT),
+            plan(1, 0, area, |w| w.color = Some(tessera_core::Color::TRANSPARENT)),
             plan(2, 0, [0.0; 4], |_| {}),
         ]);
         let mut now = Instant::now();

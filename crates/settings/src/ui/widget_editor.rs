@@ -75,7 +75,7 @@ pub(crate) fn widget_of(table: &Value) -> WallpaperWidget {
         name: field(table, "name").unwrap_or(d.name),
         enabled: field(table, "enabled").unwrap_or(d.enabled),
         monitors: field(table, "monitors").unwrap_or(d.monitors),
-        position: field(table, "position").unwrap_or(d.position),
+        position: field(table, "position").or(d.position),
         direction: field(table, "direction").unwrap_or(d.direction),
         speed: field(table, "speed").unwrap_or(d.speed),
         amplitude: field(table, "amplitude").unwrap_or(d.amplitude),
@@ -86,12 +86,22 @@ pub(crate) fn widget_of(table: &Value) -> WallpaperWidget {
         smoothing: field(table, "smoothing").unwrap_or(d.smoothing),
         silence_threshold: field(table, "silence_threshold").unwrap_or(d.silence_threshold),
         silence_timeout: field(table, "silence_timeout").unwrap_or(d.silence_timeout),
-        color: field(table, "color").unwrap_or(d.color),
+        color: field(table, "color").or(d.color),
         thickness: field(table, "thickness").unwrap_or(d.thickness),
         glow: field(table, "glow").unwrap_or(d.glow),
         dot_size: field(table, "dot_size").unwrap_or(d.dot_size),
         dot_after_silence: field(table, "dot_after_silence").unwrap_or(d.dot_after_silence),
         opacity: field(table, "opacity").unwrap_or(d.opacity),
+        font_family: field(table, "font_family").unwrap_or(d.font_family),
+        font_size: field(table, "font_size").unwrap_or(d.font_size),
+        align: field(table, "align").unwrap_or(d.align),
+        max_width: field(table, "max_width").unwrap_or(d.max_width),
+        shadow: field(table, "shadow").unwrap_or(d.shadow),
+        offset_ms: field(table, "offset_ms").unwrap_or(d.offset_ms),
+        online: field(table, "online").unwrap_or(d.online),
+        lyrics_dir: field(table, "lyrics_dir").unwrap_or(d.lyrics_dir),
+        reveal: field(table, "reveal").unwrap_or(d.reveal),
+        fallback: field(table, "fallback").unwrap_or(d.fallback),
     }
 }
 
@@ -109,6 +119,7 @@ pub(crate) fn new_widget_table(kind: WidgetKind, monitor: Option<usize>) -> Valu
 const fn kind_label(kind: WidgetKind) -> &'static str {
     match kind {
         WidgetKind::AudioTrace => "Audio trace (heart monitor)",
+        WidgetKind::Lyrics => "Lyrics",
     }
 }
 
@@ -421,7 +432,7 @@ fn preview(
     let k = rect.width() / monitor[0];
     let scale = k * dpi_scale;
     let at = |p: [f32; 2]| Pos2::new(rect.left() + p[0] * k, rect.top() + p[1] * k);
-    let color = widget.color.to_f32();
+    let color = widget.color().to_f32();
     let opacity = widget.opacity.clamp(0.0, 1.0);
     let thickness = widget.thickness.clamp(THICKNESS_RANGE.0, THICKNESS_RANGE.1);
     let half = (thickness * scale / 2.0).max(0.5);
@@ -533,7 +544,7 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
                 Some("Where the dot sits; click the preview to place it."),
                 Some("Fractions of the monitor: x from the left, y from the top."),
                 |ui, ctx| {
-                    let mut pos = w.position;
+                    let mut pos = w.position();
                     let mut changed = false;
                     let mut stopped = false;
                     let unset = widgets::is_unset(ctx, &p);
@@ -630,7 +641,7 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
                 |ui, ctx| slider(ui, ctx, &p, w.amplitude, AMPLITUDE_RANGE, ""),
             );
             let p = path.key("color");
-            let current = ctx.value(&p).or_else(|| Some(Value::String(w.color.to_hex())));
+            let current = ctx.value(&p).or_else(|| Some(Value::String(w.color().to_hex())));
             widgets::row(ui, ctx, &p, "Colour", None, |ui, ctx| widgets::edit_color(ui, ctx, &p, current.as_ref()));
             let p = path.key("thickness");
             widgets::row(ui, ctx, &p, "Thickness", Some("Pixels at 100 % scaling."), |ui, ctx| {
@@ -899,7 +910,7 @@ mod tests {
         assert_eq!(w.name, "Pulse");
         assert_eq!(w.monitors, [BarMonitor::Index(1), BarMonitor::Primary]);
         assert_eq!((w.direction, w.speed), (TraceDirection::Degrees(30.0), 1.0), "integers are read as numbers");
-        assert_eq!(w.color, tessera_core::Color::rgb(255, 0, 0));
+        assert_eq!(w.color(), tessera_core::Color::rgb(255, 0, 0));
         assert_eq!(w.glow, WallpaperWidget::default().glow, "unusable values fall back to the default");
         assert_eq!(w.dot_after_silence, DotAfterSilence::Fade);
         assert_eq!(widget_of(&Value::Table(Table::new())), WallpaperWidget::default());

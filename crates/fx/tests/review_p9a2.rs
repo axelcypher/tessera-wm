@@ -101,7 +101,7 @@ fn ok_the_trail_runs_out_for_every_direction_speed_and_monitor() {
                     combos += 1;
                     let w = WallpaperWidget {
                         speed,
-                        position,
+                        position: Some(position),
                         direction: TraceDirection::Degrees(angle),
                         ..WallpaperWidget::default()
                     };
@@ -185,7 +185,7 @@ fn ok_the_stop_is_exact_at_every_frame_rate() {
         for timeout in [1.0f32, 4.0, 4.5, 30.0] {
             let w = WallpaperWidget {
                 silence_timeout: timeout,
-                position: [1.0, 0.5],
+                position: Some([1.0, 0.5]),
                 direction: TraceDirection::Left,
                 jitter: 0.0,
                 ..WallpaperWidget::default()
@@ -247,7 +247,7 @@ fn p9v2_n2_spikes_keep_their_height() {
     for (label, size, angle, position, speed) in SPIKE_CASES {
         let w = WallpaperWidget {
             speed,
-            position,
+            position: Some(position),
             direction: TraceDirection::Degrees(angle),
             jitter: 0.0,
             sensitivity: 0.5,
@@ -275,7 +275,7 @@ fn info_spike_heights_of_slow_lines() {
     for (label, size, angle, position, speed) in SPIKE_CASES {
         let w = WallpaperWidget {
             speed,
-            position,
+            position: Some(position),
             direction: TraceDirection::Degrees(angle),
             jitter: 0.0,
             sensitivity: 0.5,
@@ -395,7 +395,7 @@ fn ok_merged_capsules_match_the_line_with_span_offsets_and_dpi() {
             1.5,
             WallpaperWidget {
                 direction: TraceDirection::Down,
-                position: [0.5, 0.0],
+                position: Some([0.5, 0.0]),
                 glow: 1.0,
                 thickness: 10.0,
                 ..WallpaperWidget::default()
@@ -407,7 +407,7 @@ fn ok_merged_capsules_match_the_line_with_span_offsets_and_dpi() {
             2.0,
             WallpaperWidget {
                 direction: TraceDirection::Degrees(30.0),
-                position: [0.3, 0.7],
+                position: Some([0.3, 0.7]),
                 thickness: 20.0,
                 glow: 1.0,
                 jitter: 1.0,
@@ -431,7 +431,7 @@ fn ok_merged_capsules_match_the_line_with_span_offsets_and_dpi() {
             1.0,
             WallpaperWidget {
                 direction: TraceDirection::Degrees(270.0),
-                position: [0.5, 0.0],
+                position: Some([0.5, 0.0]),
                 speed: 0.01,
                 ..WallpaperWidget::default()
             },
@@ -442,7 +442,7 @@ fn ok_merged_capsules_match_the_line_with_span_offsets_and_dpi() {
             1.0,
             WallpaperWidget {
                 direction: TraceDirection::Degrees(89.9),
-                position: [0.02, 1.0],
+                position: Some([0.02, 1.0]),
                 amplitude: 0.5,
                 sensitivity: 1.0,
                 speed: 0.5,

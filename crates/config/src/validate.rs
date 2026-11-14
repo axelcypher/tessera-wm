@@ -1345,8 +1345,8 @@ fn valid_scene_name(name: &str) -> bool {
 /// `[[wallpaper.widgets]]`.
 fn wallpaper_widgets(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
     use crate::widget::{
-        AMPLITUDE_RANGE, DOT_SIZE_RANGE, MAX_WIDGETS, POSITION_RANGE, SILENCE_TIMEOUT_RANGE, SPEED_RANGE,
-        THICKNESS_RANGE,
+        AMPLITUDE_RANGE, DOT_SIZE_RANGE, FONT_SIZE_RANGE, MAX_WIDGETS, MAX_WIDTH_RANGE, POSITION_RANGE,
+        SILENCE_TIMEOUT_RANGE, SPEED_RANGE, THICKNESS_RANGE,
     };
     if w.widgets.len() > MAX_WIDGETS {
         c.error("wallpaper.widgets", format!("at most {MAX_WIDGETS} widgets (there are {})", w.widgets.len()));
@@ -1364,7 +1364,7 @@ fn wallpaper_widgets(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
     for (i, x) in w.widgets.iter().enumerate() {
         let base = format!("wallpaper.widgets[{i}]");
         let f = |v: f32| f64::from(v);
-        for (axis, v) in x.position.iter().enumerate() {
+        for (axis, v) in x.position.iter().flatten().enumerate() {
             c.range_f(&format!("{base}.position[{axis}]"), f(*v), f(POSITION_RANGE.0), f(POSITION_RANGE.1));
         }
         c.range_f(&format!("{base}.speed"), f(x.speed), f(SPEED_RANGE.0), f(SPEED_RANGE.1));
@@ -1373,6 +1373,22 @@ fn wallpaper_widgets(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
         c.range_f(&format!("{base}.silence_timeout"), f(x.silence_timeout), timeout.0, timeout.1);
         c.range_f(&format!("{base}.thickness"), f(x.thickness), f(THICKNESS_RANGE.0), f(THICKNESS_RANGE.1));
         c.range_f(&format!("{base}.dot_size"), f(x.dot_size), f(DOT_SIZE_RANGE.0), f(DOT_SIZE_RANGE.1));
+        c.range_f(&format!("{base}.font_size"), f(x.font_size), f(FONT_SIZE_RANGE.0), f(FONT_SIZE_RANGE.1));
+        c.range_f(&format!("{base}.max_width"), f(x.max_width), f(MAX_WIDTH_RANGE.0), f(MAX_WIDTH_RANGE.1));
+        let (lo, hi) = crate::bar::LYRICS_OFFSET_RANGE;
+        c.range_i(&format!("{base}.offset_ms"), i64::from(x.offset_ms), i64::from(lo), i64::from(hi));
+        if !x.font_family.is_empty() && x.font_family.trim().is_empty() {
+            c.error(format!("{base}.font_family"), "must not be blank (remove it to use Segoe UI)");
+        }
+        if !x.lyrics_dir.is_empty() && x.lyrics_dir.trim().is_empty() {
+            c.error(format!("{base}.lyrics_dir"), "must not be blank (remove it to use no local lyrics)");
+        }
+        for key in x.unused_keys() {
+            c.warn(
+                format!("{base}.{key}"),
+                format!("{key} is not used by {} widgets; this option is ignored", x.kind.as_str()),
+            );
+        }
         for (key, v) in [
             ("sensitivity", x.sensitivity),
             ("jitter", x.jitter),
@@ -1388,7 +1404,7 @@ fn wallpaper_widgets(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
                 c.warn(format!("{base}.monitors[{j}]"), "listed twice");
             }
         }
-        if x.enabled && (x.opacity <= 0.0 || x.color.a == 0) {
+        if x.enabled && (x.opacity <= 0.0 || x.color().a == 0) {
             c.warn(format!("{base}.opacity"), "the widget is invisible (opacity or colour alpha is 0)");
         }
     }
@@ -2273,6 +2289,33 @@ icon_size = 64"
         let many = "[[wallpaper.widgets]]\nenabled = false\n".repeat(17);
         assert!(errors(&many).iter().any(|x| x.contains("at most 16 widgets")));
         assert!(warnings(&many).is_empty(), "disabled widgets need nothing");
+    }
+
+    /// The keys of a lyrics widget: ranges, blank texts, and keys of the other kind.
+    #[test]
+    fn lyrics_wallpaper_widgets_are_validated() {
+        let ok = "[wallpaper]\nenabled = true\n[[wallpaper.widgets]]\nkind = \"lyrics\"\nposition = [0.5, 0.9]\n\
+                  font_family = \"Bahnschrift\"\nfont_size = 40\nalign = \"right\"\nmax_width = 1.0\noffset_ms = -10000\n\
+                  online = false\nlyrics_dir = 'D:\\Lyrics'\nreveal = \"line\"\nfallback = \"hide\"\ncolor = \"#ffd700\"\n";
+        assert!(errors(ok).is_empty() && warnings(ok).is_empty(), "{:?} {:?}", errors(ok), warnings(ok));
+        let bad = "[[wallpaper.widgets]]\nkind = \"lyrics\"\nfont_size = 4\nmax_width = 0.05\noffset_ms = 20000\n\
+                   font_family = \" \"\nlyrics_dir = \"  \"\nposition = [0.5, 2]\n";
+        let e = errors(bad);
+        for key in ["font_size: must be between", "max_width: must be between", "offset_ms: must be between"] {
+            assert!(e.iter().any(|x| x.contains(&format!("wallpaper.widgets[0].{key}"))), "{key}: {e:?}");
+        }
+        assert!(e.iter().any(|x| x.contains("font_family: must not be blank")), "{e:?}");
+        assert!(e.iter().any(|x| x.contains("lyrics_dir: must not be blank")), "{e:?}");
+        assert!(e.iter().any(|x| x.contains("position[1]: must be between")), "{e:?}");
+        assert_eq!(e.len(), 6, "{e:?}");
+        // Keys of the other kind are named; lyrics need no audio capture.
+        let w = warnings(
+            "[wallpaper]\nenabled = true\naudio = false\n[[wallpaper.widgets]]\nkind = \"lyrics\"\nspeed = 1\n",
+        );
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("wallpaper.widgets[0].speed") && w[0].contains("not used by lyrics widgets"), "{w:?}");
+        let w = warnings("[wallpaper]\nenabled = true\n[[wallpaper.widgets]]\nshadow = false\n");
+        assert!(w.iter().any(|x| x.contains("shadow is not used by audio-trace widgets")), "{w:?}");
     }
 
     /// `band`, `smoothing` and `[wallpaper] audio_device`: a band name, 0–1, any text (empty

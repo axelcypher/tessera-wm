@@ -3224,6 +3224,26 @@
         }
       ]
     },
+    "TextAlign": {
+      "description": "How the lines of a lyrics widget sit at its `position`.",
+      "oneOf": [
+        {
+          "description": "The lines start at the position.",
+          "type": "string",
+          "const": "left"
+        },
+        {
+          "description": "The lines are centred on the position.",
+          "type": "string",
+          "const": "center"
+        },
+        {
+          "description": "The lines end at the position.",
+          "type": "string",
+          "const": "right"
+        }
+      ]
+    },
     "TimeOfDay": {
       "description": "A local time of day, \"HH:MM\" (00:00 to 24:00)",
       "type": "string",
@@ -3699,6 +3719,11 @@
       "description": "One widget on the wallpaper, `[[wallpaper.widgets]]`.\n\nWidgets are drawn over the wallpaper (over the image layers of a scene) at the monitor's full\nresolution. They pause with the wallpaper and never keep it from pausing.",
       "type": "object",
       "properties": {
+        "align": {
+          "description": "`lyrics`: how the lines sit at `position`: `\"left\"` (they start there), `\"center\"` or\n`\"right\"` (they end there).",
+          "$ref": "#/$defs/TextAlign",
+          "default": "center"
+        },
         "amplitude": {
           "description": "`audio-trace`: the largest displacement of the dot, as a fraction of the monitor height\n(0.0–0.5).",
           "type": "number",
@@ -3711,9 +3736,15 @@
           "default": "all"
         },
         "color": {
-          "description": "`audio-trace`: colour of the line and the dot (with alpha).",
-          "$ref": "#/$defs/Color",
-          "default": "#3dff8b"
+          "description": "Colour (with alpha). `audio-trace`: of the line and the dot (default a heart monitor\ngreen, `#3dff8b`). `lyrics`: of the text (default white).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "direction": {
           "description": "`audio-trace`: where the line travels: `\"left\"`, `\"right\"`, `\"up\"`, `\"down\"` or an angle in\ndegrees (counterclockwise from right).",
@@ -3736,6 +3767,21 @@
           "type": "boolean",
           "default": true
         },
+        "fallback": {
+          "description": "`lyrics`: what it shows while a track has no synchronized lyrics, while they are looked\nup and when they cannot be fetched: `\"title\"` (artist and title, dimmed) or `\"hide\"`\n(nothing).",
+          "$ref": "#/$defs/LyricsFallback",
+          "default": "title"
+        },
+        "font_family": {
+          "description": "`lyrics`: the font (a font family installed on the PC; empty = Segoe UI).",
+          "type": "string"
+        },
+        "font_size": {
+          "description": "`lyrics`: the font size in pixels at 100 % scaling (8–160).",
+          "type": "number",
+          "format": "float",
+          "default": 32.0
+        },
         "glow": {
           "description": "`audio-trace`: strength of the glow around the line (0.0–1.0; 0 = none).",
           "type": "number",
@@ -3753,6 +3799,16 @@
           "$ref": "#/$defs/WidgetKind2",
           "default": "audio-trace"
         },
+        "lyrics_dir": {
+          "description": "`lyrics`: a folder with `.lrc` files named `Artist - Title.lrc` or `Title.lrc`; they win\nover the cache and LRCLIB (empty = none).",
+          "type": "string"
+        },
+        "max_width": {
+          "description": "`lyrics`: the widest a line may be, as a fraction of the monitor width (0.1–1.0). A\nlonger line wraps onto a second line; one that does not fit on two lines is drawn\nsmaller.",
+          "type": "number",
+          "format": "float",
+          "default": 0.6000000238418579
+        },
         "mode": {
           "description": "`audio-trace`: what moves the dot: `\"beat\"` (a heart beat pulse per beat) or `\"level\"`\n(the loudness).",
           "$ref": "#/$defs/TraceMode",
@@ -3769,6 +3825,19 @@
           "description": "A name for the status and the settings app (optional).",
           "type": "string"
         },
+        "offset_ms": {
+          "description": "`lyrics`: shifts the lyrics in time, in milliseconds (-10000–10000). Positive values show\nevery word later, negative values earlier (for players whose reported position is ahead\nof or behind what you hear).",
+          "type": "integer",
+          "format": "int32",
+          "default": 0,
+          "maximum": 10000,
+          "minimum": -10000
+        },
+        "online": {
+          "description": "`lyrics`: look lyrics up on LRCLIB (lrclib.net) when no local file and no cached copy\nhas them. Sends the title, artist, album and length of the playing track to lrclib.net.",
+          "type": "boolean",
+          "default": true
+        },
         "opacity": {
           "description": "Opacity of the whole widget (0.0–1.0).",
           "type": "number",
@@ -3776,11 +3845,10 @@
           "default": 1.0
         },
         "position": {
-          "description": "`audio-trace`: where the dot sits, `[x, y]` as fractions of the monitor (`[0.5, 0.5]` is\nthe centre, `[0.75, 0.5]` right of it).",
-          "type": "array",
-          "default": [
-            0.75,
-            0.5
+          "description": "Where the widget sits, `[x, y]` as fractions of the monitor (`[0.5, 0.5]` is the\ncentre). `audio-trace`: the dot (default `[0.75, 0.5]`, right of the centre). `lyrics`:\nthe anchor of the text: the vertical centre of its lines and, per `align`, where they\nstart, their centre or where they end (default `[0.5, 0.82]`).",
+          "type": [
+            "array",
+            "null"
           ],
           "items": {
             "type": "number",
@@ -3789,11 +3857,21 @@
           "maxItems": 2,
           "minItems": 2
         },
+        "reveal": {
+          "description": "`lyrics`: `\"word\"` builds the line up word by word as it is sung, `\"line\"` shows each\nline whole from its start.",
+          "$ref": "#/$defs/LyricsReveal",
+          "default": "word"
+        },
         "sensitivity": {
           "description": "`audio-trace`: 0.0–1.0. Higher values react to weaker beats and make the pulses (or the\nlevel) taller.",
           "type": "number",
           "format": "float",
           "default": 0.5
+        },
+        "shadow": {
+          "description": "`lyrics`: a soft dark shadow behind the text, so that it stays readable on bright\nwallpapers.",
+          "type": "boolean",
+          "default": true
         },
         "silence_threshold": {
           "description": "`audio-trace`: loudness below which it counts as silence (0.0–1.0 over -60–0 dBFS; 0.08\nis about -55 dBFS).",
@@ -4520,6 +4598,11 @@
           "description": "A heart monitor trace driven by the system audio: a dot draws a line that jumps with the\nbeat and travels away in `direction`; it goes flat in silence and stops after\n`silence_timeout`.",
           "type": "string",
           "const": "audio-trace"
+        },
+        {
+          "description": "The current line of the playing song (Windows media session), built up word by word as\nit is sung, with the synchronized lyrics of a local `.lrc` file, the cache or LRCLIB.\nHidden while nothing plays.",
+          "type": "string",
+          "const": "lyrics"
         }
       ]
     },

@@ -100,7 +100,7 @@ fn ok_state_machine_timings_for_every_direction() {
                 let s = settings(|w| {
                     w.direction = TraceDirection::Degrees(angle);
                     w.silence_timeout = timeout;
-                    w.position = [0.3, 0.7];
+                    w.position = Some([0.3, 0.7]);
                 });
                 let mut trace = Trace::new(s);
                 assert_eq!(trace.state(), TraceState::Idle);
@@ -142,7 +142,7 @@ fn ok_displacement_is_perpendicular_and_the_trail_scrolls_for_diagonals() {
         let u = TraceDirection::Degrees(angle).vector();
         let s = settings(|w| {
             w.direction = TraceDirection::Degrees(angle);
-            w.position = [0.5, 0.5];
+            w.position = Some([0.5, 0.5]);
             w.jitter = 0.0;
         });
         let n = tessera_config::trace::normal(u);
@@ -179,7 +179,7 @@ fn ok_the_line_reaches_the_edge_at_the_default_speed() {
             for position in [[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [0.25, 0.9], [0.9, 0.1]] {
                 let s = settings(|w| {
                     w.direction = TraceDirection::Degrees(angle);
-                    w.position = position;
+                    w.position = Some(position);
                 });
                 let mut trace = Trace::new(s);
                 beating(&mut trace, 40.0, size);
@@ -213,7 +213,7 @@ fn p9_n1_slow_lines_reach_the_edge() {
     for (size, direction, position, speed) in cases {
         let mut trace = Trace::new(settings(|w| {
             w.direction = direction;
-            w.position = position;
+            w.position = Some(position);
             w.speed = speed;
         }));
         beating(&mut trace, 200.0, size);
@@ -241,7 +241,7 @@ fn ok_extreme_values_stay_bounded() {
             w.dot_size = 40.0;
             w.sensitivity = 1.0;
             w.jitter = 1.0;
-            w.position = [1.5, 1.5];
+            w.position = Some([1.5, 1.5]);
             w.direction = TraceDirection::Degrees(135.0);
         },
         |w: &mut WallpaperWidget| {
@@ -250,7 +250,7 @@ fn ok_extreme_values_stay_bounded() {
             w.thickness = 0.5;
             w.glow = 0.0;
             w.dot_size = 0.0;
-            w.position = [-0.5, -0.5];
+            w.position = Some([-0.5, -0.5]);
             w.silence_threshold = 0.85;
             w.direction = TraceDirection::Degrees(315.0);
         },
@@ -261,7 +261,7 @@ fn ok_extreme_values_stay_bounded() {
             w.amplitude = 0.5;
             w.silence_threshold = 0.0;
             w.direction = TraceDirection::Degrees(1.0e9);
-            w.position = [0.2, 0.2];
+            w.position = Some([0.2, 0.2]);
         },
     ];
     for (k, f) in extremes.iter().enumerate() {
@@ -309,7 +309,7 @@ fn ok_the_ring_is_capped() {
     let mut trace = Trace::new(settings(|w| {
         w.speed = 0.01;
         w.direction = TraceDirection::Up;
-        w.position = [0.5, 1.5];
+        w.position = Some([0.5, 1.5]);
     }));
     beating(&mut trace, 150.0, PORTRAIT);
     assert!(trace.len() <= MAX_SAMPLES);

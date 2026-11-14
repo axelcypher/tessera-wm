@@ -648,7 +648,7 @@ struct Run {
 fn run(size: [f32; 2], speed: f32, angle: f32, position: [f32; 2], beat: f32) -> Option<Run> {
     let w = WallpaperWidget {
         speed,
-        position,
+        position: Some(position),
         direction: TraceDirection::Degrees(angle),
         jitter: 0.0,
         sensitivity: 0.5,
@@ -727,7 +727,7 @@ fn info_ring_budget_with_corner_samples() {
                         }
                         let w = WallpaperWidget {
                             speed,
-                            position,
+                            position: Some(position),
                             direction: TraceDirection::Degrees(angle),
                             ..WallpaperWidget::default()
                         };
@@ -756,7 +756,7 @@ fn ok_the_corner_samples_keep_the_budget_and_the_spikes() {
                     let Some(r) = run(*size, speed, angle, position, 0.5) else { continue };
                     let w = WallpaperWidget {
                         speed,
-                        position,
+                        position: Some(position),
                         direction: TraceDirection::Degrees(angle),
                         ..WallpaperWidget::default()
                     };
@@ -806,7 +806,7 @@ fn info_corners_outnumber_the_regular_samples() {
                 let Some(r) = run(size, 0.01, angle, position, beat) else { continue };
                 let w = WallpaperWidget {
                     speed: 0.01,
-                    position,
+                    position: Some(position),
                     direction: TraceDirection::Degrees(angle),
                     ..WallpaperWidget::default()
                 };

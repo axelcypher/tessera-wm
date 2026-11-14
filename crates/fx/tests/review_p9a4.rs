@@ -980,7 +980,7 @@ fn run(
 ) -> Option<Run> {
     let w = WallpaperWidget {
         speed,
-        position,
+        position: Some(position),
         direction: TraceDirection::Degrees(angle),
         jitter: 0.0,
         sensitivity: 0.5,

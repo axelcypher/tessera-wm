@@ -176,7 +176,8 @@ impl TraceSettings {
     #[must_use]
     pub fn from_widget(w: &WallpaperWidget) -> Self {
         let d = WallpaperWidget::default();
-        let pos = |i: usize| finite_clamp(w.position[i], POSITION_RANGE.0, POSITION_RANGE.1, d.position[i]);
+        let (position, fallback) = (w.position(), w.kind.default_position());
+        let pos = |i: usize| finite_clamp(position[i], POSITION_RANGE.0, POSITION_RANGE.1, fallback[i]);
         Self {
             position: [pos(0), pos(1)],
             direction: w.direction.vector(),
@@ -780,7 +781,7 @@ mod tests {
             // A beat moves the dot along the normal only; its position along the line stays.
             let s = settings(|w| {
                 w.direction = direction;
-                w.position = [0.5, 0.5];
+                w.position = Some([0.5, 0.5]);
             });
             let mut trace = Trace::new(s);
             run(&mut trace, 0.3, music(0));
@@ -1007,7 +1008,7 @@ mod tests {
         ] {
             let mut trace = Trace::new(settings(|w| {
                 w.direction = direction;
-                w.position = position;
+                w.position = Some(position);
                 w.speed = speed;
             }));
             let mut beats = 0;
@@ -1037,7 +1038,7 @@ mod tests {
         let portrait = [1080.0, 1920.0];
         let mut trace = Trace::new(settings(|w| {
             w.direction = TraceDirection::Degrees(120.0);
-            w.position = [1.5, 1.5];
+            w.position = Some([1.5, 1.5]);
             w.speed = 0.01;
             w.jitter = 0.0;
             w.sensitivity = 0.5;
@@ -1075,7 +1076,7 @@ mod tests {
         for every in [0.25f32, 0.05] {
             let mut trace = Trace::new(settings(|w| {
                 w.direction = TraceDirection::Degrees(107.0);
-                w.position = [1.5, 1.5];
+                w.position = Some([1.5, 1.5]);
                 w.speed = 0.01;
                 w.jitter = 0.0;
                 w.sensitivity = 0.5;
@@ -1181,7 +1182,7 @@ mod tests {
             w.speed = f32::NAN;
             w.amplitude = 9.0;
             w.silence_timeout = 0.0;
-            w.position = [f32::INFINITY, -7.0];
+            w.position = Some([f32::INFINITY, -7.0]);
         });
         assert_eq!((wild.speed, wild.amplitude, wild.silence_timeout, wild.position), (0.2, 0.5, 1.0, [0.75, -0.5]));
     }
