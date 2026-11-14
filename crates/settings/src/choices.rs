@@ -405,6 +405,39 @@ pub fn bar_widget_kind(name: &str, widget: Option<&Table>) -> Option<WidgetKind>
     }
 }
 
+/// What a bar widget of `kind` shows, in a few words (the lists of widget types and widgets).
+#[must_use]
+pub const fn bar_kind_summary(kind: WidgetKind) -> &'static str {
+    match kind {
+        WidgetKind::Workspaces => "the workspace buttons of the monitor",
+        WidgetKind::Layout => "the layout of the focused workspace",
+        WidgetKind::Title => "the title of the focused window",
+        WidgetKind::Clock => "time and date",
+        WidgetKind::Cpu => "CPU usage",
+        WidgetKind::Memory => "memory usage",
+        WidgetKind::Disk => "free or used space of a drive",
+        WidgetKind::Network => "network throughput",
+        WidgetKind::Battery => "battery level and charging",
+        WidgetKind::Volume => "output volume",
+        WidgetKind::Media => "the playing song (title, play/pause)",
+        WidgetKind::KeyboardLayout => "the input language",
+        WidgetKind::Uptime => "time since the system started",
+        WidgetKind::Custom => "the output of a command",
+        WidgetKind::Text => "a fixed text",
+        WidgetKind::Separator => "a separator line",
+        WidgetKind::Power => "lock, sleep, restart, shut down",
+        WidgetKind::Microphone => "microphone volume and mute",
+        WidgetKind::Wifi => "Wi-Fi network and signal",
+        WidgetKind::Bluetooth => "Bluetooth and connected devices",
+        WidgetKind::Brightness => "brightness of the built-in display",
+        WidgetKind::Gpu => "GPU usage",
+        WidgetKind::Weather => "the weather (needs a location)",
+        WidgetKind::Tray => "the hidden notification area icons",
+        WidgetKind::Taskbar => "the open windows as program icons",
+        WidgetKind::Lyrics => "the sung line of the playing song",
+    }
+}
+
 /// The names an `icons` table (at `path`, `bar.widgets.<name>.icons`) has entries for.
 fn bar_icon_keys(path: &KeyPath, known: &Known<'_>) -> Choices {
     let widget = path.parent().unwrap_or_default();
@@ -574,7 +607,7 @@ fn bar_widgets(known: &Known<'_>) -> Choices {
     }
     for kind in WidgetKind::ALL {
         if !items.iter().any(|c| c.label == kind.name()) {
-            items.push(Choice::text(kind.name()).hint("A built-in widget"));
+            items.push(Choice::text(kind.name()).hint(format!("A built-in widget: {}", bar_kind_summary(kind))));
         }
     }
     Choices::new(items, false)

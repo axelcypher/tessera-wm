@@ -34,6 +34,18 @@ such as `-rc.1`.
   **Add to group…** / **Remove from group** on an app, and **Make a group** for apps whose rules
   have the same settings (only where the result behaves the same).
 
+* Settings, *Bar*: the lyrics widget is easy to find: the list of widget types says what each
+  type shows, choosing a type suggests a name, and **Add lyrics** puts a lyrics widget into the
+  center section in one click. Its options have a group of their own (offset slider, LRCLIB
+  check box with what is sent, lyrics folder, reveal and fallback as choices).
+
+### Fixed
+
+* Settings, *Wallpaper → Widgets*: the music settings of the audio trace hid what matters
+  between sliders that do not apply. "Listens to" (the band) now follows "Reacts to" directly,
+  only the sliders of the chosen mode are shown (values of the other mode stay in the file), and
+  the **Output device** (`[wallpaper] audio_device`) can be set there as well.
+
 ## [0.3.0] — 2026-11-12
 
 ### Configuration

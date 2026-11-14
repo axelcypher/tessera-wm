@@ -1142,6 +1142,20 @@ pub(crate) fn edit_string(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, curren
     }
 }
 
+/// A combo box of fixed choices stored as text, `(value, label)`: it shows the label of
+/// `current` (in the weak colour while the value is not set, `current` is then the default).
+pub(crate) fn edit_choice(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &str, options: &[(&str, &str)]) {
+    let shown = options.iter().find(|(v, _)| *v == current).map_or(current, |(_, label)| *label);
+    let shown = value_text(shown, is_unset(ctx, path));
+    combo(path).selected_text(shown).width(220.0).show_ui(ui, |ui| {
+        for (value, label) in options {
+            if ui.selectable_label(*value == current, *label).clicked() && *value != current {
+                ctx.set(path, Value::String((*value).to_owned()));
+            }
+        }
+    });
+}
+
 /// A combo box of fixed values with their documentation as tooltips.
 pub(crate) fn edit_enum(
     ui: &mut Ui,

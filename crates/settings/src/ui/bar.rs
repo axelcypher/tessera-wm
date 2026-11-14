@@ -180,16 +180,120 @@ pub(crate) fn new_widget(name: &str, kind: WidgetKind) -> Table {
     t
 }
 
+/// The types the "New widget" row offers (the schema's `type` values) with their documentation.
+fn new_widget_kinds(ctx: &Ctx<'_>) -> Vec<(String, Option<String>)> {
+    let schema = ctx.doc.schema_arc();
+    let kinds = schema.node_at(&KeyPath::parse("bar.widgets.x.type"), None).map(|n| generic::enum_options(ctx, n));
+    kinds.unwrap_or_default()
+}
+
+/// The text of a widget type in the "New widget" list: its name and what it shows
+/// ("lyrics — the sung line of the playing song").
+pub(crate) fn kind_text(kind: &str) -> String {
+    match WidgetKind::from_name(kind) {
+        Some(k) => format!("{kind} — {}", choices::bar_kind_summary(k)),
+        None => kind.to_owned(),
+    }
+}
+
+/// Whether a new widget may not be called `name`: a widget of that name is defined
+/// (`[bar.widgets.<name>]`) or in a section of the bar or of a `[[bar.overrides]]` entry (a
+/// built-in widget needs no table to be in the bar).
+pub(crate) fn name_taken(ctx: &Ctx<'_>, name: &str) -> bool {
+    if ctx.doc.effective_value(&KeyPath::parse("bar.widgets").key(name)).is_some() {
+        return true;
+    }
+    let is_name = |v: &Value| v.as_str() == Some(name);
+    let overrides = ctx.value(&KeyPath::parse("bar.overrides")).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    placed_widgets(ctx).iter().any(|n| n == name)
+        || overrides.iter().any(|o| {
+            SECTIONS.iter().any(|(key, _)| o.get(*key).and_then(Value::as_array).is_some_and(|a| a.iter().any(is_name)))
+        })
+}
+
+/// A name for a new widget of `kind`: the kind's own name while it is not taken
+/// ([`name_taken`]), else the first free one of `<kind>2`, `<kind>3`, …
+pub(crate) fn free_name(ctx: &Ctx<'_>, kind: WidgetKind) -> String {
+    std::iter::once(kind.name().to_owned())
+        .chain((2..).map(|n| format!("{}{n}", kind.name())))
+        .find(|name| !name_taken(ctx, name))
+        .unwrap_or_default()
+}
+
+/// The widgets in the left, center and right sections of the bar.
+fn placed_widgets(ctx: &Ctx<'_>) -> Vec<String> {
+    SECTIONS
+        .iter()
+        .flat_map(|(key, _)| ctx.doc.own_items(&KeyPath::parse("bar").key(*key)))
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The kind of the widget `name` (its `type`, or the built-in kind of its name).
+fn kind_of(ctx: &Ctx<'_>, name: &str) -> Option<WidgetKind> {
+    let table = ctx.value(&KeyPath::parse("bar.widgets").key(name)).and_then(|v| v.as_table().cloned());
+    choices::bar_widget_kind(name, table.as_ref())
+}
+
+/// Defines the widget `name` of `kind` (unless it is defined already), places it at the end of
+/// `section` and selects it: one undo step.
+pub(crate) fn add_widget(ctx: &mut Ctx<'_>, name: &str, kind: WidgetKind, section: &str) {
+    let path = KeyPath::parse("bar.widgets").key(name);
+    ctx.doc.end_edit();
+    let mark = ctx.doc.undo_mark();
+    if ctx.doc.effective_value(&path).is_none() {
+        ctx.set(&path, Value::Table(new_widget(name, kind)));
+    }
+    let target = KeyPath::parse("bar").key(section);
+    let len = ctx.doc.own_items(&target).len();
+    ctx.insert(&target, len, Value::String(name.to_owned()));
+    ctx.doc.join_since(mark);
+    ctx.doc.end_edit();
+    ctx.state.bar_widget = Some(name.to_owned());
+}
+
+/// **Add lyrics**: places a lyrics widget in the center section: one that is defined but not in
+/// the bar, else a new `[bar.widgets.lyrics]` (or `lyrics2`, … when that name is taken).
+pub(crate) fn add_lyrics(ctx: &mut Ctx<'_>) {
+    let placed = placed_widgets(ctx);
+    let defined: Vec<String> = ctx
+        .value(&KeyPath::parse("bar.widgets"))
+        .and_then(|v| v.as_table().map(|t| t.keys().cloned().collect()))
+        .unwrap_or_default();
+    let unplaced = defined.into_iter().find(|n| !placed.contains(n) && kind_of(ctx, n) == Some(WidgetKind::Lyrics));
+    let name = unplaced.unwrap_or_else(|| free_name(ctx, WidgetKind::Lyrics));
+    add_widget(ctx, &name, WidgetKind::Lyrics, "center");
+}
+
+/// The quick way to the lyrics widget (new in 0.3.0, easy to miss in the list of types): shown
+/// while no lyrics widget is in the bar.
+fn quick_add(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    let has_lyrics = placed_widgets(ctx).iter().any(|n| kind_of(ctx, n) == Some(WidgetKind::Lyrics));
+    let locked = ctx.locked(&KeyPath::parse("bar.widgets")) || ctx.locked(&KeyPath::parse("bar.center"));
+    if has_lyrics || locked {
+        return;
+    }
+    ui.horizontal(|ui| {
+        let hint = "Defines a lyrics widget and places it in the center section; its options appear below.";
+        if ui.button(format!("{} lyrics", s::ADD)).on_hover_text(hint).clicked() {
+            add_lyrics(ctx);
+        }
+        widgets::help_line(
+            ui,
+            "The sung line of the playing song, from synchronized lyrics (local .lrc files or LRCLIB).",
+        );
+    });
+}
+
 /// The "New widget" row: a name, the kind (e.g. a second clock `clock2` of type `clock`) and
-/// **Add**, which defines the widget and places it in the right section.
+/// **Add**, which defines the widget and places it in the right section. Choosing a kind while
+/// the name is empty (or still the one suggested for the previous kind) suggests a free name.
 fn new_widget_row(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let widgets_path = KeyPath::parse("bar.widgets");
     if ctx.locked(&widgets_path) {
         return;
     }
-    let schema = ctx.doc.schema_arc();
-    let kinds = schema.node_at(&KeyPath::parse("bar.widgets.x.type"), None).map(|n| generic::enum_options(ctx, n));
-    let kinds = kinds.unwrap_or_default();
+    let kinds = new_widget_kinds(ctx);
     ui.horizontal(|ui| {
         ui.strong("New widget:");
         let name = ctx.state.new_keys.entry(widgets_path.clone()).or_default();
@@ -197,24 +301,38 @@ fn new_widget_row(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         let name = name.trim().to_owned();
         let chosen = ctx.state.new_keys.get(&new_kind_key()).cloned().unwrap_or_else(|| "custom".to_owned());
         ui.label("of type");
+        let mut picked: Option<String> = None;
         widgets::combo("new-widget-type").selected_text(&chosen).width(150.0).show_ui(ui, |ui| {
+            // The list is wider than the box: every entry says what the widget shows.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             for (kind, description) in &kinds {
-                let resp = ui.selectable_label(*kind == chosen, kind);
+                let resp = ui.selectable_label(*kind == chosen, kind_text(kind));
                 let resp = match description {
                     Some(d) => resp.on_hover_text(d),
                     None => resp,
                 };
                 if resp.clicked() {
-                    ctx.state.new_keys.insert(new_kind_key(), kind.clone());
+                    picked = Some(kind.clone());
                 }
             }
         });
+        if let Some(picked) = picked {
+            let suggested = WidgetKind::from_name(&chosen).map(|k| free_name(ctx, k));
+            if let Some(kind) = WidgetKind::from_name(&picked)
+                && (name.is_empty() || suggested.as_deref() == Some(name.as_str()))
+            {
+                ctx.state.new_keys.insert(widgets_path.clone(), free_name(ctx, kind));
+            }
+            ctx.state.new_keys.insert(new_kind_key(), picked);
+        }
+        let name = ctx.state.new_keys.get(&widgets_path).map(|n| n.trim().to_owned()).unwrap_or_default();
+        let chosen = ctx.state.new_keys.get(&new_kind_key()).cloned().unwrap_or(chosen);
         let kind = WidgetKind::from_name(&chosen);
-        let exists = ctx.doc.effective_value(&widgets_path.key(name.clone())).is_some();
+        let exists = name_taken(ctx, &name);
         let reason = if name.is_empty() {
             Some("Type a name for the widget.")
         } else if exists {
-            Some("A widget of this name is defined already.")
+            Some("A widget of this name is defined or in the bar already.")
         } else {
             None
         };
@@ -222,16 +340,11 @@ fn new_widget_row(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         if button.on_disabled_hover_text(reason.unwrap_or_default()).clicked()
             && let Some(kind) = kind
         {
-            ctx.doc.end_edit();
-            ctx.set(&widgets_path.key(name.clone()), Value::Table(new_widget(&name, kind)));
-            let right = KeyPath::parse("bar.right");
-            let len = ctx.doc.own_items(&right).len();
-            ctx.insert(&right, len, Value::String(name.clone()));
-            ctx.doc.end_edit();
-            ctx.state.bar_widget = Some(name);
+            add_widget(ctx, &name, kind, "right");
             ctx.state.new_keys.remove(&widgets_path);
         }
     });
+    quick_add(ui, ctx);
 }
 
 /// An action of the "⋯" menu of the selected widget.
@@ -273,7 +386,11 @@ fn widget_options(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             "Type: {kind_text}. Only the options of this type are shown; empty options use the widget's defaults."
         ),
     );
-    let skip: Vec<&str> = GESTURES.iter().map(|(k, _)| *k).collect();
+    let mut skip: Vec<&str> = GESTURES.iter().map(|(k, _)| *k).collect();
+    if kind == Some(WidgetKind::Lyrics) {
+        lyrics_options(ui, ctx, &wp);
+        skip.extend(LYRICS_KEYS);
+    }
     generic::section(ui, ctx, &wp, &skip);
     ui.add_space(theme::GAP_M);
     ui.label(RichText::new("Mouse actions").strong());
@@ -283,6 +400,104 @@ fn widget_options(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             let description = ctx.doc.schema_arc().node_at(&p, None).and_then(|n| n.description().map(str::to_owned));
             widgets::row(ui, ctx, &p, label, description.as_deref(), |ui, ctx| action_editor(ui, ctx, &p, kind));
         }
+    });
+}
+
+/// The options of a lyrics widget, edited by [`lyrics_options`].
+const LYRICS_KEYS: [&str; 5] = ["offset_ms", "online", "lyrics_dir", "reveal", "fallback"];
+
+/// The options of a lyrics widget (`offset_ms`, `online`, `lyrics_dir`, `reveal`, `fallback`)
+/// in a group of their own, with what the widget shows when.
+fn lyrics_options(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath) {
+    ui.add_space(theme::GAP_M);
+    ui.label(RichText::new("Lyrics").strong());
+    widgets::hint(
+        ui,
+        "Shows the current line while a song with synchronized lyrics plays, word by word as it is sung; \
+         for other songs artist and title (see Without lyrics). Hidden while nothing plays.",
+    );
+    let text = |ctx: &Ctx<'_>, key: &str| ctx.value(&wp.key(key)).and_then(|v| v.as_str().map(str::to_owned));
+    widgets::grid(ui, (wp, "lyrics"), |ui| {
+        let p = wp.key("offset_ms");
+        let (lo, hi) = tessera_config::bar::LYRICS_OFFSET_RANGE;
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &p,
+            "Offset",
+            Some("Positive: the words come later; negative: earlier."),
+            Some("For players whose reported position is ahead of or behind what you hear (−10000 to 10000 ms)."),
+            |ui, ctx| {
+                let current = ctx.value(&p).and_then(|v| v.as_integer()).unwrap_or(0);
+                let mut v = current;
+                let slider = egui::Slider::new(&mut v, i64::from(lo)..=i64::from(hi))
+                    .clamping(egui::SliderClamping::Edits)
+                    .suffix(" ms");
+                let resp = widgets::add_value(ui, widgets::is_unset(ctx, &p), slider);
+                if resp.changed() && v != current {
+                    ctx.set(&p, Value::Integer(v));
+                }
+                if resp.drag_stopped() || resp.lost_focus() {
+                    ctx.doc.end_edit();
+                }
+            },
+        );
+        let p = wp.key("online");
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &p,
+            "Look up online (LRCLIB)",
+            Some("Sends the title, artist, album and length of the playing track to lrclib.net."),
+            Some("Asked only when no local file and no cached copy has the lyrics; off: nothing is sent."),
+            |ui, ctx| {
+                let on = ctx.value(&p).and_then(|v| v.as_bool()).unwrap_or(true);
+                widgets::edit_bool(ui, ctx, &p, on);
+            },
+        );
+        let p = wp.key("lyrics_dir");
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &p,
+            "Lyrics folder",
+            Some("Your own .lrc files (Artist - Title.lrc or Title.lrc); they win over LRCLIB."),
+            Some("An absolute path; subfolders are not searched."),
+            |ui, ctx| {
+                let current = text(ctx, "lyrics_dir").unwrap_or_default();
+                widgets::edit_string(ui, ctx, &p, &current, "e.g. D:\\Music\\Lyrics");
+            },
+        );
+        let p = wp.key("reveal");
+        widgets::row(ui, ctx, &p, "Reveal", Some("How a line appears."), |ui, ctx| {
+            let current = text(ctx, "reveal").unwrap_or_else(|| "word".to_owned());
+            widgets::edit_choice(
+                ui,
+                ctx,
+                &p,
+                &current,
+                &[("word", "word by word as it is sung"), ("line", "each line whole")],
+            );
+        });
+        let p = wp.key("fallback");
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &p,
+            "Without lyrics",
+            Some("While a song has no synchronized lyrics, they are looked up or cannot be fetched."),
+            None,
+            |ui, ctx| {
+                let current = text(ctx, "fallback").unwrap_or_else(|| "title".to_owned());
+                widgets::edit_choice(
+                    ui,
+                    ctx,
+                    &p,
+                    &current,
+                    &[("title", "artist and title, muted"), ("hide", "nothing (hidden)")],
+                );
+            },
+        );
     });
 }
 
@@ -447,7 +662,7 @@ mod tests {
 
     use super::*;
     use crate::document::Document;
-    use crate::ui::test_support::{doc, show};
+    use crate::ui::test_support::{click, doc, drawn_texts, render, show, shows};
     use crate::ui::widgets::{Live, UiState};
 
     fn live_with_monitors(n: usize) -> Live {
@@ -537,5 +752,217 @@ mod tests {
         assert!(!d.is_dirty(), "rendering changes nothing; menu stays until removed");
         assert_eq!(new_widget("clock2", WidgetKind::Clock).get("type").and_then(Value::as_str), Some("clock"));
         assert!(new_widget("clock", WidgetKind::Clock).is_empty(), "a built-in name needs no type");
+    }
+
+    /// A frame of the bar page with `events`: the drawn texts with their rectangles.
+    fn page_frame(
+        c: &egui::Context,
+        events: Vec<egui::Event>,
+        d: &mut Document,
+        state: &mut UiState,
+    ) -> Vec<(String, egui::Rect)> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 4000.0))),
+            events,
+            ..egui::RawInput::default()
+        };
+        let live = Live::default();
+        let out = c.run(input, |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                let mut ctx = Ctx { doc: &mut *d, state: &mut *state, live: &live };
+                page(ui, &mut ctx);
+            });
+        });
+        drawn_texts(&out).into_iter().map(|(t, _, r)| (t, r)).collect()
+    }
+
+    /// The lyrics widget is offered with what it shows: in the types of the "New widget" row and
+    /// in the widgets each section can add.
+    #[test]
+    fn lyrics_are_listed_with_what_they_show() {
+        let mut d = doc("");
+        let mut state = UiState::default();
+        let live = Live::default();
+        let ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        let kinds = new_widget_kinds(&ctx);
+        assert!(kinds.iter().any(|(k, _)| k == "lyrics"), "{kinds:?}");
+        assert!(kinds.iter().all(|(k, _)| kind_text(k).len() > k.len() + 3), "every type says what it shows");
+        assert_eq!(kind_text("lyrics"), "lyrics — the sung line of the playing song");
+        let available = available_widgets(&ctx);
+        let lyrics = available.items.iter().find(|c| c.label == "lyrics").unwrap();
+        assert!(lyrics.hint.as_deref().is_some_and(|h| h.contains("the sung line")), "{:?}", lyrics.hint);
+        // Choosing a type suggests its name, or the next free one.
+        assert_eq!(free_name(&ctx, WidgetKind::Lyrics), "lyrics");
+        let mut taken = doc("[bar.widgets.lyrics]\ntype = \"clock\"\n[bar.widgets.lyrics2]\n");
+        let ctx = Ctx { doc: &mut taken, state: &mut state, live: &live };
+        assert_eq!(free_name(&ctx, WidgetKind::Lyrics), "lyrics3");
+    }
+
+    /// **Add lyrics** defines `[bar.widgets.lyrics]` and places it in the center section, then
+    /// shows its options; with a lyrics widget in the bar it is not offered.
+    #[test]
+    fn lyrics_are_one_click_away() {
+        let mut d = doc("[bar]\ncenter = [\"title\"]\nright = [\"clock\"]\n");
+        let mut state = UiState::default();
+        let c = egui::Context::default();
+        theme::install(&c);
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = page_frame(&c, Vec::new(), &mut d, &mut state);
+        }
+        let add = format!("{} lyrics", s::ADD);
+        let at = texts.iter().find(|(t, _)| *t == add).map(|(_, r)| r.center()).unwrap();
+        for events in click(at) {
+            page_frame(&c, events, &mut d, &mut state);
+        }
+        let center = d.user_value(&KeyPath::parse("bar.center")).cloned();
+        assert_eq!(center, Some(Value::Array(vec![s("title"), s("lyrics")])));
+        assert!(d.user_value(&KeyPath::parse("bar.widgets.lyrics")).is_some_and(Value::is_table));
+        assert_eq!(state.bar_widget.as_deref(), Some("lyrics"));
+        let texts: Vec<String> = page_frame(&c, Vec::new(), &mut d, &mut state).into_iter().map(|(t, _)| t).collect();
+        assert!(!shows(&texts, &add), "offered only while no lyrics widget is in the bar");
+        assert!(shows(&texts, "Look up online (LRCLIB)"), "{texts:?}");
+
+        // A lyrics widget that is defined but not in the bar is placed; a taken name is avoided.
+        let live = Live::default();
+        let mut d = doc("[bar]\ncenter = []\n[bar.widgets.words]\ntype = \"lyrics\"\n");
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        add_lyrics(&mut ctx);
+        assert_eq!(ctx.doc.user_value(&KeyPath::parse("bar.center")).cloned(), Some(Value::Array(vec![s("words")])));
+        let mut d = doc("[bar.widgets.lyrics]\ntype = \"clock\"\n[bar]\ncenter = [\"lyrics\"]\n");
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        add_lyrics(&mut ctx);
+        let kind = ctx.doc.user_value(&KeyPath::parse("bar.widgets.lyrics2.type")).cloned();
+        assert_eq!(kind, Some(s("lyrics")));
+        let center = ctx.doc.user_value(&KeyPath::parse("bar.center")).cloned();
+        assert_eq!(center, Some(Value::Array(vec![s("lyrics"), s("lyrics2")])));
+    }
+
+    /// The options of a lyrics widget have a group of their own with readable choices; the
+    /// generic rows of these keys are not shown as well, and showing them changes nothing.
+    #[test]
+    fn lyrics_options_read_well() {
+        let mut d = doc("[bar.widgets.lyrics]\nfallback = \"hide\"\n[bar]\ncenter = [\"lyrics\"]\n");
+        let mut state = UiState { bar_widget: Some("lyrics".into()), ..UiState::default() };
+        let texts = render(&mut d, &mut state, &Live::default(), page);
+        for shown in [
+            "Offset",
+            "Look up online (LRCLIB)",
+            "Sends the title, artist, album and length of the playing track to lrclib.net.",
+            "Lyrics folder",
+            "Reveal",
+            "word by word as it is sung",
+            "Without lyrics",
+            "nothing (hidden)",
+        ] {
+            assert!(shows(&texts, shown), "{shown}: {texts:?}");
+        }
+        for generic in ["Offset ms", "Lyrics dir", "Fallback"] {
+            assert!(!shows(&texts, generic), "{generic} is not shown twice");
+        }
+        assert!(!shows(&texts, &format!("{} lyrics", s::ADD)));
+        assert!(!d.is_dirty(), "rendering changes nothing");
+        let mut d = doc("[bar.widgets.lyrics]\n");
+        let texts = render(&mut d, &mut state, &Live::default(), page);
+        assert!(shows(&texts, "artist and title, muted"), "the default fallback: {texts:?}");
+    }
+
+    /// P6v14-N1: a built-in widget in the bar takes its name although it has no table: in the
+    /// default sections `clock` is in the center, so a new clock is `clock2`, and **Add** refuses
+    /// a name that is in a section of the bar or of an override.
+    #[test]
+    fn placed_builtins_take_their_name() {
+        let live = Live::default();
+        let mut state = UiState::default();
+        let mut d = doc("");
+        let ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        assert_eq!(free_name(&ctx, WidgetKind::Clock), "clock2", "`clock` is in the center section already");
+        assert!(name_taken(&ctx, "clock") && !name_taken(&ctx, "uptime"));
+        let mut d = doc("[[bar.overrides]]\nmonitors = \"primary\"\nright = [\"uptime\"]\n");
+        let ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        assert!(name_taken(&ctx, "uptime"), "in the right section of an override");
+        assert_eq!(free_name(&ctx, WidgetKind::Uptime), "uptime2");
+    }
+
+    /// P6v14-N2: **Add lyrics** (and **Add** of the "New widget" row, the same code) is one undo
+    /// step: one undo removes the table and the placement.
+    #[test]
+    fn adding_a_widget_is_one_undo_step() {
+        let live = Live::default();
+        let mut state = UiState::default();
+        let mut d = doc("[bar]\ncenter = [\"title\"]\n");
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        add_lyrics(&mut ctx);
+        assert!(d.user_value(&KeyPath::parse("bar.widgets.lyrics")).is_some());
+        assert!(d.undo());
+        assert!(d.user_value(&KeyPath::parse("bar.widgets.lyrics")).is_none());
+        assert_eq!(d.user_value(&KeyPath::parse("bar.center")).cloned(), Some(Value::Array(vec![s("title")])));
+        assert!(!d.is_dirty() && !d.undo());
+
+        // With the default sections the default center widget stays and the lyrics follow it.
+        let mut d = doc("");
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        add_lyrics(&mut ctx);
+        assert_eq!(
+            d.user_value(&KeyPath::parse("bar.center")).cloned(),
+            Some(Value::Array(vec![s("clock"), s("lyrics")]))
+        );
+
+        // An unplaced lyrics widget keeps its name and options; placing it alone is one step.
+        let mut d = doc("[bar]\ncenter = []\n[bar.widgets.words]\ntype = \"lyrics\"\noffset_ms = 300\n");
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        add_lyrics(&mut ctx);
+        assert!(d.user_value(&KeyPath::parse("bar.widgets.lyrics")).is_none());
+        assert_eq!(d.user_value(&KeyPath::parse("bar.widgets.words.offset_ms")).cloned(), Some(Value::Integer(300)));
+        assert!(d.undo() && !d.is_dirty());
+    }
+
+    /// Picking a type in the "New widget" row suggests a free name while the name is empty or
+    /// still the suggestion; a typed name stays.
+    #[test]
+    fn picking_a_type_suggests_a_name() {
+        let mut d = doc("");
+        let mut state = UiState::default();
+        let c = egui::Context::default();
+        theme::install(&c);
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = page_frame(&c, Vec::new(), &mut d, &mut state);
+        }
+        let mut pick = |texts: &mut Vec<(String, egui::Rect)>, entry: &str, state: &mut UiState| {
+            // The type box is the one right of "of type".
+            let label = texts.iter().find(|(t, _)| t == "of type").map(|(_, r)| *r).unwrap();
+            let current = state.new_keys.get(&new_kind_key()).cloned().unwrap_or_else(|| "custom".into());
+            let combo = texts
+                .iter()
+                .find(|(t, r)| {
+                    *t == current && r.left() > label.right() && (r.center().y - label.center().y).abs() < 8.0
+                })
+                .map(|(_, r)| r.center())
+                .unwrap();
+            for events in click(combo) {
+                page_frame(&c, events, &mut d, state);
+            }
+            let open = page_frame(&c, Vec::new(), &mut d, state);
+            let item = open
+                .iter()
+                .find(|(t, _)| t == entry)
+                .map(|(_, r)| r.center())
+                .unwrap_or_else(|| panic!("{entry}: {open:?}"));
+            for events in click(item) {
+                page_frame(&c, events, &mut d, state);
+            }
+            *texts = page_frame(&c, Vec::new(), &mut d, state);
+        };
+        let name = |state: &UiState| state.new_keys.get(&KeyPath::parse("bar.widgets")).cloned();
+        pick(&mut texts, "clock — time and date", &mut state);
+        assert_eq!(name(&state).as_deref(), Some("clock2"), "`clock` is in the center already");
+        assert_eq!(state.new_keys.get(&new_kind_key()).map(String::as_str), Some("clock"));
+        pick(&mut texts, "layout — the layout of the focused workspace", &mut state);
+        assert_eq!(name(&state).as_deref(), Some("layout2"), "the suggestion follows the type");
+        state.new_keys.insert(KeyPath::parse("bar.widgets"), "words".into());
+        pick(&mut texts, "clock — time and date", &mut state);
+        assert_eq!(name(&state).as_deref(), Some("words"), "a typed name stays");
+        assert!(!d.is_dirty(), "picking changes nothing");
     }
 }
