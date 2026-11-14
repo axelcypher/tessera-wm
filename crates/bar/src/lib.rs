@@ -30,7 +30,7 @@
 //! | [`shell`] | AppBar re-query, topmost and fullscreen decisions, pausing while nobody can see the bar |
 //! | [`connection`] | daemon connection status and its (de-duplicated) log lines |
 //! | [`media`] | media requests, coalescing of session events, session identity |
-//! | [`lyrics`] | synchronized lyrics: LRC parsing and word timing, LRCLIB requests, the cache, the playback clock |
+//! | [`lyrics`] | synchronized lyrics (the `tessera-lyrics` crate, shared with the wallpaper widget): LRC parsing and word timing, LRCLIB requests, the cache, the playback clock |
 //! | [`cmdline`] | quoting and program resolution of custom commands |
 //! | [`popup`] | the calendar and slider popups: their drawing operations and clickable areas |
 //! | [`power`] | the entries of the power menu and how the machine sleeps |
@@ -100,7 +100,7 @@ pub mod connection;
 pub mod format;
 pub mod input;
 pub mod layout;
-pub mod lyrics;
+pub use tessera_lyrics as lyrics;
 pub mod mailbox;
 pub mod media;
 pub mod metrics;

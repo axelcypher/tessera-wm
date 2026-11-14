@@ -149,6 +149,7 @@ icon into every program with `rc.exe` of the Windows SDK, which the MSVC toolcha
 | `crates/daemon` | `tessera.exe` |
 | `crates/cli` | `tesserac.exe` |
 | `crates/bar`, `crates/fx`, `crates/rgb`, `crates/settings` | Status bar, wallpapers/RGB service, RGB device backends, settings application |
+| `crates/lyrics` | Synchronized lyrics for the bar and the wallpaper widget: LRC parsing, LRCLIB, the cache, the media session reader, a small HTTPS client |
 | `crates/build` | Build script helper: the Windows version resource and icon of the programs |
 
 ## Changes, security, license

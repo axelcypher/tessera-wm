@@ -1,10 +1,21 @@
-//! The lyrics widget's logic, platform independent: which lyrics belong to the playing track,
-//! where the playback is between two readings of the media session, and which words of which
-//! line are visible.
+//! # tessera-lyrics
 //!
-//! The lyrics thread of the Windows layer reads the current media session (title, artist,
-//! album, length, position, playing or not) a few times per second and hands each reading to
-//! the [`Engine`] as a [`Snapshot`]. The engine
+//! Synchronized lyrics for the `lyrics` widget of the bar (`tessera-bar`) and the `lyrics`
+//! wallpaper widget (`tessera-fx`): which lyrics belong to the playing track, where the playback
+//! is between two readings of the media session, and which words of which line are visible.
+//!
+//! | Module | Contents |
+//! |---|---|
+//! | this one | the [`Engine`], its [`Clock`] and what it produces ([`LyricsInfo`]) |
+//! | [`lrc`] | LRC parsing, word timing and what is shown at a position |
+//! | [`lrclib`] | LRCLIB requests and the reading of the answers |
+//! | [`store`] | local `.lrc` files and the cache in `%LOCALAPPDATA%\Tessera\lyrics` |
+//! | [`https`] | percent encoding and (on Windows) a small HTTPS GET client over WinHTTP |
+//! | `source` (Windows) | [`LyricsThread`]: the media session reader thread and LRCLIB requests |
+//!
+//! The lyrics thread reads the current media session (title, artist, album, length, position,
+//! playing or not) a few times per second and hands each reading to the [`Engine`] as a
+//! [`Snapshot`]. The engine
 //!
 //! * keeps a [`Clock`] that runs on between readings at the playback rate and only follows a
 //!   reading when it differs by more than [`JUMP_MS`] (a seek, a skip, a stall), so the words
@@ -20,15 +31,21 @@
 //! Each step gets the time from the caller, which makes everything testable with a fake
 //! media session, a fake store and a fake clock.
 
+#![warn(missing_docs)]
+
+pub mod https;
 pub mod lrc;
 pub mod lrclib;
+#[cfg(windows)]
+mod source;
 pub mod store;
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tessera_config::bar::WidgetConfig;
+#[cfg(windows)]
+pub use self::source::{LyricsSink, LyricsThread, SourceOptions};
 
 use self::lrc::{Lyrics, Shown};
 use self::lrclib::Outcome;
@@ -98,14 +115,35 @@ pub struct LyricsQuery {
 }
 
 impl LyricsQuery {
-    /// The query of a widget's configuration.
+    /// The query of a widget's settings, unset ones at their defaults: `offset_ms` (0, clamped
+    /// to [`tessera_config::bar::LYRICS_OFFSET_RANGE`]), `lyrics_dir` (none; blank counts as
+    /// none) and `online` (`true`).
     #[must_use]
-    pub fn of(cfg: &WidgetConfig) -> Self {
+    pub fn new(offset_ms: Option<i32>, lyrics_dir: Option<&str>, online: Option<bool>) -> Self {
         let (lo, hi) = tessera_config::bar::LYRICS_OFFSET_RANGE;
         Self {
-            offset_ms: cfg.offset_ms.unwrap_or(0).clamp(lo, hi),
-            dir: cfg.lyrics_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(str::to_owned),
-            online: cfg.online.unwrap_or(true),
+            offset_ms: offset_ms.unwrap_or(0).clamp(lo, hi),
+            dir: lyrics_dir.map(str::trim).filter(|d| !d.is_empty()).map(str::to_owned),
+            online: online.unwrap_or(true),
+        }
+    }
+}
+
+/// What the lyrics thread produces: one [`LyricsInfo`] per distinct query, reading the media
+/// session every `interval`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LyricsPlan {
+    /// How often the media session is read while a track plays.
+    pub interval: Duration,
+    /// The distinct queries of the lyrics widgets, sorted.
+    pub queries: Vec<LyricsQuery>,
+}
+
+impl LyricsPlan {
+    /// Adds a query unless the plan has it already (keeps the queries sorted).
+    pub fn add(&mut self, query: LyricsQuery) {
+        if let Err(i) = self.queries.binary_search(&query) {
+            self.queries.insert(i, query);
         }
     }
 }
@@ -705,7 +743,7 @@ mod tests {
         assert_eq!(info(&e, t0).status, LyricsStatus::Missing);
         // A local file wins over the cache, and an online widget with one needs no request.
         store.store(&track("Local"), &Cached::Missing);
-        let mut e = Engine::new(vec![LyricsQuery { online: true, ..LyricsQuery::of(&WidgetConfig::default()) }]);
+        let mut e = Engine::new(vec![LyricsQuery::new(None, None, None)]);
         e.set_queries(vec![LyricsQuery { online: true, dir: Some("C:/lrc".into()), offset_ms: 0 }], &store);
         assert_eq!(e.observe(&playing("Local", 1_000), t0, &store), None);
         assert_eq!(info(&e, t0).line, "From a file");
@@ -722,16 +760,18 @@ mod tests {
     }
 
     #[test]
-    fn queries_from_the_configuration() {
-        let q = LyricsQuery::of(&WidgetConfig::default());
-        assert_eq!(q, LyricsQuery { offset_ms: 0, dir: None, online: true });
-        let cfg = WidgetConfig {
-            offset_ms: Some(99_999),
-            lyrics_dir: Some("  ".into()),
-            online: Some(false),
-            ..WidgetConfig::default()
-        };
-        assert_eq!(LyricsQuery::of(&cfg), LyricsQuery { offset_ms: 10_000, dir: None, online: false });
+    fn queries_from_settings() {
+        assert_eq!(LyricsQuery::new(None, None, None), LyricsQuery { offset_ms: 0, dir: None, online: true });
+        assert_eq!(
+            LyricsQuery::new(Some(99_999), Some("  "), Some(false)),
+            LyricsQuery { offset_ms: 10_000, dir: None, online: false }
+        );
+        assert_eq!(LyricsQuery::new(Some(-99_999), Some(" D:/Lyrics "), None).dir.as_deref(), Some("D:/Lyrics"));
+        let mut plan = LyricsPlan { interval: Duration::from_millis(500), queries: Vec::new() };
+        plan.add(LyricsQuery::new(Some(5), None, None));
+        plan.add(LyricsQuery::new(None, None, None));
+        plan.add(LyricsQuery::new(Some(5), None, None));
+        assert_eq!(plan.queries, [LyricsQuery::new(None, None, None), LyricsQuery::new(Some(5), None, None)]);
     }
 
     /// P4v9-N1: absurd rates from a buggy player are clamped instead of panicking.

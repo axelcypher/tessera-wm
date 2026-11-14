@@ -39,7 +39,6 @@ use super::audio::{Audio, AudioCmd, Flow};
 use super::bar::Bar;
 use super::gfx::{self, Device, Factories, Fonts};
 use super::ipc::{self, CommandSender};
-use super::lyrics::{Lyrics, LyricsCmd};
 use super::mailbox::{self, Mailbox, WM_APP_MAILBOX};
 use super::media::{Media, MediaCmd};
 use super::poller::{Poller, PollerMsg};
@@ -157,7 +156,7 @@ pub(crate) struct App {
     pollers: Vec<(PollJob, Poller)>,
     audio: Option<Audio>,
     media: Option<Media>,
-    lyrics: Option<Lyrics>,
+    lyrics: Option<tessera_lyrics::LyricsThread>,
     commands: Option<CommandSender>,
     /// The window list of the taskbar (while a taskbar is placed).
     tasks: Option<Tasks>,
@@ -618,7 +617,7 @@ impl App {
             media.pause(!active);
         }
         if let Some(lyrics) = &self.lyrics {
-            lyrics.send(LyricsCmd::Pause(!active));
+            lyrics.pause(!active);
         }
     }
 
@@ -848,13 +847,15 @@ impl App {
                 match &self.lyrics {
                     Some(thread) => {
                         if self.plan.lyrics.as_ref() != Some(lyrics) {
-                            thread.send(LyricsCmd::Plan(lyrics.clone()));
+                            thread.plan(lyrics.clone());
                         }
                     }
-                    None => match Lyrics::spawn(Arc::clone(&self.mailbox), lyrics.clone(), !self.activity.active()) {
-                        Ok(l) => self.lyrics = Some(l),
-                        Err(e) => tracing::error!("cannot start the lyrics thread: {e}"),
-                    },
+                    None => {
+                        match super::lyrics::spawn(Arc::clone(&self.mailbox), lyrics.clone(), !self.activity.active()) {
+                            Ok(l) => self.lyrics = Some(l),
+                            Err(e) => tracing::error!("cannot start the lyrics thread: {e}"),
+                        }
+                    }
                 }
             }
             None => {

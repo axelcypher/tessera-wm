@@ -548,7 +548,7 @@ impl Widget {
             state_formats,
             tooltip,
             weather: (kind == WidgetKind::Weather).then(|| sources::weather_query(&config)).flatten(),
-            lyrics: (kind == WidgetKind::Lyrics).then(|| LyricsQuery::of(&config)),
+            lyrics: (kind == WidgetKind::Lyrics).then(|| crate::sources::lyrics_query(&config)),
             config,
             alt: false,
             view: WidgetView::default(),
@@ -1996,7 +1996,7 @@ mod tests {
             }),
             lyrics: [
                 (
-                    LyricsQuery::of(&WidgetConfig::default()),
+                    LyricsQuery::new(None, None, None),
                     lyrics_info(LyricsStatus::Ready {
                         source: crate::lyrics::LyricsSource::Lrclib,
                         estimated: false,
@@ -2004,7 +2004,7 @@ mod tests {
                     }),
                 ),
                 (
-                    LyricsQuery { dir: Some("missing".into()), ..LyricsQuery::of(&WidgetConfig::default()) },
+                    LyricsQuery { dir: Some("missing".into()), ..LyricsQuery::new(None, None, None) },
                     lyrics_info(LyricsStatus::Missing),
                 ),
             ]

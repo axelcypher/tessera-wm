@@ -22,6 +22,7 @@ tessera-core.workspace = true
 tessera-config.workspace = true
 tessera-ipc.workspace = true
 tessera-common.workspace = true
+tessera-lyrics.workspace = true
 chrono.workspace = true
 crossbeam-channel.workspace = true
 serde_json.workspace = true
@@ -58,7 +59,6 @@ windows = { workspace = true, features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_WiFi",
-    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",

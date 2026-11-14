@@ -12,7 +12,7 @@
 use serde_json::Value;
 
 use super::Track;
-use crate::weather::url_encode;
+use crate::https::url_encode;
 
 /// The host asked.
 pub const HOST: &str = "lrclib.net";

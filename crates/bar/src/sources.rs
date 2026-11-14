@@ -128,14 +128,14 @@ pub struct SourcePlan {
     pub lyrics: Option<LyricsPlan>,
 }
 
-/// What the lyrics thread produces: one [`LyricsInfo`] per distinct query, reading the media
-/// session every `interval`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LyricsPlan {
-    /// How often the media session is read (the shortest `interval_ms` of the lyrics widgets).
-    pub interval: Duration,
-    /// The distinct queries of the lyrics widgets, sorted.
-    pub queries: Vec<LyricsQuery>,
+/// What the lyrics thread produces (`interval`: the shortest `interval_ms` of the lyrics
+/// widgets).
+pub use tessera_lyrics::LyricsPlan;
+
+/// The lyrics query of a lyrics widget's configuration.
+#[must_use]
+pub fn lyrics_query(cfg: &tessera_config::bar::WidgetConfig) -> LyricsQuery {
+    LyricsQuery::new(cfg.offset_ms, cfg.lyrics_dir.as_deref(), cfg.online)
 }
 
 /// Effective interval of a widget: `interval_ms` if configured, else the kind's default, clamped
@@ -224,10 +224,7 @@ pub fn plan_all<'a>(bars: impl IntoIterator<Item = &'a BarConfig>) -> SourcePlan
             WidgetKind::Lyrics => {
                 let lyrics = plan.lyrics.get_or_insert_with(|| LyricsPlan { interval, queries: Vec::new() });
                 lyrics.interval = lyrics.interval.min(interval);
-                let query = LyricsQuery::of(&cfg);
-                if let Err(i) = lyrics.queries.binary_search(&query) {
-                    lyrics.queries.insert(i, query);
-                }
+                lyrics.add(lyrics_query(&cfg));
             }
         }
     }

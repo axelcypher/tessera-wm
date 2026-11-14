@@ -134,18 +134,7 @@ fn e4_to_degrees(v: i32) -> f64 {
 }
 
 /// Percent-encodes a query value (everything but unreserved characters).
-#[must_use]
-pub fn url_encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() * 3);
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
+pub use tessera_lyrics::https::url_encode;
 
 /// Path and query of the forecast request (to be sent to [`FORECAST_HOST`] over HTTPS).
 #[must_use]
