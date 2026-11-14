@@ -105,6 +105,7 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v5-N1/N2) | 6 | 9.0 | **bestanden** | [phase-9-attempt-6.md](phase-9-attempt-6.md) |
 | 9 – Wallpaper-Widgets (Nachtrag, kurz: `band`, `smoothing`, `[wallpaper] audio_device`) | 7 | 8.3 | nicht bestanden | [phase-9-attempt-7.md](phase-9-attempt-7.md) |
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v7-N1 bis N4) | 8 | 8.8 | **bestanden** | [phase-9-attempt-8.md](phase-9-attempt-8.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: Lyrics als Wallpaper-Widget, gemeinsame Lyrics-Crate) | 9 | 8.9 | **bestanden** | [phase-9-attempt-9.md](phase-9-attempt-9.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
@@ -137,6 +138,11 @@ abgelegt und begründet die vergebene Note.
 
 ## Offene Punkte (Stand 15.11.2026)
 
+- **Phase 9, Nachtrag Lyrics als Wallpaper-Widget (Versuch 9):** Auf die Rückmeldung zu 0.4.0
+  („unter Look > Wallpaper > Widgets sehe ich nur Heartbeat“; gewünscht war am 12.11. ein
+  Audio-Widget fürs Wallpaper) mit 8.9 bestanden. P9v9-M1 (mittel, im Bericht als N1: Überhang
+  der Glyphen nicht im Bildrand, Gabriola/Segoe Script abgeschnitten) und P9v9-N2 bis N5 werden
+  behoben; wegen des mittleren Befunds folgt eine Nachprüfung.
 - **Phase 6, Nachtrag Lyrics-Widget auf der Wallpaper-Seite (Versuch 19):** Mit 9.0 bestanden.
   P6v19-N1 (niedrig: die Zeile „New widget“ brach nicht um, **Add widget** fiel bei schmalem
   oder vergrößertem Fenster heraus) danach behoben, nicht nachgeprüft. Die Review-Tests sind als
