@@ -336,26 +336,20 @@ impl Engine {
             // A length reported late changes nothing but the length.
             state.track.duration_ms = track.duration_ms.or(state.track.duration_ms);
         } else {
-            let remote = match store.cached(track) {
-                Some(Cached::Synced(text)) => match lrc::parse(&text) {
-                    Some(l) => Remote::Known(Found::Lyrics(Arc::new(l), LyricsSource::Cache)),
-                    None => Remote::Unknown,
-                },
-                Some(Cached::Instrumental) => Remote::Known(Found::Instrumental),
-                Some(Cached::Missing) => Remote::Known(Found::Missing),
-                None => Remote::Unknown,
-            };
+            let remote = from_cache(store, track).map_or(Remote::Unknown, Remote::Known);
             let mut state = TrackState { track: track.clone(), local: Vec::new(), remote, retry_delay: RETRY_MIN };
             load_local(&mut state, &self.queries, store);
             self.current = Some(state);
             self.clock = Clock::default();
         }
         self.clock.sync(snapshot.position_ms, snapshot.playing, snapshot.rate, now);
-        self.due_fetch(now)
+        self.due_fetch(now, store)
     }
 
-    /// The track to look up now, if any (marks the lookup as running).
-    pub fn due_fetch(&mut self, now: Instant) -> Option<Track> {
+    /// The track to look up now, if any (marks the lookup as running). Before a repeated
+    /// request the cache is read again: another program (the bar and the wallpaper service each
+    /// run a lyrics source) may have stored the answer meanwhile.
+    pub fn due_fetch(&mut self, now: Instant, store: &dyn LyricsStore) -> Option<Track> {
         let state = self.current.as_mut()?;
         let wanted = self.queries.iter().any(|q| q.online && local_of(state, q).is_none());
         let due = match state.remote {
@@ -364,6 +358,12 @@ impl Engine {
             Remote::Fetching | Remote::Known(_) => false,
         };
         if !(wanted && due) {
+            return None;
+        }
+        if matches!(state.remote, Remote::Failed { .. })
+            && let Some(found) = from_cache(store, &state.track)
+        {
+            state.remote = Remote::Known(found);
             return None;
         }
         state.remote = Remote::Fetching;
@@ -492,6 +492,15 @@ impl Engine {
             self.clock.when(self.clock.position(now) + (next? - pos), now)
         });
         words.chain(retry).min()
+    }
+}
+
+/// The cached answer for a track (`None`: none, or cached lyrics that do not parse).
+fn from_cache(store: &dyn LyricsStore, track: &Track) -> Option<Found> {
+    match store.cached(track)? {
+        Cached::Synced(text) => lrc::parse(&text).map(|l| Found::Lyrics(Arc::new(l), LyricsSource::Cache)),
+        Cached::Instrumental => Some(Found::Instrumental),
+        Cached::Missing => Some(Found::Missing),
     }
 }
 
@@ -785,6 +794,22 @@ mod tests {
         assert_eq!(c.position(t0 + Duration::from_secs(2)), 1_000 + 16_000);
         let s = 10_000_000;
         assert_eq!(reported_position_ms(0, 100 * s, 101 * s, true, f64::MIN_POSITIVE, None), 62);
+    }
+
+    /// P9v9-N2: after a failed request the cache is read again before the next one; an answer
+    /// another program stored meanwhile is used without asking LRCLIB.
+    #[test]
+    fn a_retry_uses_an_answer_another_program_cached() {
+        let store = FakeStore::default();
+        let mut e = Engine::new(vec![online()]);
+        let t0 = Instant::now();
+        assert!(e.observe(&playing("Song", 1_100), t0, &store).is_some());
+        e.fetched(&track("Song"), Err("offline".into()), t0, &store);
+        // The other program got the lyrics.
+        store.store(&track("Song"), &Cached::Synced(SONG.into()));
+        let t1 = t0 + RETRY_MIN;
+        assert_eq!(e.due_fetch(t1, &store), None, "no second request");
+        assert!(matches!(info(&e, t1).status, LyricsStatus::Ready { source: LyricsSource::Cache, .. }));
     }
 
     /// P4v9-N3: a length that appears later is the same song: no second request, no flicker.

@@ -324,7 +324,7 @@ fn run(context: &Context, rx: &Receiver<Command>, plan: LyricsPlan, paused: bool
                 }
                 // A paused or absent track is read less often; resuming shows within IDLE_READ.
                 next_read = read_at + if snapshot.track.is_some() && snapshot.playing { interval } else { IDLE_READ };
-            } else if let Some(track) = engine.due_fetch(now) {
+            } else if let Some(track) = engine.due_fetch(now, &store) {
                 spawn_fetch(context, track);
             }
             let now = Instant::now();

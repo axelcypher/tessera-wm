@@ -8,6 +8,7 @@
 //! [`MAX_CACHE_FILES`] files; the oldest go first. Deleting the folder is always safe.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::Track;
@@ -153,6 +154,17 @@ impl FileStore {
     }
 }
 
+/// A temporary file next to `path` that no other write uses: named after the process and a
+/// counter of this process (`<name>.<pid>-<n>.tmp`). Renaming it to `path` replaces an older
+/// file in one step.
+fn temp_path(path: &Path) -> PathBuf {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, Ordering::Relaxed);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}-{n}.tmp", std::process::id()));
+    path.with_file_name(name)
+}
+
 impl LyricsStore for FileStore {
     fn local(&self, dir: &Path, track: &Track) -> Option<String> {
         let wanted = local_names(track);
@@ -196,8 +208,9 @@ impl LyricsStore for FileStore {
             Cached::Missing => ("none", unix_now().to_string()),
         };
         let path = self.path(track, ext);
-        // Written to a temporary file first, so a reader never sees half a file.
-        let tmp = path.with_extension(format!("{ext}.tmp"));
+        // Written to a temporary file first, so a reader never sees half a file; the bar and the
+        // wallpaper service may store the same track at the same time (P9v9-N2).
+        let tmp = temp_path(&path);
         let result = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path));
         if let Err(e) = result {
             let _ = std::fs::remove_file(&tmp);
@@ -268,6 +281,41 @@ mod tests {
         let old = unix_now() - MISSING_RETRY_SECS - 1;
         std::fs::write(store.path(&t, "none"), old.to_string()).unwrap();
         assert_eq!(store.cached(&t), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P9v9-N2: writers of the same track (the bar and the wallpaper service, or two threads) use
+    /// temporary files of their own; the answer is complete and nothing is left behind.
+    #[test]
+    fn concurrent_writes_of_a_track_do_not_collide() {
+        let path = Path::new("C:/cache/0123456789abcdef.lrc");
+        let (a, b) = (temp_path(path), temp_path(path));
+        assert_ne!(a, b);
+        let name = a.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("0123456789abcdef.lrc.") && name.ends_with(".tmp"), "{name}");
+        assert!(name.contains(&std::process::id().to_string()), "{name}");
+
+        let dir = temp_dir("concurrent");
+        let text = format!("[00:01.00]{}", "la ".repeat(20_000));
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    let store = FileStore::new(dir.clone());
+                    for _ in 0..10 {
+                        store.store(&track(), &Cached::Synced(text.clone()));
+                    }
+                });
+            }
+        });
+        // Never half an answer (a rename that loses a race leaves the other writer's file).
+        let store = FileStore::new(dir.clone());
+        let cached = store.cached(&track());
+        assert!(cached.is_none() || cached == Some(Cached::Synced(text.clone())), "a partial answer");
+        store.store(&track(), &Cached::Synced(text.clone()));
+        assert_eq!(store.cached(&track()), Some(Cached::Synced(text)));
+        let names: Vec<String> =
+            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
