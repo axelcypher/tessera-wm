@@ -27,6 +27,9 @@ pub const LAST_LINE_MS: u64 = 6_000;
 pub const LINGER_MS: u64 = 3_000;
 /// The shortest gap shown as a music break.
 pub const BREAK_MIN_MS: u64 = 1_000;
+/// How long before the next line the last word of a line counts as over at the latest, when the
+/// line ends only where the next one starts ([`Line::over_ms`]).
+pub const OVER_LEAD_MS: u64 = 250;
 /// The longest LRC text accepted (LRCLIB's longest lyrics are a few tens of kilobytes).
 pub const MAX_LRC_BYTES: usize = 512 * 1024;
 /// The latest time stamp accepted, in minutes (a week; later ones are broken files).
@@ -69,6 +72,23 @@ impl Line {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.words.is_empty()
+    }
+
+    /// When its last word counts as over ([`crate::LyricsInfo::over`]), with the next line
+    /// starting at `next_start`: at its end, but while the line is still shown. A line that ends
+    /// only where the next one starts (an end stamp on the next line's start, which enhanced LRC
+    /// often has, or no end stamp and a short gap) is over [`OVER_LEAD_MS`] before the next line,
+    /// yet not before half of its last word's time. `None` for an empty line and when the next
+    /// line starts with the last word.
+    #[must_use]
+    pub fn over_ms(&self, next_start: Option<u64>) -> Option<u64> {
+        let last = self.words.last()?.start_ms;
+        match next_start {
+            Some(next) if self.end_ms >= next => {
+                (next > last).then(|| next.saturating_sub(OVER_LEAD_MS).max(last + (next - last) / 2))
+            }
+            _ => Some(self.end_ms),
+        }
     }
 }
 
@@ -365,7 +385,7 @@ pub enum Shown {
 }
 
 /// What is visible at `pos_ms` and when that changes next (`None`: not before the end): the next
-/// word, the end of the line's last word ([`Line::end_ms`], which [`crate::LyricsInfo::over`]
+/// word, the end of the line's last word ([`Line::over_ms`], which [`crate::LyricsInfo::over`]
 /// reports), the next line or a break.
 #[must_use]
 pub fn show(lyrics: &Lyrics, pos_ms: u64) -> (Shown, Option<u64>) {
@@ -387,7 +407,7 @@ pub fn show(lyrics: &Lyrics, pos_ms: u64) -> (Shown, Option<u64>) {
     let words = line.words.partition_point(|w| w.start_ms <= pos_ms).max(1);
     let next_word = line.words.get(words).map(|w| w.start_ms);
     let next_break = breaks.then_some(linger_end);
-    let candidates = [next_word, Some(line.end_ms), next_break, next_start];
+    let candidates = [next_word, line.over_ms(next_start), next_break, next_start];
     let next = candidates.into_iter().flatten().filter(|&t| t > pos_ms).min();
     (Shown::Line { index, words }, next)
 }
@@ -494,8 +514,30 @@ mod tests {
         assert_eq!(show(&l, 11_500), (Shown::Line { index: 0, words: 2 }, Some(12_000)));
         assert_eq!(show(&l, 12_500), (Shown::Line { index: 0, words: 3 }, Some(13_000)), "the end of the last word");
         assert_eq!(show(&l, 13_000), (Shown::Line { index: 0, words: 3 }, Some(15_000)), "next line within the linger");
+        assert_eq!(l.lines[0].over_ms(Some(15_000)), Some(13_000), "the end stamp, before the next line");
         assert_eq!(l.lines[0].sung(2), "one two");
         assert_eq!(show(&l, 15_000).0, Shown::Line { index: 1, words: 1 });
+    }
+
+    /// P9v11-N1: a line that ends only where the next one starts is over shortly before it, but
+    /// not before half of its last word's time.
+    #[test]
+    fn lines_ending_at_the_next_line_are_over_before_it() {
+        // An end stamp on the next line's start.
+        let l = parse("[00:10.00]<00:10.00>one <00:11.00>two <00:12.00>\n[00:12.00]three").unwrap();
+        assert_eq!(l.lines[0].over_ms(Some(12_000)), Some(12_000 - OVER_LEAD_MS));
+        assert_eq!(show(&l, 11_500), (Shown::Line { index: 0, words: 2 }, Some(11_750)));
+        // No end stamp and the next line 400 ms after the last word: over 200 ms after it.
+        let l = parse("[00:10.00]<00:10.00>one <00:10.50>two\n[00:10.90]three four").unwrap();
+        assert_eq!(l.lines[0].end_ms, 10_900);
+        assert_eq!(l.lines[0].over_ms(Some(10_900)), Some(10_700));
+        // The next line starts with the last word: never over; empty lines are never over.
+        let l = parse("[00:10.00]<00:10.00>one <00:10.50>two\n[00:10.50]three").unwrap();
+        assert_eq!(l.lines[0].over_ms(Some(10_500)), None);
+        assert_eq!(Line { start_ms: 0, end_ms: 0, words: Vec::new() }.over_ms(None), None);
+        // The last line: at its end.
+        let l = parse("[00:10.00]one two").unwrap();
+        assert_eq!(l.lines[0].over_ms(None), Some(l.lines[0].end_ms));
     }
 
     #[test]

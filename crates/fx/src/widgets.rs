@@ -227,6 +227,8 @@ pub struct Widgets {
     segments: Vec<[f32; 4]>,
     /// Why lyrics cannot be drawn on this surface (see [`Self::set_text_problem`]).
     text_problem: Option<String>,
+    /// The id of the last word that broke off ([`ShownText::piece`]).
+    pieces_made: u64,
 }
 
 impl Default for Widgets {
@@ -238,6 +240,7 @@ impl Default for Widgets {
             audio: true,
             segments: Vec::new(),
             text_problem: None,
+            pieces_made: 0,
         }
     }
 }
@@ -347,7 +350,9 @@ impl Widgets {
                     (Some(old), Some(new)) => new.broken && !old.broken && old.text == new.text,
                     _ => false,
                 };
-                if let Some(piece) = text.as_ref().filter(|_| breaks).and_then(broken_piece) {
+                let id = self.pieces_made.wrapping_add(1).max(1);
+                if let Some(piece) = text.as_ref().filter(|_| breaks).and_then(|t| broken_piece(t, id)) {
+                    self.pieces_made = id;
                     if r.pieces.len() >= MAX_PIECES {
                         r.pieces.remove(0);
                     }

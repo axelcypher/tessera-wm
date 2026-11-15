@@ -58,10 +58,18 @@ pub(crate) struct TextImage {
 struct RangeBox {
     /// Its box, `[left, top, right, bottom]`.
     bounds: [f32; 4],
-    /// The bottom corner where it joins the text before it (on the side that text comes from).
-    joint: [f32; 2],
-    /// It runs right to left.
+    /// The box of its first part (where it starts in reading order), `[left, top, right,
+    /// bottom]`.
+    head: [f32; 4],
+    /// Its first part runs right to left.
     rtl: bool,
+}
+
+impl RangeBox {
+    /// The horizontal centre of its first part.
+    fn centre(&self) -> f32 {
+        (self.head[0] + self.head[2]) / 2.0
+    }
 }
 
 /// Where `length` UTF-16 units from `start` lie in a layout drawn at `origin` (`None`: nowhere).
@@ -84,13 +92,13 @@ fn range_box(
         first?;
     }
     metrics.truncate(count as usize);
-    let Some(head) = metrics.first() else { return Ok(None) };
-    let rtl = head.bidiLevel % 2 == 1;
-    let joint = [if rtl { head.left + head.width } else { head.left }, head.top + head.height];
+    let Some(first) = metrics.first() else { return Ok(None) };
+    let head = [first.left, first.top, first.left + first.width, first.top + first.height];
+    let rtl = first.bidiLevel % 2 == 1;
     let bounds = metrics.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, m| {
         [b[0].min(m.left), b[1].min(m.top), b[2].max(m.left + m.width), b[3].max(m.top + m.height)]
     });
-    Ok(Some(RangeBox { bounds, joint, rtl }))
+    Ok(Some(RangeBox { bounds, head, rtl }))
 }
 
 /// DirectWrite, Direct2D and WIC, created once on the render thread.
@@ -268,12 +276,20 @@ impl TextRasterizer {
         // glyphs and the shadow), with the corner where it joined the line.
         let length = u32::try_from(visible.saturating_sub(from)).unwrap_or(u32::MAX);
         let start = u32::try_from(from).unwrap_or(u32::MAX);
-        let Some(RangeBox { bounds, joint, rtl }) =
-            range_box(&layout, start, length, frame.origin).map_err(fail("HitTestTextRange"))?
-        else {
+        let Some(word) = range_box(&layout, start, length, frame.origin).map_err(fail("HitTestTextRange"))? else {
             return Ok(None);
         };
-        let Some(crop) = piece_crop([width, height], bounds, margin + font_px / 2.0) else { return Ok(None) };
+        // It joined the line on the side the line lies on: where the space before it is, when that
+        // is on the same row (P9v11-N3); a word that starts a row joined it where its reading
+        // direction comes from.
+        let space = range_box(&layout, start.saturating_sub(1), 1, frame.origin).map_err(fail("HitTestTextRange"))?;
+        let joined_right = match space {
+            Some(s) if (s.head[1] - word.head[1]).abs() < 0.5 => s.centre() > word.centre(),
+            _ => word.rtl,
+        };
+        let [left, _, right, bottom] = word.head;
+        let joint = [if joined_right { right } else { left }, bottom];
+        let Some(crop) = piece_crop([width, height], word.bounds, margin + font_px / 2.0) else { return Ok(None) };
         Ok(Some(TextImage {
             rgba: crop_rgba(&rgba, width, crop),
             width: crop[2],
@@ -281,7 +297,7 @@ impl TextRasterizer {
             at: [at[0] + crop[0] as f32, at[1] + crop[1] as f32],
             font_px,
             lines,
-            pivot: Some(PiecePivot { point: [at[0] + joint[0], at[1] + joint[1]], rtl }),
+            pivot: Some(PiecePivot { point: [at[0] + joint[0], at[1] + joint[1]], rtl: joined_right }),
         }))
     }
 }

@@ -210,8 +210,8 @@ pub struct LyricsInfo {
     pub sung: String,
     /// The whole current line (empty in a break).
     pub line: String,
-    /// The last word of the current line has been sung: its end ([`lrc::Line::end_ms`]) is
-    /// past (false in a break).
+    /// The last word of the current line has been sung: its end is past, or it is shortly before
+    /// the next line ([`lrc::Line::over_ms`]); false in a break.
     pub over: bool,
     /// The next line with text (empty after the last one).
     pub next: String,
@@ -468,7 +468,8 @@ impl Engine {
                         info.status = LyricsStatus::Ready { source, estimated, music: false };
                         info.sung = line.sung(words);
                         info.line = line.text();
-                        info.over = pos >= line.end_ms;
+                        let next_start = lyrics.lines.get(index + 1).map(|l| l.start_ms);
+                        info.over = line.over_ms(next_start).is_some_and(|t| pos >= t);
                         index + 1
                     }
                 };

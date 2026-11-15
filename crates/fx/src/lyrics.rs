@@ -115,19 +115,22 @@ pub struct ShownText {
     pub dimmed: bool,
     /// The line's last word broke off (`last_word = "break-off"`): it is not visible any more.
     pub broken: bool,
+    /// Tells words that broke off apart (0 for a line): the same line sung twice in a row gives
+    /// two falling words of the same text, each with its own picture and age (P9v11-N2).
+    pub piece: u64,
 }
 
 impl ShownText {
     /// All of `text`, visible.
     #[must_use]
     pub fn whole(text: String, dimmed: bool) -> Self {
-        Self { visible: text.len(), text, from: 0, dimmed, broken: false }
+        Self { visible: text.len(), text, from: 0, dimmed, broken: false, piece: 0 }
     }
 
     /// The first `visible` bytes of `text`, visible.
     #[must_use]
     pub const fn prefix(text: String, visible: usize) -> Self {
-        Self { text, from: 0, visible, dimmed: false, broken: false }
+        Self { text, from: 0, visible, dimmed: false, broken: false, piece: 0 }
     }
 
     /// Whether nothing of it is visible (a line whose first word is not sung yet).
@@ -152,15 +155,17 @@ pub fn last_word_start(line: &str) -> Option<usize> {
     (start < line.len() && !line[..space].trim().is_empty()).then_some(start)
 }
 
-/// The piece of a line whose last word broke off: the same text, with only that word visible.
+/// The piece of a line whose last word broke off: the same text, with only that word visible,
+/// told apart from other pieces by `id`.
 #[must_use]
-pub fn broken_piece(line: &ShownText) -> Option<ShownText> {
+pub fn broken_piece(line: &ShownText, id: u64) -> Option<ShownText> {
     (line.broken && line.visible > 0 && line.visible < line.text.len()).then(|| ShownText {
         text: line.text.clone(),
         from: line.visible,
         visible: line.text.len(),
         dimmed: line.dimmed,
         broken: false,
+        piece: id,
     })
 }
 
@@ -453,8 +458,7 @@ pub fn crop_rgba(rgba: &[u8], width: u32, crop: [u32; 4]) -> Vec<u8> {
 pub struct PiecePivot {
     /// The corner, in surface pixels.
     pub point: [f32; 2],
-    /// The text runs right to left: the piece joined the line at its right and tips the other
-    /// way.
+    /// The piece joined the line at its right (right-to-left text): it tips the other way.
     pub rtl: bool,
 }
 
@@ -663,10 +667,11 @@ mod tests {
             (line.text.as_str(), &line.text[..line.visible], line.broken),
             ("Hello there world", "Hello there ", true)
         );
-        let piece = broken_piece(&line).unwrap();
+        let piece = broken_piece(&line, 7).unwrap();
         assert_eq!((piece.text.as_str(), &piece.text[piece.from..piece.visible]), ("Hello there world", "world"));
         assert!(piece.is_piece() && !line.is_piece() && !piece.is_blank() && !line.is_blank());
-        assert_eq!(broken_piece(&shown), None, "no piece of a whole line");
+        assert_eq!((piece.piece, line.piece), (7, 0));
+        assert_eq!(broken_piece(&shown, 1), None, "no piece of a whole line");
         // The same with `reveal = "line"`.
         let whole = WallpaperWidget { reveal: LyricsReveal::Line, ..w.clone() };
         assert_eq!(shown_text(Some(&over), &whole).unwrap(), line);
@@ -675,7 +680,7 @@ mod tests {
         assert!(!shown_text(Some(&over), &lyrics()).unwrap().broken);
         let one = LyricsInfo { sung: "Yeah".into(), line: " Yeah ".into(), over: true, ..info(READY) };
         let shown = shown_text(Some(&one), &w).unwrap();
-        assert!(!shown.broken && broken_piece(&shown).is_none());
+        assert!(!shown.broken && broken_piece(&shown, 1).is_none());
         let music = LyricsStatus::Ready { source: LyricsSource::File, estimated: true, music: true };
         for status in [music, LyricsStatus::Missing] {
             let shown = shown_text(Some(&LyricsInfo { over: true, ..info(status) }), &w).unwrap();
