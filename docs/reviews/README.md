@@ -108,6 +108,7 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Nachtrag: Lyrics als Wallpaper-Widget, gemeinsame Lyrics-Crate) | 9 | 8.9 | **bestanden** | [phase-9-attempt-9.md](phase-9-attempt-9.md) |
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v9-N1 bis N5) | 10 | 9.2 | **bestanden** | [phase-9-attempt-10.md](phase-9-attempt-10.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: letztes Wort bricht ab) | 11 | 8.9 | **bestanden** | [phase-9-attempt-11.md](phase-9-attempt-11.md) |
+| 9 – Wallpaper-Widgets (Nachprüfung: P9v11-N1 bis N3) | 12 | 9.1 | **bestanden** | [phase-9-attempt-12.md](phase-9-attempt-12.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
@@ -140,14 +141,17 @@ abgelegt und begründet die vergebene Note.
 
 ## Offene Punkte (Stand 15.11.2026)
 
-- **Phase 9, Nachtrag letztes Wort bricht ab (Versuch 11):** Auf den Wunsch des Auftraggebers
+- **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
   (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
   8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in
   Enhanced-LRC üblich, brach das Wort nie ab), P9v11-N2 (niedrig: dieselbe Zeile zweimal
   hintereinander, das jüngere Wort mit der Pose des älteren) und P9v11-N3 (niedrig: ein RTL-Wort
   am Ende einer LTR-Zeile kippte von der Zeile weg) behoben; die Review-Tests sind als
-  `crates/fx/src/win/review_p9a11.rs` übernommen und prüfen jetzt die Korrekturen. Nachprüfung
-  wegen N1 steht aus. Am echten Bildschirm und mit einem echten Player nicht geprüft.
+  `crates/fx/src/win/review_p9a11.rs` übernommen und prüfen jetzt die Korrekturen. In Versuch 12
+  mit 9.1 nachgeprüft. P9v12-N1 (niedrig: endete eine Zeile knapp vor der nächsten, galt sie nur
+  für den Rest der Lücke als vorbei, oft wenige Millisekunden) danach behoben, nicht nachgeprüft;
+  die Tests sind als `review_p9a12.rs` übernommen. Am echten Bildschirm und mit einem echten Player
+  nicht geprüft.
 - **Phase 9, Nachtrag Lyrics als Wallpaper-Widget (Versuche 9/10):** Auf die Rückmeldung zu 0.4.0
   („unter Look > Wallpaper > Widgets sehe ich nur Heartbeat“; gewünscht war am 12.11. ein
   Audio-Widget fürs Wallpaper) mit 8.9 bestanden. P9v9-N1 (mittel: Überhang der Glyphen nicht im

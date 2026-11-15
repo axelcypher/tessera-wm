@@ -1235,9 +1235,9 @@ warns about them.
   builds up. `offset_ms` corrects players whose reported position is ahead of or behind what you
   hear. Without word time stamps in the lyrics the word times are estimated.
 * With `last_word = "break-off"`, the last word of every line breaks off once it has been sung
-  (when its time is over, for lyrics with word time stamps their end stamp; a line that ends only
-  where the next one starts breaks 0.25 s before it, but not before half of its last word's
-  time): it tips over at the corner where it joined the line (on the side the rest of the line
+  (when its time is over, for lyrics with word time stamps their end stamp; a line that ends less
+  than 0.25 s before the next one, or only where it starts, breaks 0.25 s before it, but not
+  before half of its last word's time): it tips over at the corner where it joined the line (on the side the rest of the line
   is, the right one in right-to-left text), sags, comes loose and
   falls away turning, fading out within 1.2 seconds, while the rest of the line stays until the
   next one. A word that is still falling when the next line comes keeps falling. The last word is

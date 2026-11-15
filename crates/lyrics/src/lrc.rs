@@ -27,8 +27,8 @@ pub const LAST_LINE_MS: u64 = 6_000;
 pub const LINGER_MS: u64 = 3_000;
 /// The shortest gap shown as a music break.
 pub const BREAK_MIN_MS: u64 = 1_000;
-/// How long before the next line the last word of a line counts as over at the latest, when the
-/// line ends only where the next one starts ([`Line::over_ms`]).
+/// How long before the next line the last word of a line counts as over at the latest
+/// ([`Line::over_ms`]).
 pub const OVER_LEAD_MS: u64 = 250;
 /// The longest LRC text accepted (LRCLIB's longest lyrics are a few tens of kilobytes).
 pub const MAX_LRC_BYTES: usize = 512 * 1024;
@@ -75,20 +75,17 @@ impl Line {
     }
 
     /// When its last word counts as over ([`crate::LyricsInfo::over`]), with the next line
-    /// starting at `next_start`: at its end, but while the line is still shown. A line that ends
-    /// only where the next one starts (an end stamp on the next line's start, which enhanced LRC
-    /// often has, or no end stamp and a short gap) is over [`OVER_LEAD_MS`] before the next line,
-    /// yet not before half of its last word's time. `None` for an empty line and when the next
+    /// starting at `next_start`: at its end, but while the line is still shown and long enough to
+    /// be noticed. A line that ends less than [`OVER_LEAD_MS`] before the next one, or only where
+    /// it starts (an end stamp on the next line's start, which enhanced LRC often has, or no end
+    /// stamp and a short gap), is over [`OVER_LEAD_MS`] before the next line, yet not before half
+    /// of its last word's time (P9v11-N1, P9v12-N1). `None` for an empty line and when the next
     /// line starts with the last word.
     #[must_use]
     pub fn over_ms(&self, next_start: Option<u64>) -> Option<u64> {
         let last = self.words.last()?.start_ms;
-        match next_start {
-            Some(next) if self.end_ms >= next => {
-                (next > last).then(|| next.saturating_sub(OVER_LEAD_MS).max(last + (next - last) / 2))
-            }
-            _ => Some(self.end_ms),
-        }
+        let Some(next) = next_start else { return Some(self.end_ms) };
+        (next > last).then(|| self.end_ms.min(next.saturating_sub(OVER_LEAD_MS).max(last + (next - last) / 2)))
     }
 }
 
@@ -531,6 +528,9 @@ mod tests {
         let l = parse("[00:10.00]<00:10.00>one <00:10.50>two\n[00:10.90]three four").unwrap();
         assert_eq!(l.lines[0].end_ms, 10_900);
         assert_eq!(l.lines[0].over_ms(Some(10_900)), Some(10_700));
+        // An end stamp 20 ms before the next line: the lead as well (P9v12-N1).
+        let l = parse("[00:10.00]<00:10.00>one <00:11.00>two <00:11.98>\n[00:12.00]three").unwrap();
+        assert_eq!(l.lines[0].over_ms(Some(12_000)), Some(12_000 - OVER_LEAD_MS));
         // The next line starts with the last word: never over; empty lines are never over.
         let l = parse("[00:10.00]<00:10.00>one <00:10.50>two\n[00:10.50]three").unwrap();
         assert_eq!(l.lines[0].over_ms(Some(10_500)), None);
