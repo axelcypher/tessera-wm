@@ -1340,7 +1340,8 @@ impl eframe::App for App {
             .exact_height(theme::TAB_ROW_HEIGHT)
             .show_separator_line(false)
             .show(ctx, |ui| self.tab_row(ui, has_other));
-        let status = egui::Frame::new().fill(theme::palette().bg).inner_margin(egui::Margin::symmetric(14, 2));
+        let status =
+            egui::Frame::new().fill(theme::palette().bg).inner_margin(egui::Margin::symmetric(theme::EDGE as i8, 2));
         egui::TopBottomPanel::bottom("problems").frame(status).resizable(false).show(ctx, |ui| self.problems_panel(ui));
         let content = egui::Frame::central_panel(&ctx.style()).inner_margin(theme::CONTENT_MARGIN);
         let page = egui::CentralPanel::default().frame(content).show(ctx, |ui| self.central(ui)).response.rect;

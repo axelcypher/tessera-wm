@@ -106,7 +106,7 @@ impl App {
         let full = ui.max_rect();
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-            ui.add_space(theme::GAP_XL);
+            ui.add_space(theme::EDGE);
             self.app_icon(ui);
             ui.add_space(theme::GAP_XL);
             let current = self.page.area();
@@ -139,7 +139,7 @@ impl App {
                     }
                     ui.add_space(theme::GAP_L);
                 } else {
-                    ui.add_space(theme::GAP_XL);
+                    ui.add_space(theme::EDGE);
                 }
                 ui.spacing_mut().item_spacing.x = theme::GAP_L;
                 let status = self.status_button(ui);
@@ -268,7 +268,7 @@ impl App {
         let full = ui.max_rect();
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-            ui.add_space(theme::GAP_XL - theme::GAP_S);
+            ui.add_space(theme::EDGE - theme::GAP_S);
             for &page in self.page.area().pages() {
                 if page == Page::Other && !has_other {
                     continue;
@@ -291,7 +291,7 @@ impl App {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(theme::GAP_XL - theme::GAP_S);
+                ui.add_space(theme::EDGE - theme::GAP_S);
                 self.more_menu(ui);
                 self.save_controls(ui);
             });

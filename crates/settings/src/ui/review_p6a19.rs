@@ -223,13 +223,13 @@ fn the_lyrics_font_has_suggestions() {
     assert!(fonts.items.iter().any(|i| format!("{i:?}").contains("Segoe UI")), "{:?}", fonts.items);
 }
 
-/// At the narrowest window (760 pt minimum, 14 pt page margins: about 732 pt of content) and a
+/// At the narrowest window (760 pt minimum, 20 pt page margins: about 720 pt of content) and a
 /// wide one the lyrics editor shows the preview line and the lyrics rows, the "New widget" row
 /// keeps its button inside the window and nothing is written. (The row itself does not wrap: it
 /// needs about 665 pt, below that the button is cut off; the window cannot get that narrow.)
 #[test]
 fn the_lyrics_editor_fits_narrow_and_wide_windows() {
-    for width in [560.0, 740.0, 1600.0] {
+    for width in [560.0, 720.0, 1600.0] {
         let c = context();
         let mut d = doc("[wallpaper]\nenabled = true\n[[wallpaper.widgets]]\nkind = \"lyrics\"\n");
         let all = texts(&settle(&c, width, &mut d, &mut UiState::default()));

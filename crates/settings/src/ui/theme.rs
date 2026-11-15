@@ -307,8 +307,13 @@ pub(crate) const PAGE_END: f32 = 2.0 * GROUP_GAP;
 /// of the row).
 pub(crate) const HELP_MAX_WIDTH: f32 = 560.0;
 
-/// The space between the page and the edge of the content area (Scry: 18 × 28 px).
-pub(crate) const CONTENT_MARGIN: Margin = Margin::symmetric(14, 10);
+/// The space between the window's left and right edges and what lines up along them: the page,
+/// the page tabs, the icon of the title bar and the status line (Scry: 28 px).
+pub(crate) const EDGE: f32 = 20.0;
+
+/// The space between the page and the edge of the content area: [`EDGE`] at the sides (Scry:
+/// 18 × 28 px).
+pub(crate) const CONTENT_MARGIN: Margin = Margin::symmetric(EDGE as i8, 14);
 
 /// The indentation of nested content (Scry: the 14 px padding of a nested group).
 pub(crate) const INDENT: f32 = 14.0;

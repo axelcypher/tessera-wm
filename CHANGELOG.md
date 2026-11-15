@@ -14,6 +14,11 @@ such as `-rc.1`.
 
 ## [Unreleased]
 
+### Changed
+
+* Settings: more space between the window's edges and the page, the page tabs, the icon of the
+  title bar and the status line (20 px instead of 14 px).
+
 ## [0.5.0] — 2026-11-15
 
 ### Configuration
