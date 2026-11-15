@@ -6,7 +6,9 @@
 //! Rasterizing happens only when a widget's [`TextRequest`] changes (a new word, line or
 //! setting), a few times per second at most, and takes a fraction of a millisecond for a line.
 //! The whole line is laid out and only its visible part is drawn (the rest gets a transparent
-//! brush), so the words stay where they are while the line builds up.
+//! brush), so the words stay where they are while the line builds up. The piece of a word that
+//! broke off ([`crate::lyrics::broken_piece`]) is laid out with its whole line as well, drawn
+//! alone and cut out of the picture, together with the corner where it joined the line.
 
 use tessera_config::widget::TextAlign;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
@@ -17,9 +19,9 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_OVERHANG_METRICS, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_WORD_WRAPPING_WRAP,
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextLayout,
+    DWRITE_HIT_TEST_METRICS, DWRITE_OVERHANG_METRICS, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
+    DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
@@ -30,7 +32,7 @@ use windows::core::{Interface, PCWSTR, w};
 use windows_numerics::Vector2;
 
 use super::util::ComGuard;
-use crate::lyrics::{Shadow, TextRequest, compose, fit_font, picture_frame, place};
+use crate::lyrics::{PiecePivot, Shadow, TextRequest, compose, crop_rgba, fit_font, picture_frame, piece_crop, place};
 
 /// The largest picture, in pixels per side (a line at most as wide as its monitor).
 const MAX_SIDE: f32 = 8192.0;
@@ -48,6 +50,47 @@ pub(crate) struct TextImage {
     pub(crate) font_px: f32,
     /// The lines it was laid out on.
     pub(crate) lines: u32,
+    /// For the piece of a word that broke off: where it joined its line (`None` for a line).
+    pub(crate) pivot: Option<PiecePivot>,
+}
+
+/// Where a range of text lies in a laid-out picture.
+struct RangeBox {
+    /// Its box, `[left, top, right, bottom]`.
+    bounds: [f32; 4],
+    /// The bottom corner where it joins the text before it (on the side that text comes from).
+    joint: [f32; 2],
+    /// It runs right to left.
+    rtl: bool,
+}
+
+/// Where `length` UTF-16 units from `start` lie in a layout drawn at `origin` (`None`: nowhere).
+fn range_box(
+    layout: &IDWriteTextLayout,
+    start: u32,
+    length: u32,
+    origin: [f32; 2],
+) -> windows::core::Result<Option<RangeBox>> {
+    let mut metrics = vec![DWRITE_HIT_TEST_METRICS::default(); 8];
+    let mut count = 0u32;
+    // SAFETY: the buffer outlives the call; `count` receives the number of rectangles.
+    let first =
+        unsafe { layout.HitTestTextRange(start, length, origin[0], origin[1], Some(&mut metrics), &raw mut count) };
+    if first.is_err() && count as usize > metrics.len() {
+        metrics.resize(count as usize, DWRITE_HIT_TEST_METRICS::default());
+        // SAFETY: as above, with room for every rectangle.
+        unsafe { layout.HitTestTextRange(start, length, origin[0], origin[1], Some(&mut metrics), &raw mut count) }?;
+    } else {
+        first?;
+    }
+    metrics.truncate(count as usize);
+    let Some(head) = metrics.first() else { return Ok(None) };
+    let rtl = head.bidiLevel % 2 == 1;
+    let joint = [if rtl { head.left + head.width } else { head.left }, head.top + head.height];
+    let bounds = metrics.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, m| {
+        [b[0].min(m.left), b[1].min(m.top), b[2].max(m.left + m.width), b[3].max(m.top + m.height)]
+    });
+    Ok(Some(RangeBox { bounds, joint, rtl }))
 }
 
 /// DirectWrite, Direct2D and WIC, created once on the render thread.
@@ -132,6 +175,7 @@ impl TextRasterizer {
         }
         let fail = |what: &'static str| move |e: windows::core::Error| format!("{what}: {e}");
         let text: Vec<u16> = request.text.text.encode_utf16().collect();
+        let from = request.text.text.get(..request.text.from).map_or(0, |s| s.encode_utf16().count());
         let visible = request.text.text[..request.text.visible].encode_utf16().count();
         let family = wide(&request.font);
         let l = &request.layout;
@@ -187,17 +231,20 @@ impl TextRasterizer {
             let clear = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
             let brush: ID2D1SolidColorBrush =
                 target.CreateSolidColorBrush(&raw const white, None).map_err(fail("brush"))?;
-            if visible < text.len() {
-                // The words not sung yet take their place but stay invisible.
+            // The words not sung yet take their place but stay invisible, and so does the line
+            // before the piece of a word that broke off.
+            let hidden_ranges = [(0, from), (visible, text.len())];
+            if hidden_ranges.iter().any(|(start, end)| start < end) {
                 let hidden: ID2D1SolidColorBrush =
                     target.CreateSolidColorBrush(&raw const clear, None).map_err(fail("brush"))?;
-                let range = DWRITE_TEXT_RANGE {
-                    startPosition: u32::try_from(visible).unwrap_or(u32::MAX),
-                    length: u32::try_from(text.len() - visible).unwrap_or(u32::MAX),
-                };
-                layout
-                    .SetDrawingEffect(&hidden.cast::<windows::core::IUnknown>().map_err(fail("brush"))?, range)
-                    .map_err(fail("SetDrawingEffect"))?;
+                let effect = hidden.cast::<windows::core::IUnknown>().map_err(fail("brush"))?;
+                for (start, end) in hidden_ranges.into_iter().filter(|(start, end)| start < end) {
+                    let range = DWRITE_TEXT_RANGE {
+                        startPosition: u32::try_from(start).unwrap_or(u32::MAX),
+                        length: u32::try_from(end - start).unwrap_or(u32::MAX),
+                    };
+                    layout.SetDrawingEffect(&effect, range).map_err(fail("SetDrawingEffect"))?;
+                }
             }
             target.BeginDraw();
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
@@ -213,7 +260,29 @@ impl TextRasterizer {
         // White text: the alpha of every pixel is its coverage.
         let coverage: Vec<u8> = pixels.chunks_exact(4).map(|p| p[3]).collect();
         let rgba = compose(&coverage, width as usize, height as usize, request.color, shadow);
-        Ok(Some(TextImage { rgba, width, height, at, font_px, lines: metrics.lineCount }))
+        let lines = metrics.lineCount;
+        if from == 0 {
+            return Ok(Some(TextImage { rgba, width, height, at, font_px, lines, pivot: None }));
+        }
+        // The piece of a word that broke off: cut out around the word (with room for overhanging
+        // glyphs and the shadow), with the corner where it joined the line.
+        let length = u32::try_from(visible.saturating_sub(from)).unwrap_or(u32::MAX);
+        let start = u32::try_from(from).unwrap_or(u32::MAX);
+        let Some(RangeBox { bounds, joint, rtl }) =
+            range_box(&layout, start, length, frame.origin).map_err(fail("HitTestTextRange"))?
+        else {
+            return Ok(None);
+        };
+        let Some(crop) = piece_crop([width, height], bounds, margin + font_px / 2.0) else { return Ok(None) };
+        Ok(Some(TextImage {
+            rgba: crop_rgba(&rgba, width, crop),
+            width: crop[2],
+            height: crop[3],
+            at: [at[0] + crop[0] as f32, at[1] + crop[1] as f32],
+            font_px,
+            lines,
+            pivot: Some(PiecePivot { point: [at[0] + joint[0], at[1] + joint[1]], rtl }),
+        }))
     }
 }
 
@@ -232,7 +301,7 @@ mod tests {
         f(&mut w);
         let plan =
             WidgetPlan { index: 0, monitor: 0, area: [0.0, 0.0, 1920.0, 1080.0], scale: 1.0, widget: Arc::new(w) };
-        TextRequest::of(&plan, &ShownText { text: text.into(), visible, dimmed: false })
+        TextRequest::of(&plan, &ShownText::prefix(text.into(), visible))
     }
 
     /// The alpha of the picture's columns from `x0` to `x1` (all rows).
@@ -277,6 +346,59 @@ mod tests {
         let clear = request(line, line.len(), |w| w.opacity = 0.0);
         assert_eq!(r.render(&clear).unwrap(), None);
     }
+
+    /// The piece of a word that broke off: just that word, cut out where it was in the line, with
+    /// the bottom corner where it joined the line (on the right in right-to-left text).
+    #[test]
+    fn broken_off_words_are_cut_out_where_they_were() {
+        let r = TextRasterizer::new().unwrap();
+        let piece_of = |line: &str, shadow: bool| {
+            let start = crate::lyrics::last_word_start(line).unwrap();
+            let mut req = request(line, line.len(), |w| w.shadow = shadow);
+            req.text = ShownText { from: start, ..ShownText::whole(line.into(), false) };
+            r.render(&req).unwrap().unwrap()
+        };
+        let line = "Hello there world";
+        let full = r.render(&request(line, line.len(), |w| w.shadow = false)).unwrap().unwrap();
+        let rest = r.render(&request(line, "Hello there ".len(), |w| w.shadow = false)).unwrap().unwrap();
+        assert_eq!(full.pivot.or(rest.pivot), None, "lines have no pivot");
+        let piece = piece_of(line, false);
+        let pivot = piece.pivot.unwrap();
+        assert!(!pivot.rtl && piece.width < full.width / 2 && ink(&piece, 0, piece.width) > 0, "{piece:?}");
+        // Where "world" was: right of the rest of the line, within the line's height.
+        let right_of_rest = (0..rest.width).rev().find(|&x| ink(&rest, x, x + 1) > 0).unwrap();
+        let rest_end = rest.at[0] + right_of_rest as f32;
+        assert!(pivot.point[0] > rest_end && pivot.point[0] < rest_end + 32.0, "{pivot:?} after {rest_end}");
+        assert!(
+            piece.at[0] <= pivot.point[0] && piece.at[0] + piece.width as f32 >= full.at[0] + full.width as f32 - 2.0
+        );
+        let (top, bottom) = (full.at[1], full.at[1] + full.height as f32);
+        assert!(
+            pivot.point[1] > top + (bottom - top) / 2.0 && pivot.point[1] <= bottom,
+            "{pivot:?} in {top}..{bottom}"
+        );
+        // Its pixels are those of the word in the whole line.
+        let dx = (piece.at[0] - full.at[0]) as u32;
+        let dy = (piece.at[1] - full.at[1]) as u32;
+        for y in 0..piece.height.min(full.height - dy) {
+            for x in 0..piece.width.min(full.width - dx) {
+                let a = piece.rgba[((y * piece.width + x) * 4 + 3) as usize];
+                let b = full.rgba[(((y + dy) * full.width + x + dx) * 4 + 3) as usize];
+                let word = (piece.at[0] + x as f32) > rest_end + 1.0;
+                assert!(!word || a.abs_diff(b) <= 1, "{x},{y}: {a} {b}");
+            }
+        }
+        // With the shadow the piece takes the shadow along.
+        assert!(piece_of(line, true).width > piece.width);
+        // Right to left: the last word is on the left and joined the line at its right.
+        let hebrew = "\u{05e9}\u{05dc}\u{05d5}\u{05dd} \u{05e2}\u{05d5}\u{05dc}\u{05dd}";
+        let full = r.render(&request(hebrew, hebrew.len(), |w| w.shadow = false)).unwrap().unwrap();
+        let piece = piece_of(hebrew, false);
+        let pivot = piece.pivot.unwrap();
+        assert!(pivot.rtl, "{pivot:?}");
+        let centre = full.at[0] + full.width as f32 / 2.0;
+        assert!(piece.at[0] < centre && pivot.point[0] > piece.at[0] + piece.width as f32 / 2.0, "{piece:?}");
+    }
 }
 
 /// The picture drawn on a WARP device: over a dark frame it brightens exactly its place, with
@@ -312,7 +434,7 @@ mod warp_tests {
         };
         let area = [0.0, 0.0, width as f32, height as f32];
         let plan = WidgetPlan { index: 0, monitor: 0, area, scale: 1.0, widget: Arc::new(w) };
-        let text = ShownText { text: "Hello".into(), visible: 5, dimmed: false };
+        let text = ShownText::whole("Hello".into(), false);
         let image = TextRasterizer::new().unwrap().render(&TextRequest::of(&plan, &text)).unwrap().unwrap();
         let picture = gpu.text_texture(image.width, image.height, &image.rgba).unwrap();
         gpu.clear(&target.rtv, [0.1, 0.1, 0.1, 1.0]);
@@ -340,6 +462,81 @@ mod warp_tests {
         }
         // White at half opacity over 10 % grey: about 0.5 + 0.05.
         assert!((130..=150).contains(&brightest), "{brightest}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A word that broke off is drawn turned and moved: in place exactly like the plain picture,
+    /// moved and faded where its pose puts it, and nowhere outside the area it covers.
+    #[test]
+    fn broken_off_words_are_drawn_turned_and_moved_on_warp() {
+        use crate::lyrics::{BreakPose, moved_picture};
+        let (cache, dir) = temp_cache("lyrics-moved");
+        let gpu = Gpu::warp(&cache).unwrap();
+        let (width, height) = (320u32, 240u32);
+        let target = gpu.render_texture(width, height).unwrap();
+        let w = WallpaperWidget {
+            kind: WidgetKind::Lyrics,
+            position: Some([0.5, 0.2]),
+            font_size: 40.0,
+            shadow: false,
+            ..WallpaperWidget::default()
+        };
+        let area = [0.0, 0.0, width as f32, height as f32];
+        let plan = WidgetPlan { index: 0, monitor: 0, area, scale: 1.0, widget: Arc::new(w) };
+        let text = ShownText::whole("Hello".into(), false);
+        let image = TextRasterizer::new().unwrap().render(&TextRequest::of(&plan, &text)).unwrap().unwrap();
+        let picture = gpu.text_texture(image.width, image.height, &image.rgba).unwrap();
+        let rect = [image.at[0], image.at[1], image.width as f32, image.height as f32];
+        let pivot = [rect[0], rect[1] + rect[3]];
+        let draw = |pose: Option<BreakPose>| {
+            gpu.clear(&target.rtv, [0.1, 0.1, 0.1, 1.0]);
+            match pose {
+                None => gpu.draw_text(&target.rtv, &picture, rect).unwrap(),
+                Some(pose) => {
+                    let (transform, covered) = moved_picture(rect, pivot, &pose);
+                    gpu.draw_text_moved(&target.rtv, &picture, transform, covered, pose.opacity).unwrap();
+                }
+            }
+            gpu.read_pixels(&target).unwrap()
+        };
+        let brightest = |pixels: &[u8], rows: std::ops::Range<u32>| {
+            rows.flat_map(|y| (0..width).map(move |x| (y * width + x) * 4))
+                .map(|i| pixels[i as usize])
+                .max()
+                .unwrap_or(0)
+        };
+        let plain = draw(None);
+        let still = draw(Some(BreakPose { angle: 0.0, offset: [0.0, 0.0], opacity: 1.0 }));
+        assert!(plain.iter().zip(&still).all(|(a, b)| a.abs_diff(*b) <= 1), "in place it is the plain picture");
+        assert!(brightest(&plain, 0..height) > 240);
+
+        // 60 px down at half opacity: nothing left where it was, half as bright below.
+        let (top, bottom) = (rect[1] as u32, (rect[1] + rect[3]).ceil() as u32);
+        let fallen = draw(Some(BreakPose { angle: 0.0, offset: [0.0, 60.0], opacity: 0.5 }));
+        assert_eq!(brightest(&fallen, top..top + 60), 26, "where it was");
+        assert!(
+            (130..=150).contains(&brightest(&fallen, top + 60..bottom + 60)),
+            "{}",
+            brightest(&fallen, top + 60..bottom + 60)
+        );
+
+        // A quarter turn around the bottom-left corner: only within the area it covers now.
+        let turned = BreakPose { angle: std::f32::consts::FRAC_PI_2, offset: [0.0, 0.0], opacity: 1.0 };
+        let (_, covered) = moved_picture(rect, pivot, &turned);
+        let pixels = draw(Some(turned));
+        let mut lit = 0;
+        for y in 0..height {
+            for x in 0..width {
+                let p = pixels[((y * width + x) * 4) as usize];
+                let inside = x as f32 >= covered[0]
+                    && (x as f32) < covered[0] + covered[2]
+                    && y as f32 >= covered[1]
+                    && (y as f32) < covered[1] + covered[3];
+                assert!(inside || p == 26, "drawn outside at {x},{y}");
+                lit += usize::from(p > 128);
+            }
+        }
+        assert!(lit > 50 && covered[3] > covered[2], "turned upright: {covered:?}, {lit} lit pixels");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

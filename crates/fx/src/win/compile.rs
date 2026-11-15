@@ -620,8 +620,8 @@ mod tests {
     use crate::package::Package;
     use crate::package::builtin::{EFFECTS, WALLPAPERS};
     use crate::shader::{
-        BLIT_PS, CAPTURE_PS, COMPOSITE_PS, DOWNSAMPLE_PS, FULLSCREEN_VS, MEDIA_PS, TEXT_PS, TRACE_COMPOSITE_PS,
-        TRACE_PS, TRACE_VS, VERTEX_TARGET,
+        BLIT_PS, CAPTURE_PS, COMPOSITE_PS, DOWNSAMPLE_PS, FULLSCREEN_VS, MEDIA_PS, TEXT_MOVED_PS, TEXT_PS,
+        TRACE_COMPOSITE_PS, TRACE_PS, TRACE_VS, VERTEX_TARGET,
     };
 
     /// Every built-in package and internal shader compiles with `D3DCompile` for shader model 5
@@ -646,6 +646,7 @@ mod tests {
             ("trace", TRACE_PS, PIXEL_TARGET),
             ("trace-composite", TRACE_COMPOSITE_PS, PIXEL_TARGET),
             ("text", TEXT_PS, PIXEL_TARGET),
+            ("text-moved", TEXT_MOVED_PS, PIXEL_TARGET),
         ] {
             let bytecode = d3d_compile(source, target, None);
             assert!(bytecode.as_ref().is_ok_and(|b| !b.is_empty()), "{name}: {bytecode:?}");

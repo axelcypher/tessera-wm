@@ -6,7 +6,8 @@
 //! and turns it into a draw list of [`Capsule`]s (line segments with round ends, and the dot)
 //! per widget, which the GPU draws over the composed wallpaper. Lyrics widgets take the latest
 //! result of the lyrics source instead ([`Widgets::set_lyrics`]) and are drawn as text
-//! ([`Widgets::texts`], [`crate::lyrics`]); they change only at word times and never animate.
+//! ([`Widgets::texts`], [`crate::lyrics`]); they change only at word times and animate only while
+//! a word that broke off falls away ([`Widgets::pieces`]).
 //!
 //! While a widget animates, a surface without image layers composites like a scene
 //! ([`overlay_layers`]), so the widgets animate at `[wallpaper] fps` while the background
@@ -33,7 +34,7 @@ use tessera_lyrics::{LyricsInfo, LyricsQuery};
 
 use crate::audio::AudioFrame;
 use crate::layers::IDLE_POLL_FPS;
-use crate::lyrics::{ShownText, query_of, shown_text};
+use crate::lyrics::{BREAK_SECONDS, MAX_PIECES, ShownText, broken_piece, query_of, shown_text};
 use crate::plan::LayerPlan;
 
 /// How far a merged capsule may stray from the points of the line it replaces, in pixels.
@@ -125,6 +126,18 @@ struct Running {
     trace: Trace,
     /// What a lyrics widget shows (`None`: nothing).
     text: Option<ShownText>,
+    /// The words of a lyrics widget that broke off and fall away, oldest first.
+    pieces: Vec<Piece>,
+}
+
+/// A word that broke off a line and falls away.
+#[derive(Debug, Clone, PartialEq)]
+struct Piece {
+    /// The word ([`broken_piece`]).
+    text: ShownText,
+    /// Seconds since it broke off; `None` until the first update after that (so that the time
+    /// since the last frame, which can be long over a still background, does not count).
+    age: Option<f32>,
 }
 
 impl Running {
@@ -249,15 +262,17 @@ impl Widgets {
             let kept = old.iter().position(|r| {
                 (r.plan.index, r.plan.monitor, r.plan.widget.kind) == (plan.index, plan.monitor, plan.widget.kind)
             });
-            let (trace, text) = match kept {
+            let (trace, text, pieces) = match kept {
                 Some(i) => {
-                    let Running { mut trace, text, .. } = old.swap_remove(i);
+                    let Running { mut trace, text, pieces, plan: before } = old.swap_remove(i);
                     trace.set_settings(settings);
-                    (trace, text)
+                    // Falling words keep falling while nothing changed for them.
+                    let pieces = if before == *plan { pieces } else { Vec::new() };
+                    (trace, text, pieces)
                 }
-                None => (Trace::new(settings), None),
+                None => (Trace::new(settings), None, Vec::new()),
             };
-            self.running.push(Running { plan: plan.clone(), trace, text });
+            self.running.push(Running { plan: plan.clone(), trace, text, pieces });
         }
         true
     }
@@ -283,27 +298,41 @@ impl Widgets {
             band_beats: audio.band_beats,
             band_beat: audio.band_beat,
         };
-        for r in self.running.iter_mut().filter(|r| r.is_trace()) {
-            let size = [r.plan.area[2], r.plan.area[3]];
-            r.trace.step(dt, &input, size);
+        for r in &mut self.running {
+            if r.is_trace() {
+                let size = [r.plan.area[2], r.plan.area[3]];
+                r.trace.step(dt, &input, size);
+            }
+            for piece in &mut r.pieces {
+                piece.age = Some(piece.age.map_or(0.0, |age| age + dt));
+            }
+            r.pieces.retain(|p| p.age.is_none_or(|age| age < BREAK_SECONDS));
         }
     }
 
     /// The surface paused: the next update continues where it stopped (no jump for the time
-    /// spent paused).
-    pub const fn pause(&mut self) {
+    /// spent paused). Words that were falling are gone when it resumes.
+    pub fn pause(&mut self) {
         self.last = None;
+        for r in &mut self.running {
+            r.pieces.clear();
+        }
     }
 
     /// Whether any widget changes from frame to frame (the surface needs frames at the widget
-    /// rate).
+    /// rate): an audio trace that moves, or a lyrics widget with a word falling away.
     #[must_use]
     pub fn animating(&self) -> bool {
-        self.running.iter().any(|r| r.plan.widget.enabled && r.is_trace() && r.trace.animating())
+        self.running.iter().any(|r| {
+            r.plan.widget.enabled && ((r.is_trace() && r.trace.animating()) || (r.is_lyrics() && !r.pieces.is_empty()))
+        })
     }
 
     /// Takes the latest results of the lyrics source (per query; a query without a result shows
     /// nothing). Returns whether the text of any lyrics widget changed (it must be drawn anew).
+    /// When the last word of the line a widget shows breaks off, that word starts to fall away
+    /// ([`Self::pieces`]); a line seen for the first time with its last word gone (after a
+    /// pause or a new plan) shows without it, nothing falls.
     pub fn set_lyrics(&mut self, infos: &HashMap<LyricsQuery, Option<LyricsInfo>>) -> bool {
         let mut changed = false;
         for r in &mut self.running {
@@ -314,6 +343,16 @@ impl Widgets {
                 None
             };
             if r.text != text {
+                let breaks = match (&r.text, &text) {
+                    (Some(old), Some(new)) => new.broken && !old.broken && old.text == new.text,
+                    _ => false,
+                };
+                if let Some(piece) = text.as_ref().filter(|_| breaks).and_then(broken_piece) {
+                    if r.pieces.len() >= MAX_PIECES {
+                        r.pieces.remove(0);
+                    }
+                    r.pieces.push(Piece { text: piece, age: None });
+                }
                 r.text = text;
                 changed = true;
             }
@@ -339,6 +378,19 @@ impl Widgets {
             .iter()
             .filter(|r| r.is_lyrics())
             .filter_map(|r| r.text.as_ref().filter(|t| !t.is_blank()).map(|t| (&r.plan, t)))
+    }
+
+    /// The words that broke off and fall away, with their widgets (drawn turned and moved by
+    /// [`crate::lyrics::break_pose`] at their [`Self::piece_age`]).
+    pub fn pieces(&self) -> impl Iterator<Item = (&WidgetPlan, &ShownText)> {
+        self.running.iter().filter(|r| r.is_lyrics()).flat_map(|r| r.pieces.iter().map(move |p| (&r.plan, &p.text)))
+    }
+
+    /// Seconds since `piece` broke off (`None`: it is not falling, or not since the last
+    /// update).
+    #[must_use]
+    pub fn piece_age(&self, piece: &ShownText) -> Option<f32> {
+        self.running.iter().filter(|r| r.is_lyrics()).flat_map(|r| &r.pieces).find(|p| p.text == *piece)?.age
     }
 
     /// Whether a widget waits for audio (the surface keeps looking at the audio analysis now
@@ -691,6 +743,7 @@ mod tests {
             },
             sung: words.into(),
             line: "Hello there world".into(),
+            over: false,
             next: String::new(),
         })
     }
@@ -737,6 +790,69 @@ mod tests {
         assert_eq!((t[0].problem.as_deref(), t[1].problem.as_deref()), (Some("no rasterizer"), None));
         widgets.set_text_problem(None);
         assert_eq!(widgets.telemetry()[0].problem, None);
+    }
+
+    /// `last_word = "break-off"`: once the last word was sung the line loses it and the word falls
+    /// for `BREAK_SECONDS`, counted from the first frame after that; meanwhile the widget
+    /// animates, then it settles. Seen first with the word gone, nothing falls.
+    #[test]
+    fn a_broken_off_word_falls_then_the_widget_settles() {
+        let breaking = |w: &mut WallpaperWidget| w.last_word = tessera_config::widget::LastWord::BreakOff;
+        let over = |words: &str| sung(words).map(|i| LyricsInfo { over: true, ..i });
+        let mut widgets = Widgets::default();
+        widgets.sync(&[lyrics_plan(0, 0, breaking)]);
+        let q = LyricsQuery::new(None, None, None);
+        let mut infos = HashMap::new();
+        infos.insert(q.clone(), sung("Hello there world"));
+        widgets.set_lyrics(&infos);
+        let mut now = Instant::now();
+        widgets.update(now, &AudioFrame::default());
+        assert!(widgets.pieces().next().is_none() && !widgets.animating());
+
+        infos.insert(q.clone(), over("Hello there world"));
+        assert!(widgets.set_lyrics(&infos));
+        let line: Vec<_> = widgets.texts().map(|(_, t)| t.text[..t.visible].to_owned()).collect();
+        assert_eq!(line, ["Hello there "]);
+        let pieces: Vec<_> = widgets.pieces().map(|(p, t)| (p.index, t.text[t.from..t.visible].to_owned())).collect();
+        assert_eq!(pieces, [(0, "world".to_owned())]);
+        assert!(widgets.animating() && widgets.wants_overlay(None), "frames while it falls");
+        assert!(!widgets.settled());
+        let piece = widgets.pieces().next().map(|(_, t)| t.clone()).unwrap();
+        assert_eq!(widgets.piece_age(&piece), None, "not before the next update");
+        // Seconds since the last frame (a still background) do not count.
+        now += Duration::from_secs(5);
+        widgets.update(now, &AudioFrame::default());
+        assert_eq!(widgets.piece_age(&piece), Some(0.0));
+        run(&mut widgets, &mut now, 0.5, &AudioFrame::default());
+        assert!(widgets.piece_age(&piece).is_some_and(|a| (a - 0.5).abs() < 0.02));
+        // The next line comes while it falls: it keeps falling.
+        infos.insert(q.clone(), sung("Second"));
+        assert!(widgets.set_lyrics(&infos));
+        assert_eq!(widgets.pieces().count(), 1);
+        run(&mut widgets, &mut now, BREAK_SECONDS, &AudioFrame::default());
+        assert!(widgets.pieces().next().is_none() && !widgets.animating());
+        assert!(widgets.settled(), "one more frame removes what it drew last");
+
+        // A line seen first with its last word gone (after a pause, a new plan): nothing falls.
+        widgets.sync(&[lyrics_plan(0, 0, |w| {
+            breaking(w);
+            w.font_size = 40.0;
+        })]);
+        infos.insert(q.clone(), over("Hello there world"));
+        widgets.set_lyrics(&infos);
+        assert!(widgets.pieces().next().is_none());
+        // A pause drops falling words; the default keeps the word in the line.
+        infos.insert(q.clone(), sung("Hello there world"));
+        widgets.set_lyrics(&infos);
+        infos.insert(q.clone(), over("Hello there world"));
+        widgets.set_lyrics(&infos);
+        assert_eq!(widgets.pieces().count(), 1);
+        widgets.pause();
+        assert!(widgets.pieces().next().is_none());
+        widgets.sync(&[lyrics_plan(0, 0, |_| {})]);
+        widgets.set_lyrics(&infos);
+        assert!(widgets.pieces().next().is_none());
+        assert_eq!(widgets.texts().map(|(_, t)| t.visible).collect::<Vec<_>>(), ["Hello there world".len()]);
     }
 
     #[test]

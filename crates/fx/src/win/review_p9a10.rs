@@ -37,7 +37,7 @@ fn request(text: &str, scale: f32, f: impl FnOnce(&mut WallpaperWidget)) -> Text
     f(&mut w);
     // A monitor that does not start at the surface's origin (span mode).
     let plan = WidgetPlan { index: 0, monitor: 0, area: [1920.0, 0.0, 2560.0, 1440.0], scale, widget: Arc::new(w) };
-    TextRequest::of(&plan, &ShownText { text: text.into(), visible: text.len(), dimmed: false })
+    TextRequest::of(&plan, &ShownText::whole(text.into(), false))
 }
 
 fn alpha(image: &TextImage, x: u32, y: u32) -> u8 {

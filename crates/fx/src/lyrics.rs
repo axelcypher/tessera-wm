@@ -17,10 +17,17 @@
 //! **Size.** A line wider than `max_width` wraps onto a second line; one that needs more than
 //! two lines at the configured size is drawn smaller, down to [`MIN_SHRINK`] of it (beyond that
 //! it wraps further).
+//!
+//! **Breaking off.** With `last_word = "break-off"` the line is drawn without its last word once
+//! that word has been sung ([`LyricsInfo::over`]), and the word becomes a piece of its own: a
+//! picture of just that word, laid out with the whole line so that it starts where it was, which
+//! tips over at the corner where it joined the line and falls away ([`break_pose`]). Only the
+//! piece moves; it is drawn turned and moved by the GPU ([`moved_picture`]), so the word is
+//! rasterized once, and the surface draws frames only while a piece falls.
 
 use std::time::Duration;
 use tessera_config::bar::{LyricsFallback, LyricsReveal};
-use tessera_config::widget::{FONT_SIZE_RANGE, MAX_WIDTH_RANGE, TextAlign, WallpaperWidget};
+use tessera_config::widget::{FONT_SIZE_RANGE, LastWord, MAX_WIDTH_RANGE, TextAlign, WallpaperWidget};
 
 use tessera_lyrics::{LyricsInfo, LyricsPlan, LyricsQuery, LyricsStatus, MUSIC};
 
@@ -39,6 +46,24 @@ pub const MAX_CHARS: usize = 300;
 pub const DIMMED: f32 = 0.65;
 /// The opacity of the shadow under fully opaque text.
 pub const SHADOW_ALPHA: f32 = 0.75;
+
+/// How long a word that broke off takes to fall away, in seconds.
+pub const BREAK_SECONDS: f32 = 1.2;
+/// The first, quick crack of a breaking word: its time and how far it tips.
+const CRACK_SECONDS: f32 = 0.12;
+const CRACK_DEGREES: f32 = 4.0;
+/// Until then it sags around the corner where it joined the line, to this angle, faster and
+/// faster; then it comes loose and falls.
+const DETACH_SECONDS: f32 = 0.42;
+const HINGE_DEGREES: f32 = 18.0;
+/// While falling: how fast it keeps turning (degrees per second, the speed it had when it came
+/// loose), its fall (font sizes per second squared) and its drift away from the line (font sizes
+/// per second).
+const SPIN_DEGREES: f32 = 2.0 * (HINGE_DEGREES - CRACK_DEGREES) / (DETACH_SECONDS - CRACK_SECONDS);
+const GRAVITY: f32 = 7.0;
+const DRIFT: f32 = 0.5;
+/// The most pieces of one widget falling at the same time (lines that follow each other fast).
+pub const MAX_PIECES: usize = 4;
 
 /// How often the lyrics source reads the media session while a song plays (the default of the
 /// bar's lyrics widget).
@@ -75,24 +100,68 @@ pub fn lyrics_run(surfaces: &[SurfacePlan]) -> Option<LyricsRun> {
     (!plan.queries.is_empty()).then_some(LyricsRun { plan, paused })
 }
 
-/// What a lyrics widget shows.
+/// What a lyrics widget shows, or a piece of it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ShownText {
     /// The text laid out: the whole current line (also with `reveal = "word"`, see the module
     /// documentation), `♪` in a music break, or artist and title.
     pub text: String,
-    /// How many bytes of `text` are visible (the words sung so far; all of it otherwise).
+    /// Where the visible part of `text` starts, in bytes: 0, except for the piece of a word that
+    /// broke off ([`broken_piece`]), which shows only that word.
+    pub from: usize,
+    /// Where the visible part ends, in bytes (the words sung so far; all of it otherwise).
     pub visible: usize,
     /// Artist and title instead of missing lyrics: drawn at [`DIMMED`] opacity.
     pub dimmed: bool,
+    /// The line's last word broke off (`last_word = "break-off"`): it is not visible any more.
+    pub broken: bool,
 }
 
 impl ShownText {
+    /// All of `text`, visible.
+    #[must_use]
+    pub fn whole(text: String, dimmed: bool) -> Self {
+        Self { visible: text.len(), text, from: 0, dimmed, broken: false }
+    }
+
+    /// The first `visible` bytes of `text`, visible.
+    #[must_use]
+    pub const fn prefix(text: String, visible: usize) -> Self {
+        Self { text, from: 0, visible, dimmed: false, broken: false }
+    }
+
     /// Whether nothing of it is visible (a line whose first word is not sung yet).
     #[must_use]
     pub fn is_blank(&self) -> bool {
-        self.text[..self.visible].trim().is_empty()
+        self.text.get(self.from..self.visible).is_none_or(|v| v.trim().is_empty())
     }
+
+    /// Whether this is the piece of a word that broke off, not a line.
+    #[must_use]
+    pub const fn is_piece(&self) -> bool {
+        self.from > 0
+    }
+}
+
+/// Where the last word of a cleaned line starts, in bytes (after its last space); `None` for a
+/// line of one word.
+#[must_use]
+pub fn last_word_start(line: &str) -> Option<usize> {
+    let space = line.rfind(' ')?;
+    let start = space + 1;
+    (start < line.len() && !line[..space].trim().is_empty()).then_some(start)
+}
+
+/// The piece of a line whose last word broke off: the same text, with only that word visible.
+#[must_use]
+pub fn broken_piece(line: &ShownText) -> Option<ShownText> {
+    (line.broken && line.visible > 0 && line.visible < line.text.len()).then(|| ShownText {
+        text: line.text.clone(),
+        from: line.visible,
+        visible: line.text.len(),
+        dimmed: line.dimmed,
+        broken: false,
+    })
 }
 
 /// Makes text from a media player safe to draw on one line: control and bidi control
@@ -134,24 +203,32 @@ pub fn clean(s: &str) -> String {
 #[must_use]
 pub fn shown_text(info: Option<&LyricsInfo>, w: &WallpaperWidget) -> Option<ShownText> {
     let info = info.filter(|i| i.playing)?;
-    let whole = |text: String| {
-        let visible = text.len();
-        Some(ShownText { text, visible, dimmed: false })
-    };
     match info.status {
-        LyricsStatus::Ready { music: true, .. } | LyricsStatus::Instrumental => whole(MUSIC.to_owned()),
+        LyricsStatus::Ready { music: true, .. } | LyricsStatus::Instrumental => {
+            Some(ShownText::whole(MUSIC.to_owned(), false))
+        }
         LyricsStatus::Ready { .. } => {
             let line = clean(&info.line);
-            if w.reveal == LyricsReveal::Line {
-                return whole(line);
-            }
-            let sung = clean(&info.sung);
-            // The sung words begin the line; text that does not (a broken file) shows as sung.
-            if line.starts_with(&sung) {
-                Some(ShownText { visible: sung.len(), text: line, dimmed: false })
+            let mut shown = if w.reveal == LyricsReveal::Line {
+                ShownText::whole(line, false)
             } else {
-                whole(sung)
+                let sung = clean(&info.sung);
+                // The sung words begin the line; text that does not (a broken file) shows as sung.
+                if line.starts_with(&sung) {
+                    ShownText::prefix(line, sung.len())
+                } else {
+                    ShownText::whole(sung, false)
+                }
+            };
+            // Once the last word has been sung it breaks off (a line of one word stays whole).
+            if w.last_word == LastWord::BreakOff
+                && info.over
+                && let Some(start) = last_word_start(&shown.text)
+            {
+                shown.visible = start;
+                shown.broken = true;
             }
+            Some(shown)
         }
         LyricsStatus::Searching | LyricsStatus::Missing | LyricsStatus::Unavailable => {
             if w.fallback == LyricsFallback::Hide {
@@ -163,7 +240,7 @@ pub fn shown_text(info: Option<&LyricsInfo>, w: &WallpaperWidget) -> Option<Show
                 (true, false) => title,
                 (false, false) => format!("{artist} \u{2013} {title}"),
             };
-            Some(ShownText { visible: song.len(), text: song, dimmed: true })
+            Some(ShownText::whole(song, true))
         }
     }
 }
@@ -337,6 +414,115 @@ impl Shadow {
     }
 }
 
+/// The part of a picture of `size` pixels kept for a piece: its box (`[left, top, right,
+/// bottom]` in the picture) and `pad` pixels on every side (glyphs that reach beyond their box,
+/// the shadow), within the picture: `[x, y, width, height]` in whole pixels (`None`: nothing of it
+/// lies in the picture).
+#[must_use]
+pub fn piece_crop(size: [u32; 2], bounds: [f32; 4], pad: f32) -> Option<[u32; 4]> {
+    if !(bounds.iter().all(|v| v.is_finite()) && pad.is_finite()) {
+        return None;
+    }
+    let pad = pad.max(0.0);
+    let x0 = (bounds[0] - pad).floor().max(0.0);
+    let y0 = (bounds[1] - pad).floor().max(0.0);
+    let x1 = (bounds[2] + pad).ceil().min(size[0] as f32);
+    let y1 = (bounds[3] + pad).ceil().min(size[1] as f32);
+    (x1 > x0 && y1 > y0).then_some([x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32])
+}
+
+/// The pixels of an RGBA8 picture `width` pixels wide within `crop` (`[x, y, width, height]`);
+/// what lies outside the picture is transparent.
+#[must_use]
+pub fn crop_rgba(rgba: &[u8], width: u32, crop: [u32; 4]) -> Vec<u8> {
+    let [x, y, w, h] = crop.map(|v| v as usize);
+    let stride = width as usize * 4;
+    let mut out = vec![0u8; w * h * 4];
+    for (row, dst) in out.chunks_exact_mut(w * 4).enumerate() {
+        let start = (y + row) * stride + x * 4;
+        if let Some(src) = rgba.get(start..start + w * 4) {
+            dst.copy_from_slice(src);
+        }
+    }
+    out
+}
+
+/// Where a piece of text joins the rest of its line: the bottom corner of its box on the side the
+/// line comes from (the left in left-to-right text), on the surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PiecePivot {
+    /// The corner, in surface pixels.
+    pub point: [f32; 2],
+    /// The text runs right to left: the piece joined the line at its right and tips the other
+    /// way.
+    pub rtl: bool,
+}
+
+/// How a broken-off word lies at a moment of its fall.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BreakPose {
+    /// How far it is turned around its pivot, in radians (clockwise on the screen).
+    pub angle: f32,
+    /// How far it moved, in pixels (`x` right, `y` down).
+    pub offset: [f32; 2],
+    /// Its opacity (0.0–1.0).
+    pub opacity: f32,
+}
+
+/// The pose of a word `age` seconds after it broke off, at a font size of `font_px` (`None` once
+/// it has fallen away, after [`BREAK_SECONDS`]): a quick crack, then it sags around the corner
+/// where it joined the line, faster and faster, comes loose after [`DETACH_SECONDS`] and falls,
+/// turning on and drifting away from the line while it fades out.
+#[must_use]
+pub fn break_pose(age: f32, font_px: f32, rtl: bool) -> Option<BreakPose> {
+    let age = if age.is_finite() { age.max(0.0) } else { BREAK_SECONDS };
+    if age >= BREAK_SECONDS {
+        return None;
+    }
+    let h = if font_px.is_finite() { font_px.max(1.0) } else { 32.0 };
+    let (degrees, offset, opacity) = if age < CRACK_SECONDS {
+        (CRACK_DEGREES * age / CRACK_SECONDS, [0.0, 0.0], 1.0)
+    } else if age < DETACH_SECONDS {
+        let x = (age - CRACK_SECONDS) / (DETACH_SECONDS - CRACK_SECONDS);
+        (CRACK_DEGREES + (HINGE_DEGREES - CRACK_DEGREES) * x * x, [0.0, 0.0], 1.0)
+    } else {
+        let t = age - DETACH_SECONDS;
+        let fade = t / (BREAK_SECONDS - DETACH_SECONDS);
+        (HINGE_DEGREES + SPIN_DEGREES * t, [DRIFT * h * t, 0.5 * GRAVITY * h * t * t], 1.0 - fade * fade)
+    };
+    let sign = if rtl { -1.0 } else { 1.0 };
+    Some(BreakPose {
+        angle: sign * degrees.to_radians(),
+        offset: [sign * offset[0], offset[1]],
+        opacity: opacity.clamp(0.0, 1.0),
+    })
+}
+
+/// A picture drawn at `rect` (`[x, y, width, height]` on the surface), turned by `pose` around
+/// `pivot` and moved: the transform from surface pixels back to the picture's texture
+/// coordinates (two rows of `[x, y, 1]` factors) and the area the moved picture covers
+/// (`[x, y, width, height]`, whole pixels).
+#[must_use]
+pub fn moved_picture(rect: [f32; 4], pivot: [f32; 2], pose: &BreakPose) -> ([[f32; 3]; 2], [f32; 4]) {
+    let (sin, cos) = pose.angle.sin_cos();
+    let (w, h) = (rect[2].max(1.0), rect[3].max(1.0));
+    // Forward: p' = R(angle) (p - pivot) + pivot + offset; backward with R(-angle).
+    let moved = [pivot[0] + pose.offset[0], pivot[1] + pose.offset[1]];
+    let back = [
+        [cos / w, sin / w, (pivot[0] - rect[0] - cos * moved[0] - sin * moved[1]) / w],
+        [-sin / h, cos / h, (pivot[1] - rect[1] + sin * moved[0] - cos * moved[1]) / h],
+    ];
+    let corners = [[rect[0], rect[1]], [rect[0] + w, rect[1]], [rect[0], rect[1] + h], [rect[0] + w, rect[1] + h]];
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for [x, y] in corners {
+        let (dx, dy) = (x - pivot[0], y - pivot[1]);
+        let (px, py) = (cos * dx - sin * dy + moved[0], sin * dx + cos * dy + moved[1]);
+        (x0, y0, x1, y1) = (x0.min(px), y0.min(py), x1.max(px), y1.max(py));
+    }
+    let (x0, y0) = (x0.floor(), y0.floor());
+    (back, [x0, y0, x1.ceil() - x0, y1.ceil() - y0])
+}
+
 /// Box blur of one channel, horizontally then vertically (one pass of each).
 fn box_blur(src: &[f32], width: usize, height: usize, radius: usize, tmp: &mut Vec<f32>, out: &mut Vec<f32>) {
     let window = (2 * radius + 1) as f32;
@@ -433,6 +619,7 @@ mod tests {
             status,
             sung: "Hello there".into(),
             line: "Hello there world".into(),
+            over: false,
             next: "Next line".into(),
         }
     }
@@ -462,6 +649,113 @@ mod tests {
         // Sung words that do not begin the line are shown as they are.
         let odd = LyricsInfo { sung: "Other".into(), ..info(READY) };
         assert_eq!(shown_text(Some(&odd), &w).unwrap().text, "Other");
+    }
+
+    #[test]
+    fn the_last_word_breaks_off_once_it_was_sung() {
+        let w = WallpaperWidget { last_word: LastWord::BreakOff, ..lyrics() };
+        let sung = LyricsInfo { sung: "Hello there world".into(), ..info(READY) };
+        let shown = shown_text(Some(&sung), &w).unwrap();
+        assert!(!shown.broken && shown.visible == shown.text.len(), "sung, but not over yet");
+        let over = LyricsInfo { sung: "Hello there world".into(), over: true, ..info(READY) };
+        let line = shown_text(Some(&over), &w).unwrap();
+        assert_eq!(
+            (line.text.as_str(), &line.text[..line.visible], line.broken),
+            ("Hello there world", "Hello there ", true)
+        );
+        let piece = broken_piece(&line).unwrap();
+        assert_eq!((piece.text.as_str(), &piece.text[piece.from..piece.visible]), ("Hello there world", "world"));
+        assert!(piece.is_piece() && !line.is_piece() && !piece.is_blank() && !line.is_blank());
+        assert_eq!(broken_piece(&shown), None, "no piece of a whole line");
+        // The same with `reveal = "line"`.
+        let whole = WallpaperWidget { reveal: LyricsReveal::Line, ..w.clone() };
+        assert_eq!(shown_text(Some(&over), &whole).unwrap(), line);
+        // It stays by default; a line of one word stays whole; music breaks and artist and title
+        // never break.
+        assert!(!shown_text(Some(&over), &lyrics()).unwrap().broken);
+        let one = LyricsInfo { sung: "Yeah".into(), line: " Yeah ".into(), over: true, ..info(READY) };
+        let shown = shown_text(Some(&one), &w).unwrap();
+        assert!(!shown.broken && broken_piece(&shown).is_none());
+        let music = LyricsStatus::Ready { source: LyricsSource::File, estimated: true, music: true };
+        for status in [music, LyricsStatus::Missing] {
+            let shown = shown_text(Some(&LyricsInfo { over: true, ..info(status) }), &w).unwrap();
+            assert!(!shown.broken, "{status:?}");
+        }
+        assert_eq!(
+            (last_word_start("a b"), last_word_start("word"), last_word_start("x  y")),
+            (Some(2), None, Some(3))
+        );
+    }
+
+    #[test]
+    fn a_broken_word_tips_over_and_falls_away() {
+        let start = break_pose(0.0, 40.0, false).unwrap();
+        assert_eq!((start.angle, start.offset, start.opacity), (0.0, [0.0, 0.0], 1.0));
+        // It tips clockwise around the corner where it joined the line, in place, faster and faster.
+        let (a, b) = (break_pose(0.2, 40.0, false).unwrap(), break_pose(0.4, 40.0, false).unwrap());
+        assert!(0.0 < a.angle && a.angle < b.angle && b.angle < 20f32.to_radians(), "{a:?} {b:?}");
+        assert_eq!((a.offset, b.offset, b.opacity), ([0.0, 0.0], [0.0, 0.0], 1.0));
+        // Coming loose does not jerk it.
+        let (held, loose) =
+            (break_pose(DETACH_SECONDS - 1e-4, 40.0, false).unwrap(), break_pose(DETACH_SECONDS, 40.0, false).unwrap());
+        assert!((held.angle - loose.angle).abs() < 1e-3 && loose.offset == [0.0, 0.0] && loose.opacity == 1.0);
+        // Then it falls, drifts away from the line, turns on and fades out.
+        let late = break_pose(1.0, 40.0, false).unwrap();
+        assert!(late.offset[1] > 40.0 && late.offset[0] > 0.0 && late.angle > b.angle, "{late:?}");
+        assert!(late.opacity > 0.0 && late.opacity < 0.6, "{late:?}");
+        // Twice the font size, twice the distance; right-to-left text tips the other way.
+        let big = break_pose(1.0, 80.0, false).unwrap();
+        assert!((big.offset[1] - 2.0 * late.offset[1]).abs() < 1e-3 && big.angle == late.angle);
+        let rtl = break_pose(1.0, 40.0, true).unwrap();
+        assert_eq!(
+            (rtl.angle, rtl.offset, rtl.opacity),
+            (-late.angle, [-late.offset[0], late.offset[1]], late.opacity)
+        );
+        // Gone after BREAK_SECONDS; broken input does not fail.
+        assert_eq!((break_pose(BREAK_SECONDS, 40.0, false), break_pose(f32::NAN, 40.0, false)), (None, None));
+        assert_eq!(break_pose(-1.0, f32::NAN, false), Some(start));
+    }
+
+    #[test]
+    fn moved_pictures_map_back_to_their_texture() {
+        let close =
+            |a: [f32; 2], b: [f32; 2]| assert!((a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4, "{a:?} {b:?}");
+        let back = |m: [[f32; 3]; 2], p: [f32; 2]| {
+            [m[0][0] * p[0] + m[0][1] * p[1] + m[0][2], m[1][0] * p[0] + m[1][1] * p[1] + m[1][2]]
+        };
+        let rect = [100.0, 50.0, 80.0, 40.0];
+        let pivot = [100.0, 90.0];
+        // In place: the picture's own rectangle, sampled one to one.
+        let still = BreakPose { angle: 0.0, offset: [0.0, 0.0], opacity: 1.0 };
+        let (m, area) = moved_picture(rect, pivot, &still);
+        assert_eq!(area, rect);
+        close(back(m, [100.0, 50.0]), [0.0, 0.0]);
+        close(back(m, [180.0, 90.0]), [1.0, 1.0]);
+        // A quarter turn clockwise around the bottom-left corner: the top-right corner lands at
+        // (140, 170), the top-left one at (140, 90), and moving adds to both.
+        let turned = BreakPose { angle: std::f32::consts::FRAC_PI_2, offset: [0.0, 0.0], opacity: 1.0 };
+        let (m, area) = moved_picture(rect, pivot, &turned);
+        close(back(m, [140.0, 170.0]), [1.0, 0.0]);
+        close(back(m, [140.0, 90.0]), [0.0, 0.0]);
+        close(back(m, [100.0, 90.0]), [0.0, 1.0]);
+        assert_eq!(area, [100.0, 90.0, 40.0, 80.0]);
+        let fallen = BreakPose { offset: [5.0, 30.0], ..turned };
+        let (m, area) = moved_picture(rect, pivot, &fallen);
+        close(back(m, [145.0, 200.0]), [1.0, 0.0]);
+        assert_eq!(area, [105.0, 120.0, 40.0, 80.0]);
+    }
+
+    #[test]
+    fn pieces_are_cut_out_of_their_picture() {
+        // The box of the word with 3 px around it, within a 100 × 40 picture.
+        assert_eq!(piece_crop([100, 40], [60.2, 5.0, 90.0, 30.5], 3.0), Some([57, 2, 36, 32]));
+        assert_eq!(piece_crop([100, 40], [80.0, 5.0, 99.0, 39.0], 6.0), Some([74, 0, 26, 40]), "within the picture");
+        assert_eq!(piece_crop([100, 40], [120.0, 5.0, 130.0, 10.0], 3.0), None, "outside");
+        assert_eq!(piece_crop([100, 40], [f32::NAN, 0.0, 1.0, 1.0], 3.0), None);
+        // A 4 × 2 picture with numbered pixels: the middle 2 × 1 and a crop beyond its edge.
+        let rgba: Vec<u8> = (0..8u8).flat_map(|i| [i, i, i, 255]).collect();
+        assert_eq!(crop_rgba(&rgba, 4, [1, 1, 2, 1]), [5, 5, 5, 255, 6, 6, 6, 255]);
+        assert_eq!(crop_rgba(&rgba, 4, [3, 1, 1, 2]), [7, 7, 7, 255, 0, 0, 0, 0]);
     }
 
     #[test]

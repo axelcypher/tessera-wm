@@ -1692,6 +1692,21 @@
         }
       ]
     },
+    "LastWord": {
+      "description": "What the last word of every line of a lyrics widget does once it has been sung.",
+      "oneOf": [
+        {
+          "description": "It stays in the line.",
+          "type": "string",
+          "const": "stay"
+        },
+        {
+          "description": "It breaks off the line, tips over and falls away.",
+          "type": "string",
+          "const": "break-off"
+        }
+      ]
+    },
     "Layout": {
       "description": "Layout name: bsp, columns, rows, vertical-stack, right-main-vertical-stack, horizontal-stack, ultrawide-vertical-stack, grid, scrolling or custom:<name>",
       "type": "string",
@@ -3798,6 +3813,11 @@
           "description": "What the widget shows.",
           "$ref": "#/$defs/WidgetKind2",
           "default": "audio-trace"
+        },
+        "last_word": {
+          "description": "`lyrics`: what the last word of every line does once it has been sung: `\"stay\"` or\n`\"break-off\"` (it breaks off the line, tips over and falls away while the rest of the\nline stays; a line of one word stays whole).",
+          "$ref": "#/$defs/LastWord",
+          "default": "stay"
         },
         "lyrics_dir": {
           "description": "`lyrics`: a folder with `.lrc` files named `Artist - Title.lrc` or `Title.lrc`; they win\nover the cache and LRCLIB (empty = none).",

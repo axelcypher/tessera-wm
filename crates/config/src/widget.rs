@@ -117,6 +117,28 @@ impl TextAlign {
     pub const ALL: [Self; 3] = [Self::Left, Self::Center, Self::Right];
 }
 
+/// What the last word of every line of a lyrics widget does once it has been sung.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum LastWord {
+    /// It stays in the line.
+    #[default]
+    Stay,
+    /// It breaks off the line, tips over and falls away.
+    BreakOff,
+}
+
+impl LastWord {
+    /// The name used in the configuration (`"stay"`, `"break-off"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stay => "stay",
+            Self::BreakOff => "break-off",
+        }
+    }
+}
+
 /// Where the line of an audio trace travels: `"left"`, `"right"`, `"up"`, `"down"` or an angle
 /// in degrees (counterclockwise from "right": 0 = right, 90 = up, 180 = left, 270 = down).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -392,6 +414,10 @@ pub struct WallpaperWidget {
     /// `lyrics`: a soft dark shadow behind the text, so that it stays readable on bright
     /// wallpapers.
     pub shadow: bool,
+    /// `lyrics`: what the last word of every line does once it has been sung: `"stay"` or
+    /// `"break-off"` (it breaks off the line, tips over and falls away while the rest of the
+    /// line stays; a line of one word stays whole).
+    pub last_word: LastWord,
     /// `lyrics`: shifts the lyrics in time, in milliseconds (-10000–10000). Positive values show
     /// every word later, negative values earlier (for players whose reported position is ahead
     /// of or behind what you hear).
@@ -447,6 +473,7 @@ impl Default for WallpaperWidget {
             align: TextAlign::Center,
             max_width: 0.6,
             shadow: true,
+            last_word: LastWord::Stay,
             offset_ms: 0,
             online: true,
             lyrics_dir: String::new(),
@@ -535,6 +562,7 @@ impl WallpaperWidget {
             ("align", self.align != d.align),
             ("max_width", self.max_width != d.max_width),
             ("shadow", self.shadow != d.shadow),
+            ("last_word", self.last_word != d.last_word),
             ("offset_ms", self.offset_ms != d.offset_ms),
             ("online", self.online != d.online),
             ("lyrics_dir", self.lyrics_dir != d.lyrics_dir),
@@ -588,7 +616,8 @@ mod tests {
         let cfg: WallpaperConfig = toml::from_str(
             "[[widgets]]\nkind = \"lyrics\"\n\
              [[widgets]]\nkind = \"lyrics\"\nposition = [0.1, 0.9]\ncolor = \"#ff000080\"\nfont_family = \" Bahnschrift \"\n\
-             font_size = 48\nalign = \"left\"\nmax_width = 0.4\nshadow = false\noffset_ms = -250\nonline = false\n\
+             font_size = 48\nalign = \"left\"\nmax_width = 0.4\nshadow = false\nlast_word = \"break-off\"\n\
+             offset_ms = -250\nonline = false\n\
              lyrics_dir = 'D:\\Lyrics'\nreveal = \"line\"\nfallback = \"hide\"\n",
         )
         .unwrap();
@@ -599,13 +628,13 @@ mod tests {
         );
         assert_eq!((w.font_size, w.align, w.max_width, w.shadow), (32.0, TextAlign::Center, 0.6, true));
         assert_eq!((w.offset_ms, w.online, w.lyrics_dir.as_str()), (0, true, ""));
-        assert_eq!((w.reveal, w.fallback), (LyricsReveal::Word, LyricsFallback::Title));
+        assert_eq!((w.reveal, w.fallback, w.last_word), (LyricsReveal::Word, LyricsFallback::Title, LastWord::Stay));
         assert!(w.uses_lyrics() && !w.uses_audio() && w.unused_keys().is_empty());
         let w = &cfg.widgets[1];
         assert_eq!((w.position(), w.color(), w.font()), ([0.1, 0.9], Color::rgba(255, 0, 0, 0x80), "Bahnschrift"));
         assert_eq!((w.font_size, w.align, w.max_width, w.shadow), (48.0, TextAlign::Left, 0.4, false));
         assert_eq!((w.offset_ms, w.online, w.lyrics_dir.as_str()), (-250, false, "D:\\Lyrics"));
-        assert_eq!((w.reveal, w.fallback), (LyricsReveal::Line, LyricsFallback::Hide));
+        assert_eq!((w.reveal, w.fallback, w.last_word), (LyricsReveal::Line, LyricsFallback::Hide, LastWord::BreakOff));
         // Unset position and colour are not written; the kind's defaults apply when read.
         let text = toml::to_string(&cfg.widgets[0]).unwrap();
         assert!(text.contains("kind = \"lyrics\"") && !text.contains("position") && !text.contains("color"), "{text}");
@@ -620,8 +649,14 @@ mod tests {
     fn keys_of_the_other_kind_are_named() {
         let w = WallpaperWidget { kind: WidgetKind::Lyrics, speed: 1.0, glow: 0.0, ..WallpaperWidget::default() };
         assert_eq!(w.unused_keys(), ["speed", "glow"]);
-        let w = WallpaperWidget { font_size: 50.0, shadow: false, online: false, ..WallpaperWidget::default() };
-        assert_eq!(w.unused_keys(), ["font_size", "shadow", "online"]);
+        let w = WallpaperWidget {
+            font_size: 50.0,
+            shadow: false,
+            last_word: LastWord::BreakOff,
+            online: false,
+            ..WallpaperWidget::default()
+        };
+        assert_eq!(w.unused_keys(), ["font_size", "shadow", "last_word", "online"]);
         assert!(WallpaperWidget::default().unused_keys().is_empty());
         // Shared keys belong to every kind.
         let w = WallpaperWidget {

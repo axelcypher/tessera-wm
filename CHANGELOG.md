@@ -14,6 +14,19 @@ such as `-rc.1`.
 
 ## [Unreleased]
 
+### Configuration
+
+* `[[wallpaper.widgets]]`, kind `lyrics`: new key `last_word` (`"stay"`, the default, or
+  `"break-off"`). Going back to 0.5.0 with `last_word` in the user file: 0.5.0 does not know the
+  key and runs without the user file.
+
+### Added
+
+* Lyrics widget on the wallpaper: with `last_word = "break-off"` (in the settings app: **Last
+  word**, *breaks off and falls away*) the last word of every line breaks off once it has been
+  sung, tips over at the corner where it joined the line and falls away while the rest of the
+  line stays ([docs/wallpapers.md](docs/wallpapers.md#widgets-lyrics)).
+
 ### Changed
 
 * Settings: more space between the window's edges and the page, the page tabs, the icon of the

@@ -655,6 +655,50 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 }
 ";
 
+/// Draws the picture of [`TEXT_PS`] turned and moved: a word that broke off a line and falls
+/// away. The viewport covers the area of the moved picture; every pixel is mapped back to the
+/// picture's texture coordinates with a 2×3 transform, and is transparent outside the picture.
+/// The colours are premultiplied, so the opacity scales all four channels. See
+/// [`TextMovedConstants`] and [`crate::lyrics::moved_picture`].
+pub const TEXT_MOVED_PS: &str = r"
+Texture2D src : register(t0);
+SamplerState samp : register(s0);
+cbuffer Moved : register(b0) { float4 row0; float4 row1; float4 fade; };
+float4 main(float4 pos : SV_Position, float2 unused : TEXCOORD0) : SV_Target
+{
+    float2 uv = float2(dot(row0.xy, pos.xy) + row0.z, dot(row1.xy, pos.xy) + row1.z);
+    if (any(uv < 0.0) || any(uv > 1.0)) return 0;
+    return src.SampleLevel(samp, uv, 0) * fade.x;
+}
+";
+
+/// Constants of [`TEXT_MOVED_PS`] (`cbuffer Moved`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TextMovedConstants {
+    /// First row of the transform from target pixels to texture coordinates (`x`, `y`, offset;
+    /// `w` unused).
+    pub row0: [f32; 4],
+    /// Second row.
+    pub row1: [f32; 4],
+    /// The opacity in `x` (the rest unused).
+    pub fade: [f32; 4],
+}
+
+impl TextMovedConstants {
+    /// Constants for a picture mapped back with `transform` (see
+    /// [`crate::lyrics::moved_picture`]) at `opacity`.
+    #[must_use]
+    pub fn new(transform: [[f32; 3]; 2], opacity: f32) -> Self {
+        let [a, b] = transform;
+        Self {
+            row0: [a[0], a[1], a[2], 0.0],
+            row1: [b[0], b[1], b[2], 0.0],
+            fade: [opacity.clamp(0.0, 1.0), 0.0, 0.0, 0.0],
+        }
+    }
+}
+
 /// Box-filters a region of a large texture into the small RGB canvas: 4x4 bilinear taps
 /// spread over the footprint of the destination pixel, so thin details are averaged instead of
 /// aliased. `region` selects the sampled part of the source (`xy` = offset, `zw` = size in
@@ -1239,6 +1283,14 @@ mod tests {
         let c = CaptureConstants::new(crate::capture::rotation_transform(crate::capture::Rotation::Rotate90), 512, 256);
         assert_eq!((c.row0, c.row1), ([0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 1.0, 0.0]));
         assert_eq!(c.footprint, [1.0 / 512.0, 1.0 / 256.0]);
+    }
+
+    #[test]
+    fn text_moved_constants() {
+        assert_eq!(size_of::<TextMovedConstants>(), 48);
+        assert_eq!((offset_of!(TextMovedConstants, row1), offset_of!(TextMovedConstants, fade)), (16, 32));
+        let c = TextMovedConstants::new([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], 1.5);
+        assert_eq!((c.row0, c.row1, c.fade), ([1.0, 2.0, 3.0, 0.0], [4.0, 5.0, 6.0, 0.0], [1.0, 0.0, 0.0, 0.0]));
     }
 
     #[test]

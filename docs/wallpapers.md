@@ -1213,6 +1213,7 @@ font_size = 32                    # pixels at 100 % scaling (8-160), grows with 
 max_width = 0.6                   # the widest line, as a fraction of the monitor width (0.1-1.0)
 color = "#ffffff"
 shadow = true                     # a soft dark shadow, readable on bright wallpapers
+last_word = "stay"                # "break-off": once sung, the last word breaks off and falls away
 opacity = 1.0
 offset_ms = 0                     # positive: every word later; negative: earlier (-10000-10000)
 online = true                     # look lyrics up on LRCLIB (sends title, artist, album, length)
@@ -1233,6 +1234,14 @@ warns about them.
   words are drawn, so every word appears where it stays and the line does not move while it
   builds up. `offset_ms` corrects players whose reported position is ahead of or behind what you
   hear. Without word time stamps in the lyrics the word times are estimated.
+* With `last_word = "break-off"`, the last word of every line breaks off once it has been sung
+  (when its time is over, for lyrics with word time stamps their end stamp): it tips over at the
+  corner where it joined the line (the right one in right-to-left text), sags, comes loose and
+  falls away turning, fading out within 1.2 seconds, while the rest of the line stays until the
+  next one. A word that is still falling when the next line comes keeps falling. The last word is
+  what follows the line's last space, so a line of one word, like `♪` and artist and title, stays
+  whole. A line that is already over when the widget starts showing it (after a pause or a
+  change of the settings) shows without its last word, nothing falls.
 * `♪` in a music break (before the first line, on empty lines, and once a line is sung and the
   next is still far away) and for an instrumental track.
 * While a song has no synchronized lyrics, while they are looked up and when they cannot be
@@ -1264,7 +1273,10 @@ uses an answer the other one has cached meanwhile).
   blurred on the CPU, only when it changes (a word, a line, a setting, the monitor's scale); the
   picture is uploaded as a texture of its own size. Every frame draws it as one textured
   rectangle over the wallpaper; a still wallpaper (an image, the fallback colour) draws one new
-  frame per word and nothing in between. Lyrics never make a monitor composite like a scene.
+  frame per word and nothing in between. Lyrics make a monitor composite like a scene only while
+  a word that broke off falls (`last_word = "break-off"`, 1.2 seconds per line, at
+  `[wallpaper] fps`): the word is rasterized once, as a picture of its own, and every frame draws
+  it turned and moved.
 * After a device loss the pictures are rasterized and uploaded again; on the WARP software
   rasterizer they look the same.
 

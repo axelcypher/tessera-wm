@@ -50,7 +50,7 @@ use crate::canvas::{CANVAS_HEIGHT, CANVAS_WIDTH, CpuImage, Flash, blend_flash};
 use crate::control::ControlEvent;
 use crate::gpu_guard::{self, GpuGuard, HardwareRecheck, LossCause, PROBE_SIZE, PROBE_TIMEOUT, ProgramRun};
 use crate::layers::{LayerMotion, TickInputs, composite_constants, plan_tick};
-use crate::lyrics::TextRequest;
+use crate::lyrics::{PiecePivot, TextRequest, break_pose, moved_picture};
 use crate::package::params::PackedParams;
 use crate::package::{Origin, PackageKind, Program};
 use crate::plan::{
@@ -578,13 +578,17 @@ struct WidgetTargets {
     capacity: usize,
 }
 
-/// The picture of a lyrics widget's text on the GPU.
+/// The picture of a lyrics widget's text on the GPU, or of a word that broke off.
 #[derive(Debug)]
 struct TextSlot {
     /// What it shows.
     request: TextRequest,
     /// The texture and where it is drawn (`[x, y, width, height]`); `None`: nothing visible.
     picture: Option<(ID3D11ShaderResourceView, [f32; 4])>,
+    /// For a word that broke off: where it joined its line, which it falls away from.
+    pivot: Option<PiecePivot>,
+    /// The font size it was drawn at (the fall scales with it).
+    font_px: f32,
 }
 
 /// The latest results of the lyrics source and the rasterizer of the lyrics widgets.
@@ -945,8 +949,16 @@ impl Surface {
     ) -> Result<(), GpuError> {
         self.update_texts(gpu, lyrics)?;
         for slot in &self.texts {
-            if let Some((picture, rect)) = &slot.picture {
-                gpu.draw_text(backbuffer, picture, *rect)?;
+            let Some((picture, rect)) = &slot.picture else { continue };
+            match slot.pivot {
+                None => gpu.draw_text(backbuffer, picture, *rect)?,
+                // A word that broke off, turned and moved for the time since then.
+                Some(pivot) => {
+                    let age = self.widgets.piece_age(&slot.request.text);
+                    let Some(pose) = age.and_then(|age| break_pose(age, slot.font_px, pivot.rtl)) else { continue };
+                    let (transform, area) = moved_picture(*rect, pivot.point, &pose);
+                    gpu.draw_text_moved(backbuffer, picture, transform, area, pose.opacity)?;
+                }
             }
         }
         Ok(())
@@ -962,15 +974,16 @@ impl Surface {
                 continue;
             }
             let Some(rasterizer) = lyrics.rasterizer() else { continue };
-            let picture = match rasterizer.render(request) {
+            let (picture, pivot, font_px) = match rasterizer.render(request) {
                 Ok(Some(image)) => {
                     let texture = gpu.text_texture(image.width, image.height, &image.rgba)?;
-                    Some((texture, [image.at[0], image.at[1], image.width as f32, image.height as f32]))
+                    let rect = [image.at[0], image.at[1], image.width as f32, image.height as f32];
+                    (Some((texture, rect)), image.pivot, image.font_px)
                 }
-                Ok(None) => None,
+                Ok(None) => (None, None, request.layout.font_px),
                 Err(e) => return Err(GpuError::Failed(format!("lyrics: {e}"))),
             };
-            self.texts.push(TextSlot { request: request.clone(), picture });
+            self.texts.push(TextSlot { request: request.clone(), picture, pivot, font_px });
         }
         Ok(())
     }
@@ -2332,8 +2345,11 @@ impl Renderer {
         }
         // A new text of a lyrics widget (a word, a line, a setting) needs one frame; between
         // words nothing is drawn for it (with layers: one composite without a new background).
+        // A word that broke off is a picture of its own while it falls (the widgets animate
+        // meanwhile, so frames come at the widget rate).
         let wanted_texts: Vec<TextRequest> = if gpu.can_draw_text() && !sp.paused {
-            surface.widgets.texts().map(|(p, t)| TextRequest::of(p, t)).collect()
+            let lines = surface.widgets.texts().map(|(p, t)| TextRequest::of(p, t));
+            lines.chain(surface.widgets.pieces().map(|(p, t)| TextRequest::of(p, t))).collect()
         } else {
             Vec::new()
         };

@@ -2022,6 +2022,7 @@ mod tests {
             status,
             sung: "Hello".into(),
             line: "Hello world".into(),
+            over: false,
             next: "Next line".into(),
         }
     }

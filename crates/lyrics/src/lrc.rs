@@ -364,7 +364,9 @@ pub enum Shown {
     },
 }
 
-/// What is visible at `pos_ms` and when that changes next (`None`: not before the end).
+/// What is visible at `pos_ms` and when that changes next (`None`: not before the end): the next
+/// word, the end of the line's last word ([`Line::end_ms`], which [`crate::LyricsInfo::over`]
+/// reports), the next line or a break.
 #[must_use]
 pub fn show(lyrics: &Lyrics, pos_ms: u64) -> (Shown, Option<u64>) {
     let lines = &lyrics.lines;
@@ -385,7 +387,8 @@ pub fn show(lyrics: &Lyrics, pos_ms: u64) -> (Shown, Option<u64>) {
     let words = line.words.partition_point(|w| w.start_ms <= pos_ms).max(1);
     let next_word = line.words.get(words).map(|w| w.start_ms);
     let next_break = breaks.then_some(linger_end);
-    let next = [next_word, next_break, next_start].into_iter().flatten().filter(|&t| t > pos_ms).min();
+    let candidates = [next_word, Some(line.end_ms), next_break, next_start];
+    let next = candidates.into_iter().flatten().filter(|&t| t > pos_ms).min();
     (Shown::Line { index, words }, next)
 }
 
@@ -489,7 +492,8 @@ mod tests {
         assert_eq!(show(&l, 0), (Shown::Break, Some(10_000)), "intro");
         assert_eq!(show(&l, 10_000), (Shown::Line { index: 0, words: 1 }, Some(11_000)));
         assert_eq!(show(&l, 11_500), (Shown::Line { index: 0, words: 2 }, Some(12_000)));
-        assert_eq!(show(&l, 12_999), (Shown::Line { index: 0, words: 3 }, Some(15_000)), "next line within the linger");
+        assert_eq!(show(&l, 12_500), (Shown::Line { index: 0, words: 3 }, Some(13_000)), "the end of the last word");
+        assert_eq!(show(&l, 13_000), (Shown::Line { index: 0, words: 3 }, Some(15_000)), "next line within the linger");
         assert_eq!(l.lines[0].sung(2), "one two");
         assert_eq!(show(&l, 15_000).0, Shown::Line { index: 1, words: 1 });
     }

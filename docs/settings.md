@@ -384,7 +384,8 @@ The description of the subpage names both.
   while it is empty and ▾ with the fonts that come with Windows; any installed font can be
   typed), the size (8–160 px at 100 % scaling), the colour (unset: white, in grey), the max width
   (0.1–1.0 of the monitor width; a longer line wraps onto a second line, then gets smaller), the
-  shadow and the opacity. *Lyrics*: the same rows as the bar's lyrics widget: the offset (a
+  shadow, **Last word** (it *stays in the line* or *breaks off and falls away* once it has been
+  sung) and the opacity. *Lyrics*: the same rows as the bar's lyrics widget: the offset (a
   slider from −10000 to 10000 ms), **Look up online (LRCLIB)** (with the note that title, artist,
   album and length go to lrclib.net), the lyrics folder, how a line appears (word by word or
   whole) and what it shows without lyrics (artist and title, muted, or nothing).

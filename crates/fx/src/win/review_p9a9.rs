@@ -21,7 +21,7 @@ fn request(text: &str, visible: usize, scale: f32, f: impl FnOnce(&mut Wallpaper
     let mut w = WallpaperWidget { kind: WidgetKind::Lyrics, ..WallpaperWidget::default() };
     f(&mut w);
     let plan = WidgetPlan { index: 0, monitor: 0, area: [0.0, 0.0, 1920.0, 1080.0], scale, widget: Arc::new(w) };
-    TextRequest::of(&plan, &ShownText { text: text.into(), visible, dimmed: false })
+    TextRequest::of(&plan, &ShownText::prefix(text.into(), visible))
 }
 
 /// The highest alpha on the outermost ring of pixels (anything above 0 means ink was cut off).
@@ -119,6 +119,7 @@ fn cleaned_text_keeps_the_sung_prefix() {
         status: LyricsStatus::Ready { source: LyricsSource::Cache, estimated: false, music: false },
         sung: sung.into(),
         line: line.into(),
+        over: false,
         next: String::new(),
     };
     let w = WallpaperWidget { kind: WidgetKind::Lyrics, ..WallpaperWidget::default() };

@@ -54,8 +54,8 @@ use crate::canvas::CpuImage;
 use crate::gpu_guard::LossCause;
 use crate::shader::{
     BLIT_PS, COMPOSITE_PS, DOWNSAMPLE_PS, DownsampleConstants, FULLSCREEN_VS, FrameConstants, LayerConstants,
-    MAX_LAYERS, MEDIA_PS, MediaConstants, PIXEL_TARGET, TEXT_PS, TRACE_COMPOSITE_PS, TRACE_PS, TRACE_VS,
-    TraceConstants, VERTEX_TARGET,
+    MAX_LAYERS, MEDIA_PS, MediaConstants, PIXEL_TARGET, TEXT_MOVED_PS, TEXT_PS, TRACE_COMPOSITE_PS, TRACE_PS, TRACE_VS,
+    TextMovedConstants, TraceConstants, VERTEX_TARGET,
 };
 use crate::widgets::{Capsule, WidgetDraw};
 
@@ -353,10 +353,12 @@ struct TracePipeline {
 }
 
 /// The objects that draw the pictures of lyrics widgets: [`TEXT_PS`] with premultiplied "over"
-/// blending.
+/// blending, and [`TEXT_MOVED_PS`] with its constants for words that broke off.
 #[derive(Debug)]
 struct TextPipeline {
     ps: ID3D11PixelShader,
+    moved_ps: ID3D11PixelShader,
+    moved_cb: ID3D11Buffer,
     over_blend: ID3D11BlendState,
 }
 
@@ -364,6 +366,8 @@ impl TextPipeline {
     fn new(cache: &ShaderCache, device: &ID3D11Device) -> Result<Self, GpuError> {
         Ok(Self {
             ps: internal_shader(cache, TEXT_PS, PIXEL_TARGET, |b| create_pixel_shader(device, b))?,
+            moved_ps: internal_shader(cache, TEXT_MOVED_PS, PIXEL_TARGET, |b| create_pixel_shader(device, b))?,
+            moved_cb: constant_buffer(device, std::mem::size_of::<TextMovedConstants>())?,
             over_blend: blend_state(device, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA)?,
         })
     }
@@ -1488,6 +1492,55 @@ impl Gpu {
             ctx.IASetInputLayout(None);
             ctx.VSSetShader(&self.vs, None);
             ctx.PSSetShader(&t.ps, None);
+            ctx.PSSetSamplers(0, Some(&[Some(self.clamp.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[Some(picture.clone())]));
+            ctx.Draw(3, 0);
+        }
+        Ok(())
+    }
+
+    /// Draws the picture of a lyrics widget's text turned and moved (a word that broke off):
+    /// `transform` maps the pixels of `area` (`[x, y, width, height]`, the area the moved
+    /// picture covers) back to the picture's texture coordinates, at `opacity` (see
+    /// [`crate::lyrics::moved_picture`]).
+    pub(crate) fn draw_text_moved(
+        &self,
+        target: &ID3D11RenderTargetView,
+        picture: &ID3D11ShaderResourceView,
+        transform: [[f32; 3]; 2],
+        area: [f32; 4],
+        opacity: f32,
+    ) -> Result<(), GpuError> {
+        let Some(t) = self.text.as_ref() else {
+            return Err(GpuError::Failed("lyrics widgets are unavailable".into()));
+        };
+        if opacity <= 0.0 || area[2] < 1.0 || area[3] < 1.0 {
+            return Ok(());
+        }
+        self.upload(&t.moved_cb, &TextMovedConstants::new(transform, opacity))?;
+        let viewport = D3D11_VIEWPORT {
+            TopLeftX: area[0],
+            TopLeftY: area[1],
+            Width: area[2],
+            Height: area[3],
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        // The blend state and the shader input are restored however this ends.
+        let _restore = RestoreStates(&self.context);
+        // SAFETY: all objects belong to this device and are used on the render thread; the
+        // vertex shader generates the triangle from SV_VertexID, so no input layout is needed.
+        unsafe {
+            let ctx = &self.context;
+            ctx.OMSetRenderTargets(Some(&[Some(target.clone())]), None::<&ID3D11DepthStencilView>);
+            ctx.OMSetBlendState(&t.over_blend, None, u32::MAX);
+            ctx.RSSetState(None);
+            ctx.RSSetViewports(Some(&[viewport]));
+            ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.IASetInputLayout(None);
+            ctx.VSSetShader(&self.vs, None);
+            ctx.PSSetShader(&t.moved_ps, None);
+            ctx.PSSetConstantBuffers(0, Some(&[Some(t.moved_cb.clone())]));
             ctx.PSSetSamplers(0, Some(&[Some(self.clamp.clone())]));
             ctx.PSSetShaderResources(0, Some(&[Some(picture.clone())]));
             ctx.Draw(3, 0);

@@ -104,6 +104,7 @@ pub(crate) fn widget_of(table: &Value) -> WallpaperWidget {
         align: field(table, "align").unwrap_or(d.align),
         max_width: field(table, "max_width").unwrap_or(d.max_width),
         shadow: field(table, "shadow").unwrap_or(d.shadow),
+        last_word: field(table, "last_word").unwrap_or(d.last_word),
         offset_ms: field(table, "offset_ms").unwrap_or(d.offset_ms),
         online: field(table, "online").unwrap_or(d.online),
         lyrics_dir: field(table, "lyrics_dir").unwrap_or(d.lyrics_dir),
@@ -190,6 +191,9 @@ const BAND_CHOICES: &[(&str, &str)] =
 /// The choices of `align`: value and label.
 const ALIGN_CHOICES: &[(&str, &str)] =
     &[("left", "left: the lines start there"), ("center", "centred on it"), ("right", "right: the lines end there")];
+
+/// The choices of `last_word` with their labels.
+const LAST_WORD_CHOICES: &[(&str, &str)] = &[("stay", "stays in the line"), ("break-off", "breaks off and falls away")];
 
 /// A made-up line of a song, for the preview of a lyrics widget.
 const SAMPLE_LINE: &str = "Paint the evening silver while the city hums along";
@@ -776,6 +780,16 @@ fn lyrics_settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &Wallpaper
                 None,
                 |ui, ctx| widgets::edit_bool(ui, ctx, &p, w.shadow),
             );
+            let p = path.key("last_word");
+            widgets::row_with_help(
+                ui,
+                ctx,
+                &p,
+                "Last word",
+                Some("Once it has been sung, the last word of each line can break off, tip over and fall away."),
+                Some("A line of one word stays whole."),
+                |ui, ctx| widgets::edit_choice(ui, ctx, &p, w.last_word.as_str(), LAST_WORD_CHOICES),
+            );
             let p = path.key("opacity");
             widgets::row(ui, ctx, &p, "Opacity", None, |ui, ctx| slider(ui, ctx, &p, w.opacity, UNIT, ""));
         });
@@ -1354,6 +1368,8 @@ mod tests {
             "Colour",
             "Max width",
             "Shadow",
+            "Last word",
+            "stays in the line",
             "Opacity",
             "Lyrics",
             "Offset",
@@ -1374,8 +1390,13 @@ mod tests {
         }
         assert!(!shows_part(&texts, "Audio capture is off"), "{texts:?}");
         assert!(!d.is_dirty(), "rendering changes nothing");
-        // Every alignment has a label.
+        // Every alignment and every choice of the last word has a label.
         assert!(TextAlign::ALL.iter().all(|a| ALIGN_CHOICES.iter().any(|(v, _)| *v == a.as_str())));
+        assert!(
+            [tessera_config::widget::LastWord::Stay, tessera_config::widget::LastWord::BreakOff]
+                .iter()
+                .all(|l| LAST_WORD_CHOICES.iter().any(|(v, _)| *v == l.as_str()))
+        );
     }
 
     /// A trace shows none of the lyrics options and keeps its audio warning.
@@ -1385,7 +1406,9 @@ mod tests {
         let texts = render(&mut d, &mut UiState::default(), &Live::default(), editor);
         assert!(shows(&texts, "Dot position") && shows(&texts, "Music"), "{texts:?}");
         assert!(shows_part(&texts, "Audio capture is off"), "{texts:?}");
-        for hidden in ["Text", "Alignment", "Max width", "Shadow", "Look up online (LRCLIB)", "Reveal", SAMPLE_LINE] {
+        for hidden in
+            ["Text", "Alignment", "Max width", "Shadow", "Last word", "Look up online (LRCLIB)", "Reveal", SAMPLE_LINE]
+        {
             assert!(!shows(&texts, hidden), "{hidden}: {texts:?}");
         }
         assert!(!d.is_dirty());
@@ -1396,7 +1419,7 @@ mod tests {
         let table: Value = toml::from_str::<Table>(
             "kind = \"lyrics\"\nfont_family = \"Bahnschrift\"\nfont_size = 48\nalign = \"left\"\nmax_width = 0.4\n\
              shadow = false\noffset_ms = -250\nonline = false\nlyrics_dir = 'D:\\Lyrics'\nreveal = \"line\"\n\
-             fallback = \"hide\"\n",
+             fallback = \"hide\"\nlast_word = \"break-off\"\n",
         )
         .map(Value::Table)
         .unwrap();
@@ -1408,8 +1431,12 @@ mod tests {
         assert_eq!((w.max_width, w.shadow, w.offset_ms, w.online), (0.4, false, -250, false));
         assert_eq!(w.lyrics_dir, "D:\\Lyrics");
         assert_eq!(
-            (w.reveal, w.fallback),
-            (tessera_config::bar::LyricsReveal::Line, tessera_config::bar::LyricsFallback::Hide)
+            (w.reveal, w.fallback, w.last_word),
+            (
+                tessera_config::bar::LyricsReveal::Line,
+                tessera_config::bar::LyricsFallback::Hide,
+                tessera_config::widget::LastWord::BreakOff
+            )
         );
         // Unset position and colour are the kind's defaults.
         assert_eq!(

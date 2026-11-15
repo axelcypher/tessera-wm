@@ -210,6 +210,9 @@ pub struct LyricsInfo {
     pub sung: String,
     /// The whole current line (empty in a break).
     pub line: String,
+    /// The last word of the current line has been sung: its end ([`lrc::Line::end_ms`]) is
+    /// past (false in a break).
+    pub over: bool,
     /// The next line with text (empty after the last one).
     pub next: String,
 }
@@ -446,23 +449,26 @@ impl Engine {
             status: LyricsStatus::Missing,
             sung: String::new(),
             line: String::new(),
+            over: false,
             next: String::new(),
         };
         match self.found(q)? {
             Err(status) => info.status = status,
             Ok((lyrics, source)) => {
-                let (shown, _) = lrc::show(&lyrics, self.lyrics_position(q, now));
+                let pos = self.lyrics_position(q, now);
+                let (shown, _) = lrc::show(&lyrics, pos);
                 let estimated = !lyrics.word_timed;
                 let next_from = match shown {
                     Shown::Break => {
                         info.status = LyricsStatus::Ready { source, estimated, music: true };
-                        lyrics.lines.partition_point(|l| l.start_ms <= self.lyrics_position(q, now))
+                        lyrics.lines.partition_point(|l| l.start_ms <= pos)
                     }
                     Shown::Line { index, words } => {
                         let line = &lyrics.lines[index];
                         info.status = LyricsStatus::Ready { source, estimated, music: false };
                         info.sung = line.sung(words);
                         info.line = line.text();
+                        info.over = pos >= line.end_ms;
                         index + 1
                     }
                 };
@@ -477,7 +483,8 @@ impl Engine {
     }
 
     /// When the result of [`Engine::infos`] may change next without a new reading: the next
-    /// word, line or break, or the next retry of a failed request. `None`: not by itself.
+    /// word, the end of the line's last word, the next line or break, or the next retry of a
+    /// failed request. `None`: not by itself.
     #[must_use]
     pub fn next_change(&self, now: Instant) -> Option<Instant> {
         let retry = match self.current.as_ref().map(|s| &s.remote) {
@@ -639,11 +646,16 @@ mod tests {
         // The next word comes at 1.5 s, without a new reading.
         assert_eq!(e.next_change(t0), Some(t0 + Duration::from_millis(400)));
         assert_eq!(info(&e, t0 + Duration::from_millis(400)).sung, "Hello there");
-        assert_eq!(info(&e, t0 + Duration::from_millis(900)).sung, "Hello there world");
+        let i = info(&e, t0 + Duration::from_millis(900));
+        assert_eq!((i.sung.as_str(), i.over), ("Hello there world", false));
+        // The last word ends at 2.5 s (the end stamp): the line is over, and that is a change.
+        assert_eq!(e.next_change(t0 + Duration::from_millis(900)), Some(t0 + Duration::from_millis(1_400)));
+        let i = info(&e, t0 + Duration::from_millis(1_400));
+        assert_eq!((i.sung.as_str(), i.over), ("Hello there world", true));
         // A long gap after the line: a music break, then the next line.
         let i = info(&e, t0 + Duration::from_millis(5_000));
         assert_eq!(i.status, LyricsStatus::Ready { source: LyricsSource::Cache, estimated: false, music: true });
-        assert_eq!((i.sung.as_str(), i.next.as_str()), ("", "Second line"));
+        assert_eq!((i.sung.as_str(), i.next.as_str(), i.over), ("", "Second line", false));
         assert_eq!(info(&e, t0 + Duration::from_millis(8_950)).sung, "Second");
     }
 
