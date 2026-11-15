@@ -928,8 +928,10 @@ impl Surface {
             Err(GpuError::Failed(e)) => Some(e.clone()),
             _ => None,
         };
-        texts?;
+        // Both failed: the traces' error is passed on and the lyrics' error stays in the status
+        // (`text_error`), so that neither is lost (P9v10-N2).
         traces?;
+        texts?;
         self.widget_error = None;
         Ok(())
     }

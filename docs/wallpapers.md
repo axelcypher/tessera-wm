@@ -1249,7 +1249,9 @@ semi-bold.
 **Privacy.** LRCLIB is asked only when no local file and no cached copy has the lyrics, and only
 with `online = true`: the request sends the title, artist, album and length of the playing track
 to lrclib.net. Answers (also "no lyrics" and "instrumental") are cached; deleting the cache
-folder is always safe.
+folder is always safe. The bar's lyrics widget and this one share the cache but read the media
+session on their own: while both are in use, each asks LRCLIB once for a new track (a retry
+uses an answer the other one has cached meanwhile).
 
 **Resource use.**
 
