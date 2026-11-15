@@ -14,6 +14,8 @@ such as `-rc.1`.
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-11-15
+
 ### Configuration
 
 * `[[wallpaper.widgets]]`: new kind `lyrics` with the keys `font_family`, `font_size`, `align`,
