@@ -6,8 +6,8 @@
 //! application must never block the caller. Windows of packaged (UWP) apps are hosted by
 //! `ApplicationFrameHost.exe`, whose icon would be wrong for all of them ([`is_shared_host`]).
 //!
-//! The class icon is in memory ([`class_icon`]); reading the icon of an executable
-//! ([`executable_icon`]) means file I/O (slow on a network drive), so callers do it on a
+//! The class icon is in memory (`class_icon`, Windows); reading the icon of an executable
+//! (`executable_icon`, Windows) means file I/O (slow on a network drive), so callers do it on a
 //! background thread.
 
 /// A square icon: `size * size` premultiplied BGRA pixels, rows top down.
