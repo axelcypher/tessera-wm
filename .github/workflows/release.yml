@@ -44,7 +44,7 @@ env:
 jobs:
   package:
     name: Build and package (Windows x64)
-    runs-on: [self-hosted, windows, helen]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER == 'helen' && '["self-hosted","windows","helen"]' || '"windows-latest"') }}
     timeout-minutes: 120
     env:
       SIGNING: ${{ secrets.WINDOWS_CERT_PFX != '' && secrets.WINDOWS_CERT_PASSWORD != '' }}
@@ -200,7 +200,7 @@ jobs:
     needs: package
     # Only for a pushed tag (a release) of a public repository; `publish` does not wait for it.
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.repository.private == false
-    runs-on: helen-linux
+    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -223,7 +223,7 @@ jobs:
     needs: package
     # Only for a pushed tag: a manual run is a dry run, also on a tag.
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    runs-on: helen-linux
+    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: write

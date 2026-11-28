@@ -29,7 +29,9 @@ Die Doku liegt in `docs/`. Eine Funktionsliste steht im README.
   [`docs/releasing.md`](docs/releasing.md).
 - **Entwicklung:** `dev`. CI läuft bei Pushes auf `main`/`dev` und bei jedem PR mit allen Jobs;
   Dependabot zielt auf `dev`. Die Jobs laufen auf eigenen Runnern auf helen (Windows-Dienst,
-  Label `[self-hosted, windows, helen]`; Linux über ARC, `helen-linux`). Ist helen aus, warten sie.
+  Label `[self-hosted, windows, helen]`; Linux über ARC, `helen-linux`), solange die Repo-Variable
+  `CI_RUNNER` den Wert `helen` hat. Ist helen aus, löscht ein Wächter (Homelab) sie, und die Jobs
+  laufen auf GitHub (`windows-latest`, `ubuntu-latest`).
 - **Übernahme:** per Pull Request `dev` → `main`, erst nach bestandenem Review. Der
   Auftraggeber merged.
 
