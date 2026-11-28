@@ -31,7 +31,7 @@ env:
 jobs:
   format:
     name: Format
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -43,7 +43,7 @@ jobs:
 
   windows:
     name: Windows (build, clippy, test)
-    runs-on: windows-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER == 'helen' && '["self-hosted","windows","helen"]' || '"windows-latest"') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -88,7 +88,7 @@ jobs:
 
   linux:
     name: Linux (portable crates, clippy, test)
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -112,7 +112,7 @@ jobs:
 
   msrv:
     name: Minimum supported Rust version
-    runs-on: windows-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER == 'helen' && '["self-hosted","windows","helen"]' || '"windows-latest"') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -128,7 +128,7 @@ jobs:
 
   firmware:
     name: QMK firmware module (host test)
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -145,7 +145,7 @@ jobs:
 
   deny:
     name: Dependencies (cargo deny)
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
       # Pinned release of cargo-deny; the archive is checked against this SHA-256 (the one

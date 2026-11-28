@@ -1868,6 +1868,7 @@ fn http_ok(d: &Desktop, text: &str) {
         status: 200,
         etag: Some("\"x\"".into()),
         last_modified: None,
+        location: None,
         body: text.as_bytes().to_vec(),
     }));
 }
@@ -1901,7 +1902,21 @@ fn community_rules_apply_below_the_configured_rules() {
     // Excluding an entry removes its rules: the window it ignored is managed now (P8-N1).
     env.write_config(&format!("{BASE_CONFIG}{user_rule}[community_rules]\nexclude = [\"Ghost\"]\n"));
     m.handle(Msg::ConfigChanged);
-    assert!(community_status(&mut m).preparing, "the updater converts the rules again");
+    // The updater may already be done (its rules then wait in the queue): the status reads
+    // `preparing` until the rules are sent, never afterwards before the manager has them.
+    if !community_status(&mut m).preparing {
+        // Then the converted rules must already wait in the queue.
+        let mut rules_waiting = false;
+        while let Ok(msg) = rx.try_recv() {
+            let is_rules = matches!(msg, Msg::CommunityRules(_));
+            m.handle(msg);
+            if is_rules {
+                rules_waiting = true;
+                break;
+            }
+        }
+        assert!(rules_waiting, "the updater converts the rules again");
+    }
     pump_until(&mut m, &rx, "exclude", |m| m.wm().community_rules().len() == 2);
     assert!(m.wm().is_managed(ghost), "managed once the community no longer ignores it");
     let status = community_status(&mut m);

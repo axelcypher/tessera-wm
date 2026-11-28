@@ -1289,10 +1289,16 @@ fn deciding_never_waits_for_media_files() {
     use std::sync::mpsc;
     use std::time::{Duration, SystemTime};
 
-    let mut f = Fixture::new(
+    // A UNC path is absolute only on Windows; elsewhere the same share is a mounted folder
+    // (a relative path would be resolved next to the configuration).
+    #[cfg(windows)]
+    const VIDEO: &str = r"\\nas\away\sea.mp4";
+    #[cfg(not(windows))]
+    const VIDEO: &str = "/mnt/nas/away/sea.mp4";
+    let mut f = Fixture::new(&format!(
         "[wallpaper]\nenabled = true\ndefault = \"clip\"\n\
-         [wallpaper.scenes.clip]\nbackground = { video = '\\\\nas\\away\\sea.mp4' }\n",
-    );
+         [wallpaper.scenes.clip]\nbackground = {{ video = '{VIDEO}' }}\n",
+    ));
     let time = |s: u64| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(s));
     let mtime = Arc::new(Mutex::new(time(1)));
     let current = Arc::clone(&mtime);
@@ -1316,7 +1322,7 @@ fn deciding_never_waits_for_media_files() {
     let _ = f.input(Input::Tick);
     let _ = f.input(Input::Tick);
     assert!(t.elapsed() < Duration::from_millis(200), "the decision waited {:?}", t.elapsed());
-    assert_eq!(key(&f), (PathBuf::from(r"\\nas\away\sea.mp4"), None));
+    assert_eq!(key(&f), (PathBuf::from(VIDEO), None));
     // The first answer is no change; the file is replaced afterwards.
     entered.recv_timeout(Duration::from_secs(10)).unwrap();
     release.send(()).unwrap();

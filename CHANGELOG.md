@@ -41,6 +41,19 @@ such as `-rc.1`.
 * Settings: more space between the window's edges and the page, the page tabs, the icon of the
   title bar and the status line (20 px instead of 14 px).
 
+### Fixed
+
+* Automatic updates work with the private repository: Tessera now sends a token with read
+  access from the credential manager (`latinum/github/releases`, shared with the other Latinum
+  applications) to GitHub's API and downloads the installer and `SHA256SUMS.txt` through the API,
+  following the redirect to GitHub's storage itself and without the token. Until now every check
+  ended with "status 404" and no update was ever found. Store the token once with
+  `cmdkey /generic:latinum/github/releases /user:token /pass` (it asks for the token)
+  ([docs/installation.md](docs/installation.md#automatic-updates)); `tesserac update status` and
+  System › Updates in the settings application show whether it is used. A token that is refused
+  while downloading is explained like one refused while checking, and a repository that was
+  renamed or moved is reported as such instead of a bare "status 301".
+
 ## [0.5.0] — 2026-11-15
 
 ### Configuration

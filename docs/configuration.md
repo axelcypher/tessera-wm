@@ -307,7 +307,12 @@ With the default `[update] enabled = true`, the window manager asks GitHub's API
 (`api.github.com`) for the list of Tessera's releases about a minute after it started and then
 every `interval_hours` (default six hours), through the same WinHTTP client as the community
 rules (system proxy, Windows certificate store, `tessera/<version>` user agent, an ETag so that
-an unchanged list is a "304 Not Modified"). Nothing is downloaded or installed without a
+an unchanged list is a "304 Not Modified"). The repository is private: the requests to
+`api.github.com` carry the token with read access that the user stored in the credential manager
+(`latinum/github/releases`, see [installation.md](installation.md#automatic-updates)), and they
+never follow a redirect; the download of an installer is sent on to GitHub's storage
+(`objects.githubusercontent.com`, `release-assets.githubusercontent.com` or
+`github-releases.githubusercontent.com`), which Tessera follows itself, without the token. Nothing is downloaded or installed without a
 confirmation: when a newer release is found, the tray announces it once. To switch the checks
 off for all users:
 
@@ -320,10 +325,9 @@ enabled = false
 While `enabled` is locked to `false`, `tesserac update check` and `tesserac update install` are
 refused, the tray offers no update and the settings application shows the switch as locked.
 Installing an update needs administrator rights anyway (Windows asks; the installer is
-per-machine), so users without them cannot install one even when the checks are on. The checks
-need the releases of `axelcypher/tessera-wm` to be public: GitHub answers requests without
-sign-in for a private repository with 404, and Tessera reports that as the reason (it never
-sends credentials).
+per-machine), so users without them cannot install one even when the checks are on. Without a
+token in the user's credential manager GitHub answers with 404 (the repository is private), and
+Tessera reports that as the reason.
 
 ### Running elevated
 
@@ -1705,10 +1709,15 @@ only logged and tried again later. When it finds one:
 * `tesserac update status` and the *Daemon* page of the settings application show it with its
   release notes.
 
+The repository is private: the checks and downloads need a token with read access in your
+credential manager (`latinum/github/releases`, how to store it:
+[installation.md](installation.md#automatic-updates)); without it GitHub answers with 404, and
+`tesserac update status` and the settings application say so.
+
 Nothing is installed before you confirm, in the tray's dialog, in the settings application
 (*Install x.y.z…*) or with `tesserac update install`. Tessera then downloads the installer
-(`Tessera-<version>-windows-x64.msi`) and the release's `SHA256SUMS.txt` from the release's
-downloads on GitHub, checks the installer's SHA-256 checksum and starts it (`msiexec /passive`).
+(`Tessera-<version>-windows-x64.msi`) and the release's `SHA256SUMS.txt` (files of the release,
+through GitHub's API), checks the installer's SHA-256 checksum and starts it (`msiexec /passive`).
 Windows asks for administrator rights; the installer closes Tessera and its programs, replaces
 them and starts the window manager again (see
 [installation.md](installation.md#automatic-updates)). A copy that was not installed with the

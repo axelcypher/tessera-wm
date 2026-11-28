@@ -8,7 +8,7 @@
 
 use eframe::egui::{self, RichText, Ui};
 use tessera_config::community::{format_time, relative_time};
-use tessera_config::update::{ReleaseInfo, UpdateActivity, UpdateStatus};
+use tessera_config::update::{CREDENTIAL, CREDENTIAL_COMMAND, ReleaseInfo, UpdateActivity, UpdateStatus};
 
 use super::widgets::{self, Action, Ctx};
 use crate::keypath::KeyPath;
@@ -54,6 +54,25 @@ pub(crate) fn activity_line(s: &UpdateStatus) -> Option<String> {
             Some("The installer runs; it closes Tessera and this window and starts Tessera again.".to_owned())
         }
     }
+}
+
+/// The line about the access to the private repository after a check, and whether the token is
+/// missing (then it says how to store one).
+pub(crate) fn access_line(s: &UpdateStatus) -> Option<(String, bool)> {
+    if s.last_check.is_none() && s.last_error.is_none() {
+        return None;
+    }
+    Some(if s.token {
+        (format!("Releases are read with the token from the credential manager ({CREDENTIAL})."), false)
+    } else {
+        (
+            format!(
+                "No token in the credential manager: Tessera's repository is private, so GitHub shows its releases \
+                 only with a token with read access. Store it with {CREDENTIAL_COMMAND} (it asks for the token)."
+            ),
+            true,
+        )
+    })
 }
 
 /// Whether this window runs elevated.
@@ -209,6 +228,13 @@ fn status(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         if let Some(e) = &s.install_error {
             ui.label(RichText::new(format!("The update was not installed: {e}")).color(widgets::warning()));
         }
+        match access_line(s) {
+            Some((line, true)) => widgets::hint(ui, &line),
+            Some((line, false)) => {
+                ui.label(RichText::new(line).weak());
+            }
+            None => {}
+        }
         let idle = matches!(s.activity, UpdateActivity::Idle);
         let refused = !s.enabled && s.locked;
         // An elevated Tessera installs only for elevated clients; it starts this window with
@@ -314,6 +340,17 @@ mod tests {
         assert_eq!(activity_line(&s).as_deref(), Some("Downloading… 1.0 of 4.0 MiB"));
         s.activity = UpdateActivity::Installing;
         assert!(activity_line(&s).is_some_and(|l| l.contains("installer")));
+    }
+
+    #[test]
+    fn the_access_line_says_how_to_store_a_token() {
+        let mut s = UpdateStatus::default();
+        assert_eq!(access_line(&s), None, "before the first check");
+        s.last_error = Some("status 404".into());
+        let Some((line, true)) = access_line(&s) else { panic!("the token is missing") };
+        assert!(line.contains("cmdkey /generic:latinum/github/releases"), "{line}");
+        s.token = true;
+        assert!(access_line(&s).is_some_and(|(l, missing)| !missing && l.contains(CREDENTIAL)));
     }
 
     /// Every key of `[update]` is shown.

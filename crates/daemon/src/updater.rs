@@ -10,13 +10,17 @@
 //!    the last answer (an unchanged list costs a "304 Not Modified", which GitHub does not count
 //!    against its limit of requests). [`select_release`] picks the newest release of the channel
 //!    that is newer than the running version. Network and API errors are only logged; failures
-//!    are retried with a growing delay ([`community::retry_delay`]).
+//!    are retried with a growing delay ([`community::retry_delay`]). The repository is private:
+//!    the request carries the token from the credential manager ([`CREDENTIAL`],
+//!    [`System::token`], read again for every check and download), without one GitHub answers 404.
 //! 2. **Confirm:** from the tray, a dialog shows the version and its release notes ([`System`]);
 //!    `tesserac update install` and the settings application ask before they send
 //!    [`tessera_ipc::Request::InstallUpdate`].
 //! 3. **Download and verify:** the installer (`Tessera-<version>-windows-x64.msi`) and the
-//!    release's `SHA256SUMS.txt`, both only from the repository's release downloads; the
-//!    installer is used only if its SHA-256 checksum matches. The files are not signed: the
+//!    release's `SHA256SUMS.txt`, both only files of the release, through their API addresses
+//!    (with the token); GitHub answers with a redirect, which the updater follows itself and only
+//!    to GitHub's storage ([`is_storage_redirect`]), without the token (`Updater::fetch_asset`).
+//!    The installer is used only if its SHA-256 checksum matches. The files are not signed: the
 //!    checksum guards against damaged and swapped downloads, HTTPS (WinHTTP with the Windows
 //!    certificate store) against a forged source.
 //! 4. **Install:** `msiexec /i … /passive` (Windows asks for administrator rights). The installer
@@ -40,17 +44,18 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tessera_config::update::{
-    CHECKSUM_FILE, MAX_API_SIZE, MAX_CHECKSUM_SIZE, MAX_INSTALLER_SIZE, RELEASES_API_URL, RELEASES_PAGE, REPOSITORY,
-    ReleaseInfo, UpdateActivity, UpdateChannel, UpdateConfig, UpdateStatus, Version, expected_sha256, select_release,
+    CHECKSUM_FILE, CREDENTIAL, MAX_API_SIZE, MAX_CHECKSUM_SIZE, MAX_INSTALLER_SIZE, RELEASES_API_URL, RELEASES_PAGE,
+    REPOSITORY, ReleaseInfo, UpdateActivity, UpdateChannel, UpdateConfig, UpdateStatus, Version, expected_sha256,
+    is_storage_redirect, select_release,
 };
 
-use crate::community::{self, Clock, Http, HttpRequest, Schedule};
+use crate::community::{self, Clock, Http, HttpRequest, HttpResponse, Schedule, Token};
 use crate::store::{self, Durability};
 
 /// Delay of the first check after the daemon started (the network may not be up yet after
@@ -58,6 +63,12 @@ use crate::store::{self, Durability};
 pub const STARTUP_DELAY_SECS: u64 = 60;
 /// Longest time the download of the installer may take.
 pub const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(15 * 60);
+/// Longest time the download of the checksum file may take.
+const CHECKSUM_DEADLINE: Duration = Duration::from_secs(90);
+/// `Accept` of the requests to GitHub's API.
+const API_JSON: &str = "application/vnd.github+json";
+/// `Accept` of the download of a file through the API (answered with a redirect to the file).
+const API_FILE: &str = "application/octet-stream";
 /// Version of `update.json`.
 const STATE_VERSION: u32 = 1;
 /// Exit code of `msiexec` when the user cancelled (also at the administrator prompt).
@@ -108,6 +119,13 @@ pub trait System: Send {
     /// installer with the user's rights) to the user's temporary folder.
     fn folders(&self, downloads: &Path) -> Result<(PathBuf, PathBuf), String> {
         Ok((downloads.to_path_buf(), downloads.to_path_buf()))
+    }
+
+    /// The token for the private repository: the password of the generic credential
+    /// [`CREDENTIAL`] of the user (`None`: there is none, or it is not a usable token). Read for
+    /// every check and download, so that a token stored meanwhile is used without a restart.
+    fn token(&self) -> Option<Token> {
+        None
     }
 }
 
@@ -227,6 +245,50 @@ fn offered(release: &ReleaseInfo, current: &Version, channel: UpdateChannel) -> 
         && (channel == UpdateChannel::Prerelease || !release.prerelease)
 }
 
+/// Whether `status` asks to follow a redirect.
+fn is_redirect(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+/// Explains why GitHub's API refused a request for `what` (status 401, 403, 404 or 429),
+/// depending on whether a token from the credential manager was sent; `None` for other answers.
+fn refused(status: u16, signed_in: bool, what: &str) -> Option<String> {
+    Some(match status {
+        401 if signed_in => format!(
+            "GitHub refused the token in the credential manager ({CREDENTIAL}, status 401): it is invalid or expired"
+        ),
+        401 => format!(
+            "GitHub asks for a sign-in (status 401); store a token with read access in the credential manager as \
+             {CREDENTIAL}"
+        ),
+        403 | 429 if signed_in => format!(
+            "GitHub refused the request (status {status}); the limit of requests per hour may be reached, or the \
+             token in the credential manager ({CREDENTIAL}) may not read {REPOSITORY}"
+        ),
+        403 | 429 => {
+            format!("GitHub refused the request (status {status}); the limit of requests per hour may be reached")
+        }
+        404 if signed_in => format!(
+            "GitHub does not show {what} (status 404): the token in the credential manager ({CREDENTIAL}) has no \
+             access to {REPOSITORY}, or the repository was renamed"
+        ),
+        404 => format!(
+            "GitHub does not show {what} (status 404): the repository is private; store a token with read access in \
+             the credential manager as {CREDENTIAL}"
+        ),
+        _ => return None,
+    })
+}
+
+/// The error for a redirect within GitHub's API: the repository was renamed or moved. It is not
+/// followed, because the releases at the new address would not match this copy's checks.
+fn moved(status: u16) -> String {
+    format!(
+        "GitHub answered with status {status}: the repository {REPOSITORY} was renamed or moved, so this copy of \
+         Tessera cannot update itself; download the current version from {RELEASES_PAGE}"
+    )
+}
+
 impl Updater {
     /// Creates the updater for the running version `current`, which publishes its status in
     /// `shared`, and reads what it remembers.
@@ -254,12 +316,15 @@ impl Updater {
             saved = SavedState::default();
         }
         // After an update (or a change of the channel) the release found may no longer be newer.
-        // A release that names other files than those of its tag was not written by Tessera.
+        // A release that names other files than those of its tag was not written by Tessera (or
+        // by a version before the API addresses): the list is asked for again without the ETag,
+        // or a "304 Not Modified" would offer nothing.
         if let Some(r) = &saved.release
             && (!offered(r, &parsed, config.channel) || !r.is_genuine())
         {
             if !r.is_genuine() {
                 tracing::warn!(path = %paths.state.display(), "the release in the update state is not used");
+                saved.etag = None;
             }
             saved.release = None;
         }
@@ -268,6 +333,9 @@ impl Updater {
             current: current.to_owned(),
             installable: system.installable(),
             releases_page: RELEASES_PAGE.to_owned(),
+            // Read once at the start, so the status does not say "no token" until the first
+            // check; every check and download reads it again.
+            token: system.token().is_some(),
             ..UpdateStatus::default()
         };
         let mut updater = Self {
@@ -395,11 +463,27 @@ impl Updater {
         self.set_activity(UpdateActivity::Idle);
     }
 
+    /// The token for this check or download (and whether one is used, for the status).
+    fn token(&mut self) -> Option<Token> {
+        let token = self.system.token();
+        self.status.token = token.is_some();
+        token
+    }
+
     fn fetch(&mut self) -> Result<Option<ReleaseInfo>, String> {
         let channel = self.config.channel;
         let etag = self.saved.etag.clone().filter(|_| self.saved.etag_channel == Some(channel));
-        let request =
-            HttpRequest { url: RELEASES_API_URL.to_owned(), etag, last_modified: None, max_size: MAX_API_SIZE };
+        let token = self.token();
+        let signed_in = token.is_some();
+        let request = HttpRequest {
+            url: RELEASES_API_URL.to_owned(),
+            etag,
+            max_size: MAX_API_SIZE,
+            accept: Some(API_JSON),
+            token,
+            no_redirects: true,
+            ..HttpRequest::default()
+        };
         let response = self.http.get(&request)?;
         match response.status {
             200 => {
@@ -409,16 +493,63 @@ impl Updater {
                 Ok(release)
             }
             304 => Ok(self.saved.release.clone().filter(|r| offered(r, &self.current, channel))),
-            403 | 429 => Err(format!(
-                "GitHub refused the request (status {}); the limit of requests per hour may be reached",
-                response.status
-            )),
-            404 => Err(format!(
-                "GitHub does not know the releases of {REPOSITORY} (status 404): the repository is not public or \
-                 was renamed"
-            )),
-            status => Err(format!("GitHub answered with status {status}")),
+            status if is_redirect(status) => Err(moved(status)),
+            status => Err(refused(status, signed_in, &format!("the releases of {REPOSITORY}"))
+                .unwrap_or_else(|| format!("GitHub answered with status {status}"))),
         }
+    }
+
+    /// Downloads a file of a release from its API address `url`: with the token and
+    /// `Accept: application/octet-stream`, without following redirects. GitHub answers with a
+    /// redirect to its storage (or, rarely, with the file); the redirect is followed only to
+    /// [`is_storage_redirect`] addresses and without the token (the address is signed), and must
+    /// answer with the file itself.
+    ///
+    /// A refusal by the API (401, 403, 404, 429) is explained like one of the list of releases;
+    /// `file` names the file in that message.
+    fn fetch_asset(
+        &mut self,
+        url: &str,
+        file: &str,
+        max_size: usize,
+        deadline: Duration,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<HttpResponse, String> {
+        let started = Instant::now();
+        let token = self.token();
+        let signed_in = token.is_some();
+        let request = HttpRequest {
+            url: url.to_owned(),
+            max_size,
+            accept: Some(API_FILE),
+            token,
+            no_redirects: true,
+            ..HttpRequest::default()
+        };
+        let response = self.http.download(&request, deadline, progress)?;
+        if let Some(e) = refused(response.status, signed_in, &format!("{file} of the release")) {
+            return Err(e);
+        }
+        if !is_redirect(response.status) {
+            return Ok(response);
+        }
+        let location = response.location.unwrap_or_default();
+        if !is_storage_redirect(&location) {
+            let host = tessera_config::community::parse_https_url(&location).map_or(location.clone(), |u| u.host);
+            if host == community::TOKEN_HOST {
+                return Err(moved(response.status));
+            }
+            return Err(format!(
+                "GitHub sent the download to '{host}', which is not GitHub's storage; nothing was installed"
+            ));
+        }
+        // Both requests share the deadline.
+        let left = deadline.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return Err(format!("{file} was not downloaded within {} s", deadline.as_secs()));
+        }
+        let request = HttpRequest { url: location, max_size, no_redirects: true, ..HttpRequest::default() };
+        self.http.download(&request, left, progress)
     }
 
     /// Installs the release offered: after asking (`confirmed` is `None`, from the tray) or
@@ -480,31 +611,28 @@ impl Updater {
         self.status.downloaded = 0;
         self.status.total = (release.installer_size > 0).then_some(release.installer_size);
         self.set_activity(UpdateActivity::Downloading);
-        let sums = self.http.get(&HttpRequest {
-            url: release.checksums_url.clone(),
-            etag: None,
-            last_modified: None,
-            max_size: MAX_CHECKSUM_SIZE,
-        })?;
+        let sums = self.fetch_asset(
+            &release.checksums_asset,
+            CHECKSUM_FILE,
+            MAX_CHECKSUM_SIZE,
+            CHECKSUM_DEADLINE,
+            &mut |_, _| {},
+        )?;
         if sums.status != 200 {
             return Err(format!("{CHECKSUM_FILE} could not be downloaded (status {})", sums.status));
         }
         let expected = expected_sha256(&String::from_utf8_lossy(&sums.body), &release.installer)
             .ok_or_else(|| format!("{CHECKSUM_FILE} lists no checksum for {}", release.installer))?;
         let shared = Arc::clone(&self.shared);
-        let request = HttpRequest {
-            url: release.installer_url.clone(),
-            etag: None,
-            last_modified: None,
-            max_size: MAX_INSTALLER_SIZE,
-        };
-        let msi = self.http.download(&request, DOWNLOAD_DEADLINE, &mut |done, total| {
-            let mut s = lock(&shared);
-            s.downloaded = done;
-            if total.is_some() {
-                s.total = total;
-            }
-        })?;
+        let url = release.installer_asset.clone();
+        let msi =
+            self.fetch_asset(&url, &release.installer, MAX_INSTALLER_SIZE, DOWNLOAD_DEADLINE, &mut |done, total| {
+                let mut s = lock(&shared);
+                s.downloaded = done;
+                if total.is_some() {
+                    s.total = total;
+                }
+            })?;
         if msi.status != 200 {
             return Err(format!("the installer could not be downloaded (status {})", msi.status));
         }

@@ -34,6 +34,7 @@ impl Fake {
             status: 200,
             etag: Some(etag.into()),
             last_modified: None,
+            location: None,
             body: body.as_bytes().to_vec(),
         }));
     }
@@ -134,7 +135,7 @@ fn failures_keep_the_last_good_cache_and_back_off() {
     let mut now = T0 + DAY;
     let large = "x".repeat(MAX_DOWNLOAD_SIZE + 1);
     let response = |status: u16, body: &[u8]| -> Result<HttpResponse, String> {
-        Ok(HttpResponse { status, etag: Some("\"x\"".into()), last_modified: None, body: body.to_vec() })
+        Ok(HttpResponse { status, etag: Some("\"x\"".into()), body: body.to_vec(), ..HttpResponse::default() })
     };
     let failures = [
         (response(404, b""), "not found (HTTP 404)"),
@@ -530,4 +531,49 @@ fn a_panic_during_a_check_is_caught() {
     assert_eq!(next_rules(&msg_rx).layer.len(), 2);
     let s = wait_for(&handle, "the second check", |s| s.checks == 2 && !s.checking);
     assert_eq!(s.last_error, None);
+}
+
+fn api_request(token: Option<&str>, no_redirects: bool) -> HttpRequest {
+    HttpRequest {
+        url: "https://api.github.com/repos/axelcypher/tessera-wm/releases".into(),
+        accept: Some("application/vnd.github+json"),
+        token: token.and_then(Token::parse),
+        no_redirects,
+        ..HttpRequest::default()
+    }
+}
+
+#[test]
+fn the_token_goes_only_to_githubs_api_without_redirects() {
+    let headers = request_headers(&api_request(Some("ghp_abc"), true), TOKEN_HOST).unwrap_or_default();
+    assert!(headers.contains("Authorization: Bearer ghp_abc\r\n"), "{headers}");
+    assert!(headers.contains("Accept: application/vnd.github+json\r\n"));
+    assert!(headers.contains("X-GitHub-Api-Version: 2022-11-28\r\n"));
+    assert!(request_headers(&api_request(Some("ghp_abc"), true), "objects.githubusercontent.com").is_err());
+    assert!(request_headers(&api_request(Some("ghp_abc"), false), TOKEN_HOST).is_err());
+    let anonymous = request_headers(&api_request(None, false), TOKEN_HOST).unwrap_or_default();
+    assert!(!anonymous.contains("Authorization"), "{anonymous}");
+    let storage = request_headers(&HttpRequest::default(), "objects.githubusercontent.com").unwrap_or_default();
+    assert!(storage.is_empty(), "{storage}");
+}
+
+#[test]
+fn headers_cannot_be_injected() {
+    let mut r = api_request(None, false);
+    r.etag = Some("\"x\"\r\nAuthorization: Bearer stolen".into());
+    assert!(request_headers(&r, TOKEN_HOST).is_err());
+}
+
+#[test]
+fn tokens_are_read_from_credential_passwords() {
+    let utf16: Vec<u8> = "github_pat_11ABC\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    assert_eq!(Token::from_credential_blob(&utf16).map(|t| t.secret().to_owned()).as_deref(), Some("github_pat_11ABC"));
+    assert_eq!(Token::from_credential_blob(b"ghp_utf8").map(|t| t.secret().to_owned()).as_deref(), Some("ghp_utf8"));
+    // An even number of UTF-8 bytes that is no UTF-16 token is read as UTF-8.
+    assert_eq!(Token::from_credential_blob(b"ghp_ab").map(|t| t.secret().to_owned()).as_deref(), Some("ghp_ab"));
+    for bad in [&b""[..], b"   ", b"two words", b"line\r\nbreak", b"\xff\xfe\xfd"] {
+        assert_eq!(Token::from_credential_blob(bad), None, "{bad:?}");
+    }
+    assert_eq!(Token::parse(&"x".repeat(1025)), None);
+    assert_eq!(format!("{:?}", Token::parse("ghp_secret")), "Some(Token(…))");
 }

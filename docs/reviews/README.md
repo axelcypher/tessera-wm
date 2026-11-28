@@ -133,6 +133,7 @@ abgelegt und begründet die vergebene Note.
 | 14 – Automatische Updates | 1 | 8.4 | nicht bestanden | [phase-14-attempt-1.md](phase-14-attempt-1.md) |
 | 14 – Automatische Updates (Nachprüfung: P14-H1, M1, N1–N4) | 2 | 8.8 | **bestanden** | [phase-14-attempt-2.md](phase-14-attempt-2.md) |
 | 14 – Automatische Updates (Nachtrag: P14v2-M1, N1, N2) | 3 | 8.8 | **bestanden** | [phase-14-attempt-3.md](phase-14-attempt-3.md) |
+| 14 – Automatische Updates (Nachtrag: privates Repository mit Token) | 4 | 8.9 | **bestanden** | [phase-14-attempt-4.md](phase-14-attempt-4.md) |
 | 15 – App-Regeln: Fenstervarianten und App-Seite | 1 | 8.75 | **bestanden** | [phase-15-attempt-1.md](phase-15-attempt-1.md) |
 | 15 – App-Regeln (Nachprüfung: P15-M1, P15-N1 bis N5) | 2 | 9.1 | **bestanden** | [phase-15-attempt-2.md](phase-15-attempt-2.md) |
 | 15 – App-Regeln (Nachtrag: ODER-Bedingungen, Pfad in Varianten, App-Icons) | 3 | 8.98 | **bestanden** | [phase-15-attempt-3.md](phase-15-attempt-3.md) |
@@ -229,13 +230,16 @@ abgelegt und begründet die vergebene Note.
   korrigiert, Gerät bleibt bei kurz unlesbarem Namen) danach behoben, nicht nachgeprüft; die
   Review-Tests laufen als `crates/fx/tests/review_p9a7.rs` und `review_p9a8.rs`. Live-Test mit
   echtem Loopback-Audio und echten Geräten steht aus.
-- **Phase 14 (Automatische Updates):** Bestanden (Versuch 2: 8.8, Nachtrag Versuch 3: 8.8).
-  P14-H1, N1–N3, P14v2-M1, N1, N2 behoben und nachgeprüft. P14-N4 teilweise (ohne Test:
-  `WinHttp::download`, Balloon-Klick, CLI-Ablauf). P14-M1: das Repository ist privat; die Doku
-  nennt die Voraussetzung, ein 404 wird erklärt; ob es öffentlich wird, entscheidet der
-  Auftraggeber. Aus Versuch 3 nach dem Review direkt behoben, nicht nachgeprüft: P14v3-N1 (auch
-  der Unterordner `updates` des Maschinenordners darf kein Link sein; Test mit `mklink /J`),
-  P14v3-N2 (`elevated` in `docs/ipc.md`).
+- **Phase 14 (Automatische Updates):** Bestanden (Versuch 2: 8.8, Nachträge Versuch 3: 8.8 und
+  Versuch 4: 8.9). P14-H1, N1–N3, P14v2-M1, N1, N2 und P14v3-N1, N2 behoben und nachgeprüft.
+  P14-M1 in Versuch 4 nachgeprüft: Mit einem Lese-Token im Eintrag `latinum/github/releases` der
+  Anmeldeinformationsverwaltung liest Tessera das private Repository (Entscheidung des
+  Auftraggebers vom 28.11.2026). P14-N4 teilweise (ohne Test: `WinHttp::download`, Balloon-Klick,
+  CLI-Ablauf, `credential_token`, Abschalten der Redirects, `Location`). Aus Versuch 4 nach dem
+  Review direkt behoben, nicht nachgeprüft: P14v4-N1 (abgelehnter Datei-Download erklärt das
+  Token), P14v4-N2 (umgezogenes Repository wird erklärt) und P14v4-N3 (`cmdkey … /pass` fragt das
+  Token verdeckt ab). Die Tests des Reviewers stehen in `crates/daemon/src/updater/tests.rs`
+  (`p14v4_*`). Ein echter Lauf gegen GitHub mit Token steht aus.
 - **Phase 1:** Mit 8.5 bestanden. Die niedrigen Befunde sind nach dem Review in `4bcea24`
   behoben, nicht nachgeprüft: RV5-1 (nach Neustart oder Reload blieb ein nativ maximiertes,
   verstecktes Fenster in Kachelgröße maximiert), RV5-2 (Parken + App-Hide im Minimize-Modus),
