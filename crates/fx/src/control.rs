@@ -584,10 +584,9 @@ mod tests {
         let Reply::Response(Response::Json { value }) = reply else { panic!("{reply:?}") };
         assert_eq!(value["wallpaper"]["monitors"][0]["wallpaper"], "plasma");
         assert!(matches!(runtime.block_on(route_request(FxRequest::Subscribe, tx.clone())), Reply::Subscribe));
-        assert!(matches!(
-            runtime.block_on(route_request(FxRequest::Ping, tx.clone())),
-            Reply::Response(Response::Pong { .. })
-        ));
+        let reply = runtime.block_on(route_request(FxRequest::Ping, tx.clone()));
+        let Reply::Response(Response::Pong { version, .. }) = reply else { panic!("{reply:?}") };
+        assert_eq!(version, tessera_common::display_version());
 
         tx.send(ControlEvent::Shutdown).unwrap();
         handle.join().unwrap();

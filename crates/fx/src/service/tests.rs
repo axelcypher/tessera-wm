@@ -659,7 +659,8 @@ fn lists_status_and_devices() {
     }
     let (Response::Json { value }, _) = f.service.request(FxRequest::ListDevices, &info) else { panic!() };
     assert_eq!(value, serde_json::json!([]));
-    assert!(matches!(f.request(FxRequest::Ping).0, Response::Pong { .. }));
+    let (Response::Pong { version, .. }, _) = f.request(FxRequest::Ping) else { panic!("expected pong") };
+    assert_eq!(version, tessera_common::display_version());
 
     // Devices with known LEDs list their canvas positions (for the layout preview).
     let status = |name: &str, backend| tessera_rgb::DeviceStatus {

@@ -46,10 +46,11 @@ such as `-rc.1`.
 
 ### Changed
 
-* The tray (tooltip and menu), `--version` of the programs, `tesserac update status` and the
-  Updates page of the settings app name the build number of a numbered build, e.g. `Tessera 0.6.0
-  (build 25)`: test builds of one version differ only in it (the fourth field of the file
-  version). A local build shows the version alone.
+* The tray (tooltip, menu and update dialog), `--version` of the programs, `tesserac ping` and
+  `tesserac update status`, and the title bar, status badge and Updates page of the settings app
+  name the build number of a numbered build, e.g. `Tessera 0.6.0 (build 25)`: test builds of one
+  version differ only in it (the fourth field of the file version). A local build shows the
+  version alone. The update status has a new field `build` for it.
 * Settings: more space between the window's edges and the page, the page tabs, the icon of the
   title bar and the status line (20 px instead of 14 px).
 

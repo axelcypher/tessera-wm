@@ -224,7 +224,7 @@ const COMMUNITY_WAIT: Duration = Duration::from_secs(150);
 pub(crate) fn status_badge(ui: &mut Ui, live: &Live) {
     match &live.status {
         Some(DaemonStatus::Running { version }) => {
-            ui.label(RichText::new(format!("⏺ {} ({version})", s::DAEMON_RUNNING)).color(widgets::ok()));
+            ui.label(RichText::new(format!("⏺ {}: {version}", s::DAEMON_RUNNING)).color(widgets::ok()));
         }
         Some(DaemonStatus::NotRunning) => {
             let namespace = crate::backend::ipc::namespace_note();
