@@ -25,7 +25,7 @@ env:
 jobs:
   property-tests:
     name: Long property test runs
-    runs-on: ubuntu-latest
+    runs-on: helen-linux
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -60,7 +60,7 @@ jobs:
 
   advisories:
     name: Security advisories (cargo deny)
-    runs-on: ubuntu-latest
+    runs-on: helen-linux
     timeout-minutes: 15
     env:
       # Same pinned cargo-deny as in ci.yml; here a new advisory fails the run.

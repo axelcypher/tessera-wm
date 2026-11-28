@@ -28,7 +28,8 @@ Die Doku liegt in `docs/`. Eine Funktionsliste steht im README.
   Versions-Tag dort; der Release-Workflow lehnt Tags ab, die nicht auf `main` liegen. Ablauf in
   [`docs/releasing.md`](docs/releasing.md).
 - **Entwicklung:** `dev`. CI läuft bei Pushes auf `main`/`dev` und bei jedem PR mit allen Jobs;
-  Dependabot zielt auf `dev`.
+  Dependabot zielt auf `dev`. Die Jobs laufen auf eigenen Runnern auf helen (Windows-Dienst,
+  Label `[self-hosted, windows, helen]`; Linux über ARC, `helen-linux`). Ist helen aus, warten sie.
 - **Übernahme:** per Pull Request `dev` → `main`, erst nach bestandenem Review. Der
   Auftraggeber merged.
 
