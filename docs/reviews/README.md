@@ -88,6 +88,7 @@ abgelegt und begründet die vergebene Note.
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: P7v3-N1 bis N5) | 4 | 9.0 | **bestanden** | [phase-7-attempt-4.md](phase-7-attempt-4.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachprüfung: P7v4-N1/N2) | 5 | 9.2 | **bestanden** | [phase-7-attempt-5.md](phase-7-attempt-5.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachtrag: Release-Ablauf dev → main, Testbuilds, automatische Releases) | 8 | 8.7 | **bestanden** | [phase-7-attempt-8.md](phase-7-attempt-8.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
 | 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
@@ -140,8 +141,14 @@ abgelegt und begründet die vergebene Note.
 | 15 – App-Regeln (Nachprüfung: P15v4-M1, P15v4-N1) | 5 | 9.35 | **bestanden** | [phase-15-attempt-5.md](phase-15-attempt-5.md) |
 | 15 – App-Regeln (Nachtrag: App-Gruppen) | 6 | 9.1 | **bestanden** | [phase-15-attempt-6.md](phase-15-attempt-6.md) |
 
-## Offene Punkte (Stand 15.11.2026)
+## Offene Punkte (Stand 28.11.2026)
 
+- **Phase 7, Nachtrag Release-Ablauf (Versuch 8, bestanden):** P7v8-M1 (Updater-Texte versprachen
+  Testbuilds im Kanal `prerelease`) und P7v8-N1 (`<run number>` in der Versionstabelle) sind im selben PR
+  als Textkorrektur behoben. Offen (Niedrig): P7v8-N2 (Attestierung mit `--source-ref refs/tags/…` passt
+  nicht zu automatischen Releases aus `main`), P7v8-N3 (nach Abbruch von `publish` und „Re-run all jobs“
+  fehlt das Release), P7v8-N4 (Testbuild von Hand kann einen `dev`-Testbuild im Buildordner
+  überschreiben), P7v8-N5 (kein regulärer Test für `.github/scripts/release.sh`).
 - **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
   (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
   8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in

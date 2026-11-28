@@ -161,7 +161,7 @@ check.
 | Where | Value |
 |---|---|
 | Tag, `Cargo.toml`, `tessera --version`, *ProductVersion* of the programs | `0.2.0-rc.1` |
-| MSI version, *FileVersion* of the programs | `0.2.0.<run number>` (Windows Installer versions are numeric; the fourth field only tells builds apart) |
+| MSI version, *FileVersion* of the programs | `0.2.0.<build number>` (Windows Installer versions are numeric; the fourth field only tells builds apart) |
 
 The build number comes from the environment variable `TESSERA_BUILD_NUMBER`
 (`crates/build`); local builds have 0.
