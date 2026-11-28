@@ -1903,8 +1903,19 @@ fn community_rules_apply_below_the_configured_rules() {
     m.handle(Msg::ConfigChanged);
     // The updater may already be done (its rules then wait in the queue): the status reads
     // `preparing` until the rules are sent, never afterwards before the manager has them.
-    let preparing = community_status(&mut m).preparing;
-    assert!(preparing || !rx.is_empty(), "the updater converts the rules again");
+    if !community_status(&mut m).preparing {
+        // Then the converted rules must already wait in the queue.
+        let mut rules_waiting = false;
+        while let Ok(msg) = rx.try_recv() {
+            let is_rules = matches!(msg, Msg::CommunityRules(_));
+            m.handle(msg);
+            if is_rules {
+                rules_waiting = true;
+                break;
+            }
+        }
+        assert!(rules_waiting, "the updater converts the rules again");
+    }
     pump_until(&mut m, &rx, "exclude", |m| m.wm().community_rules().len() == 2);
     assert!(m.wm().is_managed(ghost), "managed once the community no longer ignores it");
     let status = community_status(&mut m);

@@ -28,10 +28,14 @@ Die Doku liegt in `docs/`. Eine Funktionsliste steht im README.
   Versions-Tag dort; der Release-Workflow lehnt Tags ab, die nicht auf `main` liegen. Ablauf in
   [`docs/releasing.md`](docs/releasing.md).
 - **Entwicklung:** `dev`. CI läuft bei Pushes auf `main`/`dev` und bei jedem PR mit allen Jobs;
-  Dependabot zielt auf `dev`. Die Jobs laufen auf eigenen Runnern auf helen (Windows-Dienst,
+  Dependabot zielt auf `dev`. Die Jobs laufen auf eigenen Runnern auf helen (Windows-Runner in der Sitzung des Nutzers,
   Label `[self-hosted, windows, helen]`; Linux über ARC, `helen-linux`), solange die Repo-Variable
   `CI_RUNNER` den Wert `helen` hat. Ist helen aus, löscht ein Wächter (Homelab) sie, und die Jobs
-  laufen auf GitHub (`windows-latest`, `ubuntu-latest`).
+  laufen auf GitHub (`windows-latest`, `ubuntu-latest`). Jobs, die schon für helen eingereiht
+  waren, wechseln nicht nachträglich und warten, bis helen zurück ist (GitHub bricht sie nach 24 h
+  ab). Das Linux-Image (`helen/actions-runner`, Dockerfile auf helen) bringt build-essential, curl,
+  tar und coreutils mit; jeder Windows-Runner hat eigene Rust-Ordner (`CARGO_HOME`/`RUSTUP_HOME`),
+  `dtolnay/rust-toolchain` stellt sich also nicht gegenseitig um.
 - **Übernahme:** per Pull Request `dev` → `main`, erst nach bestandenem Review. Der
   Auftraggeber merged.
 
