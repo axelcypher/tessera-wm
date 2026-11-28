@@ -26,7 +26,7 @@ use tessera_config::{Config, Hotkey, LoadedConfig};
 use tessera_core::settings::HidingBehaviour;
 use tessera_core::snapshot::{SessionState, SessionWindow};
 use tessera_core::wm::WorkspaceLayoutState;
-use tessera_core::{Command, Effect, Event, MonitorInfo, WindowId, WindowManager};
+use tessera_core::{Command, Effect, Event, MonitorInfo, Point, WindowId, WindowManager};
 use tessera_ipc::{Notification, Peer, Request, Response};
 use tokio::sync::broadcast;
 
@@ -206,6 +206,8 @@ pub struct Manager<P: Platform> {
     /// placed where they are dropped. A window that merely appeared under a pressed button
     /// (opened by a double-click) is placed like any new window.
     held_drags: BTreeSet<WindowId>,
+    /// Where the move loop of a held window ended (the drop), read when it ended.
+    drop_cursor: BTreeMap<WindowId, Point>,
     /// Windows the executor was asked to position. When the core stops managing one (`unmanage`,
     /// its application hid it, …) the executor is told to forget where Tessera wanted it.
     positioned: BTreeSet<WindowId>,
@@ -289,6 +291,7 @@ impl<P: Platform> Manager<P> {
             monitors: Vec::new(),
             moving: None,
             held_drags: BTreeSet::new(),
+            drop_cursor: BTreeMap::new(),
             positioned: BTreeSet::new(),
             watched: Vec::new(),
             ffm: false,
@@ -1137,13 +1140,18 @@ impl<P: Platform> Manager<P> {
                 if self.moving == Some(w) {
                     self.moving = None;
                 }
-                self.platform.moved_by_user(w);
+                // The late end of the move loop of a window Tessera already placed where it was
+                // dropped: it must not cancel that placement.
+                if !(managed && self.wm.just_dropped(w)) {
+                    self.platform.moved_by_user(w);
+                }
                 if managed {
                     self.held_drags.remove(&w);
                 }
                 if !managed && self.wm.was_held(w) {
                     // The move loop of a held window (a torn out tab) ended: dropped, placed
                     // right away (the timer does not wait for its next look at the button).
+                    self.drop_cursor.insert(w, self.platform.cursor_position());
                     let now = self.now();
                     self.timers.schedule(TimerKey::Recheck(w), now);
                 }
@@ -1358,20 +1366,24 @@ impl<P: Platform> Manager<P> {
         match key {
             TimerKey::Recheck(w) => {
                 let pressed = self.wm.was_held(w) && self.platform.is_window(w) && self.platform.primary_button_down();
-                if pressed && self.wm.is_held(w, now) {
-                    // Still dragged: look again shortly.
+                let in_move_loop = self.held_drags.contains(&w) && !self.drop_cursor.contains_key(&w);
+                if pressed && (self.wm.is_held(w, now) || in_move_loop) {
+                    // Still dragged (in a move loop also beyond the time limit: its end places
+                    // the window): look again shortly.
                     self.timers.schedule(TimerKey::Recheck(w), now + tessera_core::wm::HELD_RECHECK_MS);
                     return;
                 }
                 // Not kept beyond this recheck: a later show of the window is no drop.
                 let dragged = self.held_drags.remove(&w);
+                let dropped_at = self.drop_cursor.remove(&w);
                 let event = match self.platform.window_info(w) {
                     None => Event::WindowDestroyed(w),
                     // Dragged in a move loop and dropped: placed where it was dropped. (Not when
                     // the time limit ends the hold during the drag: the end of the move loop then
                     // places the managed window.)
                     Some(info) if dragged && self.wm.was_held(w) && !pressed => {
-                        Event::HeldReleased { info, cursor: self.platform.cursor_position() }
+                        let cursor = dropped_at.unwrap_or_else(|| self.platform.cursor_position());
+                        Event::HeldReleased { info, cursor }
                     }
                     Some(info) => Event::Recheck(info),
                 };
@@ -2306,6 +2318,7 @@ impl<P: Platform> Manager<P> {
                 }
                 self.moving = None;
                 self.held_drags.clear();
+                self.drop_cursor.clear();
                 self.timers = TimerQueue::default();
                 self.options.restore_session = false;
                 let result = catch_unwind(AssertUnwindSafe(|| self.take_over(false)));

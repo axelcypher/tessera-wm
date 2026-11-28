@@ -306,6 +306,10 @@ pub struct WindowManager {
     /// Held windows placed where the mouse button was released (see `on_recheck`): the end of
     /// their move loop, if it arrives afterwards, is not a second drop.
     dropped: BTreeSet<WindowId>,
+    /// Drop positions of dragged windows whose slow-start delay started over at the release.
+    pending_drop: BTreeMap<WindowId, Point>,
+    /// While a dropped window is managed (`on_recheck`): the cursor where it was dropped.
+    drop_at: Option<Point>,
     /// Newly managed windows that were placed on an inactive workspace and have not been hidden
     /// yet; their activation events are stale.
     placed_hidden: BTreeSet<WindowId>,
@@ -413,6 +417,8 @@ impl WindowManager {
             slow_start: BTreeMap::new(),
             held: BTreeMap::new(),
             dropped: BTreeSet::new(),
+            pending_drop: BTreeMap::new(),
+            drop_at: None,
             placed_hidden: BTreeSet::new(),
             unmaximizing: BTreeMap::new(),
             self_hidden: BTreeMap::new(),
@@ -489,6 +495,14 @@ impl WindowManager {
     #[must_use]
     pub fn was_held(&self, w: WindowId) -> bool {
         !self.windows.contains_key(&w) && self.held.contains_key(&w)
+    }
+
+    /// Whether a window was just placed where it was dropped after a hold (see
+    /// [`Event::HeldReleased`]) and the end of its move loop has not arrived yet: that end is no
+    /// move of the user's, and the position Tessera asked for must not be cancelled.
+    #[must_use]
+    pub fn just_dropped(&self, w: WindowId) -> bool {
+        self.dropped.contains(&w)
     }
 
     /// All managed windows.
@@ -1200,6 +1214,7 @@ impl WindowManager {
         self.slow_start.remove(&w);
         self.held.remove(&w);
         self.dropped.remove(&w);
+        self.pending_drop.remove(&w);
         self.placed_hidden.remove(&w);
         self.unmaximizing.remove(&w);
         self.self_hidden.remove(&w);
@@ -1485,7 +1500,12 @@ impl WindowManager {
     /// Inserts a newly managed window into the tree.
     fn place_new(&mut self, info: &WindowInfo, outcome: &RuleOutcome, floating: bool) {
         let w = info.id;
-        let (mi, wi) = self.rule_target(info, outcome).unwrap_or_else(|| {
+        // A dropped window (see `on_recheck`) goes to the visible workspace under the cursor.
+        let dropped_on = self
+            .drop_at
+            .and_then(|cursor| self.monitor_at(cursor))
+            .map(|mi| (mi, self.monitors.get(mi).map_or(0, |m| m.focused_workspace)));
+        let (mi, wi) = dropped_on.or_else(|| self.rule_target(info, outcome)).unwrap_or_else(|| {
             let mi = self.default_monitor_for(info);
             (mi, self.monitors.get(mi).map_or(0, |m| m.focused_workspace))
         });
@@ -1514,12 +1534,13 @@ impl WindowManager {
         } else {
             // A window of a stack group joins the group's stack on the workspace (before
             // `new_window` and `slot`); without one it gets a tile of its own.
-            let group = outcome.stack.as_deref();
+            // Not for a dropped window: it gets a tile of its own where it was dropped.
+            let group = outcome.stack.as_deref().filter(|_| self.drop_at.is_none());
             let joined = group.and_then(|g| {
                 let ws = self.monitors.get(mi).and_then(|m| m.workspaces.get(wi))?;
                 self.stack_group_container(ws, g, w)
             });
-            let append = self.new_window == NewWindowBehaviour::Append && group.is_none();
+            let append = self.new_window == NewWindowBehaviour::Append && group.is_none() && self.drop_at.is_none();
             let position = self.settings.general.new_window_position;
             if let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) {
                 if let Some(ci) = joined {

@@ -82,20 +82,38 @@ impl WindowManager {
         if self.windows.contains_key(&w) {
             return false;
         }
+        // Where a dragged window was dropped (also kept over a slow-start delay).
+        let drop = held.then_some(cursor).flatten().or_else(|| self.pending_drop.get(&w).copied());
         if matches!(self.slow_start.get(&w), Some(SlowStart::Waiting { .. })) {
             if held {
                 // The recheck of the mouse button replaced the one of the slow-start delay (one
-                // timer per window): the delay starts over.
+                // timer per window): the delay starts over, and the drop is applied after it.
+                if let Some(cursor) = drop {
+                    self.pending_drop.insert(w, cursor);
+                }
                 self.effects.push(Effect::Recheck { window: w, delay_ms: self.settings.general.slow_start_delay_ms });
                 return false;
             }
             self.slow_start.insert(w, SlowStart::Done);
         }
         let rect = info.rect;
-        if !self.try_manage(info, false) {
+        // A dropped window goes to the visible workspace under the cursor in a container of its
+        // own (see `place_new`), not to a rule's workspace or into the stack of the window it
+        // was torn out of.
+        self.drop_at = drop;
+        let managed = self.try_manage(info, false);
+        self.drop_at = None;
+        if !managed {
+            if let Some(cursor) = drop
+                && matches!(self.slow_start.get(&w), Some(SlowStart::Waiting { .. }))
+            {
+                // Its slow-start delay begins only now: the drop is applied after it.
+                self.pending_drop.insert(w, cursor);
+            }
             return false;
         }
-        if held && let Some(cursor) = cursor {
+        self.pending_drop.remove(&w);
+        if let Some(cursor) = drop {
             // Dragged (a tab torn out of a browser) and dropped: it goes where it was dropped,
             // like a managed window dragged there, not where a new window would go. The end of
             // the application's move loop may still be on its way; it is not a second drop.
@@ -397,6 +415,7 @@ impl WindowManager {
         self.slow_start.remove(&w);
         self.held.remove(&w);
         self.dropped.remove(&w);
+        self.pending_drop.remove(&w);
         self.unmanaged.remove(&w);
         self.released_minimized.remove(&w);
         self.titlebar_state.remove(&w);

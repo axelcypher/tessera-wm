@@ -162,11 +162,15 @@ abgelegt und begründet die vergebene Note.
   für `HeldReleased`/`dropped`) und P3v16-N7 (Doku), nachgeprüft in Versuch 17 (8.7, bestanden).
   Danach behoben, nicht nachgeprüft: P3v17-N1 (veraltete Einträge in `held_drags`; jetzt bei
   jedem Recheck und nach einem internen Fehler entfernt), P3v17-N2 (Review-Tests übernommen, der
-  `bug`-Test umgedreht) und P3v17-N3 (Doku, CHANGELOG, Checkliste). Offen, niedrig: P3v16-N2 (mit
-  `new_window = "append"` oder einer Stapel-Gruppe nimmt der Drop den ganzen Stapel samt
-  Quellfenster mit), P3v16-N3 (Monocle auf dem fokussierten Monitor ignoriert den Drop auf einem
-  anderen) und P3v16-N4 (ein slow-start-Fenster verliert den Ablageort); Tests dazu in
-  `review-tests/phase-3-attempt-16.rs`.
+  `bug`-Test umgedreht) und P3v17-N3 (Doku, CHANGELOG, Checkliste). Code-Review des PR #14
+  (28.11.2026, neue Projektregel) fand dazu: ein spätes `MoveSizeEnd` brach die Platzierung am
+  Ablageort ab; ein Workspace-Ziel einer Regel auf demselben Monitor versteckte das abgelegte
+  Fenster; P3v16-N2 und P3v16-N4 (s. u.); ein Drag über 30 s wurde mitten im Ziehen gekachelt;
+  der Mauszeiger wurde bis zu 100 ms nach dem Loslassen gelesen. Alles behoben (abgelegte
+  Fenster kommen auf den sichtbaren Workspace unter dem Mauszeiger in eine eigene Kachel, ein
+  slow-start-Fenster behält den Ablageort, der Mauszeiger wird beim Ende des Move-Loops
+  gelesen); Nachtrags-Review ausstehend. Offen, niedrig: P3v16-N3 (Monocle auf dem fokussierten
+  Monitor ignoriert den Drop auf einem anderen).
 - **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
   (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
   8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in

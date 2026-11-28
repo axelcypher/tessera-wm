@@ -33,6 +33,8 @@ struct Desktop {
     cursor: Point,
     /// The primary mouse button is held down.
     button_down: bool,
+    /// `Platform::moved_by_user` calls.
+    moved_by_user: Vec<WindowId>,
     applied: Vec<Effect>,
     hotkeys: Vec<KeyBinding>,
     passed: Vec<Hotkey>,
@@ -139,6 +141,9 @@ impl Platform for Desktop {
     }
     fn primary_button_down(&mut self) -> bool {
         self.button_down
+    }
+    fn moved_by_user(&mut self, window: WindowId) {
+        self.moved_by_user.push(window);
     }
     fn is_maximized(&mut self, window: WindowId) -> bool {
         self.windows.get(&window).is_some_and(|o| o.info.flags.maximized)
@@ -1080,8 +1085,8 @@ fn held_window_opened_without_a_click_goes_to_the_end() {
     assert_eq!(held_ids(&m, 0), vec![vec![a], vec![b], vec![c]]);
 }
 
-/// P3v16-N5: a drag that lasts longer than the 30-s limit: the window is managed then (like a
-/// new window), and the real drop later decides where it goes.
+/// P3v16-N5: a drag that lasts longer than the 30-s limit: the window is not tiled under the
+/// mouse while its move loop runs; the real drop decides where it goes.
 #[test]
 fn drag_longer_than_the_limit_ends_where_it_is_dropped() {
     let env = Env::new("held16-long");
@@ -1096,12 +1101,14 @@ fn drag_longer_than_the_limit_ends_where_it_is_dropped() {
     raw(&mut m, RawKind::MoveSizeStart, torn);
     m.platform.cursor = Point { x: 600, y: 200 };
     advance(&mut m, 31_000);
-    assert!(m.wm().is_managed(torn), "managed after the limit while still dragged");
+    assert!(!m.wm().is_managed(torn), "not tiled during its move loop, also after the limit");
     // Still dragged, now onto the second monitor, and dropped there.
     m.platform.windows.get_mut(&torn).unwrap().info.rect = Rect::new(2500, 100, 400, 300);
     m.platform.cursor = Point { x: 2600, y: 200 };
     m.platform.button_down = false;
     raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 0);
+    assert!(m.wm().is_managed(torn));
     assert_eq!(m.wm().snapshot().monitors[1].workspaces[0].window_count(), 1, "the real drop decides");
     assert_eq!(m.wm().snapshot().monitors[0].workspaces[0].window_count(), 1);
 }
@@ -1414,6 +1421,98 @@ fn held_move_start_before_the_hold_is_not_a_drag() {
     assert!(m.wm().is_managed(torn));
     assert_eq!(held17_ids(&m, 0), vec![vec![a], vec![torn]]);
     assert!(held17_ids(&m, 1).is_empty());
+}
+
+// Code review of PR #14 (findings fixed afterwards).
+
+/// The late end of the move loop of a window already placed where it was dropped does not
+/// cancel the position Tessera asked for.
+#[test]
+fn late_move_end_does_not_cancel_the_drop_placement() {
+    let env = Env::new("held-cr-late");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let torn = held_tear_out(&mut m, 2, "chrome.exe");
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(torn));
+    m.platform.moved_by_user.clear();
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    assert!(!m.platform.moved_by_user.contains(&torn), "the placement is not cancelled");
+    // A later drag of the user's is one again.
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    assert!(m.platform.moved_by_user.contains(&torn));
+}
+
+/// With `new_window = "append"` a dropped tab gets a tile of its own; the window it was torn
+/// out of stays where it is.
+#[test]
+fn append_drop_leaves_the_source_window_in_place() {
+    let env = Env::new("held-cr-append");
+    env.write_config(&format!("{BASE_CONFIG}[general]\nnew_window = \"append\"\n"));
+    let mut d = Desktop::with_monitors(2);
+    let a = d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let torn = held_tear_out(&mut m, 2, "chrome.exe");
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 0);
+    assert!(m.wm().is_managed(torn));
+    assert_eq!(held_ids(&m, 0), vec![vec![a]], "the source window stays");
+    assert_eq!(held_ids(&m, 1), vec![vec![torn]]);
+}
+
+/// A rule that sends the application to an inactive workspace of the same monitor: the dropped
+/// tab stays visible, on the workspace under the cursor.
+#[test]
+fn drop_goes_to_the_visible_workspace_against_a_workspace_rule() {
+    let env = Env::new("held-cr-rule");
+    env.write_config(&format!("{BASE_CONFIG}[[rules]]\nexe = \"web.exe\"\nmonitor = 0\nworkspace = 1\n"));
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "web.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    m.platform.windows.get_mut(&torn).unwrap().info.rect = Rect::new(100, 100, 400, 300);
+    m.platform.cursor = Point { x: 150, y: 150 };
+    advance(&mut m, 300);
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 0);
+    assert!(m.wm().is_managed(torn));
+    let snapshot = m.wm().snapshot();
+    assert_eq!(snapshot.monitors[0].workspaces[1].window_count(), 0, "not on the rule's hidden workspace");
+    assert_eq!(snapshot.monitors[0].workspaces[0].window_count(), 2);
+    assert!(held_ids(&m, 0).concat().contains(&a));
+    assert!(m.platform.visible(torn));
+}
+
+/// A slow-start window keeps its drop position over the delay that starts at the release.
+#[test]
+fn slow_start_window_keeps_the_drop_position() {
+    let env = Env::new("held-cr-slow");
+    env.write_config(&format!("{BASE_CONFIG}[[rules]]\nexe = \"slow.exe\"\noptions = [\"slow-start\"]\n"));
+    let mut d = Desktop::with_monitors(2);
+    d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let s = held_tear_out(&mut m, 2, "slow.exe");
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, s);
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(!m.wm().is_managed(s), "the slow-start delay runs");
+    m.platform.cursor = Point { x: 20, y: 20 };
+    advance(&mut m, 1_000);
+    assert!(m.wm().is_managed(s));
+    assert_eq!(m.wm().snapshot().monitors[1].workspaces[0].window_count(), 1, "where it was dropped");
 }
 
 #[test]
