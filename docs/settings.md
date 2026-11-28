@@ -387,7 +387,7 @@ The description of the subpage names them.
   **Reacts to** suggests the
   loudness for music whose pulses do not match the beat (trap, trance with an off-beat bass).
 * **Settings of a status tile** in two groups. *Tile*: position, anchor, size (on top of the
-  monitor's scaling), colour of the card, opacity, language of the labels and, for the cluster,
+  monitor's scaling), colour (text, icons and bars), opacity, language of the labels and, for the cluster,
   the host and the backups, the levels for yellow and red. *Source*: the address, the page a
   click opens (empty: the address, or nothing for the cluster and the host; **Open nothing** for
   no page), the interval, and
