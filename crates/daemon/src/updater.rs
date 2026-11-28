@@ -19,7 +19,7 @@
 //! 3. **Download and verify:** the installer (`Tessera-<version>-windows-x64.msi`) and the
 //!    release's `SHA256SUMS.txt`, both only files of the release, through their API addresses
 //!    (with the token); GitHub answers with a redirect, which the updater follows itself and only
-//!    to GitHub's storage ([`is_storage_redirect`]), without the token ([`Updater::fetch_asset`]).
+//!    to GitHub's storage ([`is_storage_redirect`]), without the token (`Updater::fetch_asset`).
 //!    The installer is used only if its SHA-256 checksum matches. The files are not signed: the
 //!    checksum guards against damaged and swapped downloads, HTTPS (WinHTTP with the Windows
 //!    certificate store) against a forged source.
