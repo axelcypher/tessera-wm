@@ -6,7 +6,8 @@
 //! tag or a small icon on the right, and a bar of 4 pixels below; the name is centred below.
 //! A second column is set off by a thin rule. Every rule has the same height (two rows), and the
 //! body of every tile is at least two rows high, so tiles side by side are equally high and their
-//! names line up unless a column has more rows.
+//! names line up, unless a column has more rows or it is a list of three jobs (3 × 16 + 2 × 3.2
+//! pixels, as on the homepage: 86 pixels instead of 78). Rules lie on whole pixels.
 //!
 //! Sizes are given at 100 % and multiplied by `scale` (the monitor's DPI scale times the widget's
 //! `scale`). Colours come from the widget's `color` (the text; default `#e2e8f0`, the info bar's
@@ -272,7 +273,8 @@ pub fn layout(view: &TileView, look: &Look) -> TileLayout {
             (x, full)
         } else {
             shapes.push(Shape::Rule {
-                rect: [x * s, (PAD_Y + (body - BODY) / 2.0) * s, (RULE * s).max(1.0), BODY * s],
+                // On whole pixels, so that every rule is equally sharp at any scale.
+                rect: [(x * s).round(), (PAD_Y + (body - BODY) / 2.0) * s, (RULE * s).round().max(1.0), BODY * s],
                 color: pal.track,
             });
             (x + RULE + GAP, full - RULE - GAP)

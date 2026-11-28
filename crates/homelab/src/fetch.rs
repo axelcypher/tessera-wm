@@ -447,7 +447,10 @@ pub fn fetch_tile(q: &TileQuery, fetch: &dyn Fetch, secrets: &dyn Secrets) -> Re
     let body = |i: usize| bodies.get(i).and_then(Option::as_deref);
     let first = body(0).unwrap_or_default();
     Ok(match q.kind {
-        WidgetKind::Kubernetes => TileData::Cluster(data::cluster(first, body(1), body(2))?),
+        // Asked, even when the optional request failed and there is no body.
+        WidgetKind::Kubernetes => {
+            TileData::Cluster(data::Cluster { longhorn_asked: q.longhorn, ..data::cluster(first, body(1), body(2))? })
+        }
         WidgetKind::Glances => {
             TileData::Host(data::host(first, body(1).unwrap_or_default(), body(2).unwrap_or_default(), &q.mounts)?)
         }
@@ -679,6 +682,7 @@ pub(crate) mod tests {
         let fetch = FakeFetch::with(&[("https://sys.example.internal/api/v1/nodes", 200, nodes)]);
         let TileData::Cluster(c) = fetch_tile(&q, &fetch, &FakeSecrets).unwrap() else { panic!("cluster") };
         assert_eq!((c.nodes, c.nodes_ready, c.cpu_percent, c.longhorn), (1, 1, None, None));
+        assert!(c.longhorn_asked, "asked, so the tile says that Longhorn has no data");
         assert_eq!(fetch.seen.lock().unwrap().len(), 3, "metrics and Longhorn were asked");
     }
 }

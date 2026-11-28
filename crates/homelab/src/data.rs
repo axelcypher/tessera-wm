@@ -46,6 +46,8 @@ pub struct Cluster {
     pub nodes_ready: u32,
     /// The disks of Longhorn (`None`: not asked or not read).
     pub longhorn: Option<Storage>,
+    /// Whether Longhorn was asked (`longhorn` of the widget), so that a missing answer shows.
+    pub longhorn_asked: bool,
 }
 
 /// Space of a storage system.
@@ -326,6 +328,7 @@ pub fn cluster(nodes: &[u8], metrics: Option<&[u8]>, longhorn: Option<&[u8]>) ->
         nodes: u32::try_from(nodes.len()).unwrap_or(u32::MAX),
         nodes_ready: ready,
         longhorn: longhorn.and_then(|l| longhorn_storage(l).ok()),
+        longhorn_asked: longhorn.is_some(),
     })
 }
 

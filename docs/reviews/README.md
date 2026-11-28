@@ -111,6 +111,7 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v11-N1 bis N3) | 12 | 9.1 | **bestanden** | [phase-9-attempt-12.md](phase-9-attempt-12.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: Homelab-Statuskacheln) | 13 | 8.4 | nicht bestanden | [phase-9-attempt-13.md](phase-9-attempt-13.md) |
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v13-N1 bis N11) | 14 | 8.9 | **bestanden** | [phase-9-attempt-14.md](phase-9-attempt-14.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: Kacheln wie die Info-Leiste der Homepage, ohne Karte) | 15 | 8.9 | **bestanden** | [phase-9-attempt-15.md](phase-9-attempt-15.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
@@ -160,6 +161,16 @@ abgelegt und begründet die vergebene Note.
   three jobs“; Kommentar zu `ago_en`; Host in Fehlern nur in gleicher Schreibweise entfernt)
   danach behoben, nicht nachgeprüft; die Tests sind als `crates/fx/src/review_p9a14.rs`
   übernommen. Am echten Bildschirm und gegen die echten Systeme nicht geprüft.
+- **Phase 9, Nachtrag Kacheln wie die Info-Leiste (Versuch 15):** Auf die Rückmeldung des
+  Auftraggebers („sieht nicht aus wie in dem Dashboard“, „nie von Hintergrundkarten die Rede“,
+  Trennstriche einheitlich) zeichnen die Kacheln die Gruppen der Homepage-Info-Leiste nach: keine
+  Karte, Spalten von 104 px, Wert, Tag, Mini-Icon und Balken, jeder Trennstrich zwei Zeilen hoch.
+  Mit 8.9 bestanden. P9v15-N1 bis N5 (alle niedrig: fehlendes Longhorn ließ die Spalte wortlos
+  wegfallen; Trennstrich nicht auf ganzen Pixeln; Vorschau mit dunkler Schrift kaum sichtbar;
+  englische Wochentage zu breit für die Zeitspalte; Doku „two or three rows“ und Höhe der
+  Crontab-Liste) danach behoben, nicht nachgeprüft; die Tests sind als
+  `crates/fx/src/review_p9a15.rs` übernommen und prüfen die Korrekturen. Der Direct2D-Renderer
+  ist nur gebaut, nicht am echten Bildschirm geprüft.
 - **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
   (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
   8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in

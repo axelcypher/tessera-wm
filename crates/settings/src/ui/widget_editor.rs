@@ -505,13 +505,13 @@ fn preview_canvas(ui: &mut Ui, monitor: [f32; 2]) -> (Rect, egui::Response, Pain
 }
 
 /// A line of explanation in a corner of a preview (`align`: the top or bottom left corner).
-fn preview_caption(painter: &Painter, rect: Rect, align: Align2, text: &str, alpha: u8) {
+fn preview_caption(painter: &Painter, rect: Rect, align: Align2, text: &str, color: Color32) {
     let pos = if align == Align2::LEFT_TOP {
         rect.left_top() + Vec2::new(8.0, 6.0)
     } else {
         rect.left_bottom() + Vec2::new(8.0, -6.0)
     };
-    painter.text(pos, align, text, FontId::proportional(12.0), Color32::from_white_alpha(alpha));
+    painter.text(pos, align, text, FontId::proportional(12.0), color);
 }
 
 /// A click or a drag on the preview sets `position` of the widget at `path` (unless it is
@@ -600,13 +600,13 @@ fn trace_preview(
         TraceState::Stopped => "stopped: the rest runs out",
         TraceState::Idle => "idle: nothing to draw",
     };
-    preview_caption(&painter, rect, Align2::LEFT_TOP, text, 200);
+    preview_caption(&painter, rect, Align2::LEFT_TOP, text, Color32::from_white_alpha(200));
     preview_caption(
         &painter,
         rect,
         Align2::LEFT_BOTTOM,
         "Preview with a made-up beat: 9 s of music, then 9 s of silence. Click to place the dot.",
-        170,
+        Color32::from_white_alpha(170),
     );
     place_on_click(ctx, path, &response, rect);
     editor.preview = Some(preview);
@@ -683,13 +683,13 @@ fn lyrics_preview(
         painter.galley(pos, galley, color);
     }
     painter.circle_stroke(anchor, 3.0, Stroke::new(1.0_f32, Color32::from_white_alpha(120)));
-    preview_caption(&painter, rect, Align2::LEFT_TOP, "while a song plays", 200);
+    preview_caption(&painter, rect, Align2::LEFT_TOP, "while a song plays", Color32::from_white_alpha(200));
     preview_caption(
         &painter,
         rect,
         Align2::LEFT_BOTTOM,
         "Preview with a made-up line, fully sung. Click to place the text (the ring marks its position).",
-        170,
+        Color32::from_white_alpha(170),
     );
     place_on_click(ctx, path, &response, rect);
 }

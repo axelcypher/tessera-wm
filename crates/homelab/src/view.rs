@@ -206,7 +206,8 @@ const EN: Words = Words {
     no_jobs: "no jobs planned",
     error: "Error",
     since: "since",
-    weekdays: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+    // Two letters like the German ones, so that a time with its day fits the time column.
+    weekdays: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
     decimal: '.',
 };
 
@@ -325,7 +326,12 @@ fn space_row(space: Storage, name: impl Into<String>, levels: Levels, lang: Lang
 
 fn cluster_view(c: &Cluster, levels: Levels, lang: Lang) -> Vec<Vec<Metric>> {
     let w = lang.words();
-    let mut right: Vec<Metric> = c.longhorn.map(|l| space_row(l, "Longhorn", levels, lang)).into_iter().collect();
+    let mut right: Vec<Metric> = match c.longhorn {
+        Some(l) => vec![space_row(l, "Longhorn", levels, lang)],
+        // Like the info bar: asked but not read is said, in yellow.
+        None if c.longhorn_asked => vec![Metric::new("Longhorn", w.no_data, Tone::Warn)],
+        None => Vec::new(),
+    };
     let missing = c.nodes.saturating_sub(c.nodes_ready);
     if missing > 0 {
         right.push(Metric::new(count(missing, w.nodes), w.not_ready, Tone::Critical));
@@ -569,6 +575,7 @@ mod tests {
             nodes: 3,
             nodes_ready: 2,
             longhorn: Some(Storage { total: 100.0, free: 38.0 }),
+            longhorn_asked: true,
         };
         let v = view(&TileData::Cluster(c.clone()), "k3s", now(), Levels::default(), Lang::De);
         let right = &v.columns[1];
@@ -579,13 +586,26 @@ mod tests {
         );
         assert_eq!(v.columns[0][1].value, "–");
         let v = view(
-            &TileData::Cluster(Cluster { longhorn: None, nodes_ready: 3, ..c }),
+            &TileData::Cluster(Cluster { longhorn: None, nodes_ready: 3, ..c.clone() }),
             "k3s",
             now(),
             Levels::default(),
             Lang::De,
         );
-        assert_eq!(v.columns.len(), 1, "no Longhorn, all nodes ready: one column");
+        let right = &v.columns[1];
+        assert_eq!(
+            (right[0].value.as_str(), right[0].tag.as_str(), right[0].tone),
+            ("Longhorn", "keine Daten", Tone::Warn),
+            "asked but not read, like the info bar"
+        );
+        let v = view(
+            &TileData::Cluster(Cluster { longhorn: None, longhorn_asked: false, nodes_ready: 3, ..c }),
+            "k3s",
+            now(),
+            Levels::default(),
+            Lang::De,
+        );
+        assert_eq!(v.columns.len(), 1, "Longhorn not asked, all nodes ready: one column");
         // Gatus: the names of the endpoints that are down, in red, or all ok with the mean time.
         let e = Endpoints { up: 39, total: 42, down: vec!["a".into(), "b".into(), "c".into()], mean_ms: Some(84.4) };
         let v = view(&TileData::Endpoints(e), "Gatus", now(), Levels::default(), Lang::En);
@@ -634,6 +654,7 @@ mod tests {
         let lines = &v.columns[0];
         assert_eq!(lines[0].tag.len(), 5, "only the time today: {}", lines[0].tag);
         assert!(lines[1].tag.contains(' ') && lines[1].value == "b" && lines[1].tone == Tone::Critical);
+        assert_eq!(lines[1].tag.chars().count(), 8, "two letters for the day, so that it fits: {}", lines[1].tag);
         let v =
             error_view(tessera_config::widget::WidgetKind::Gatus, "Gatus", "no answer", Some(today), today, Lang::De);
         let rows = &v.columns[0];

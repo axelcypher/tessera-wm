@@ -1300,12 +1300,14 @@ tiles can sit anywhere on any monitor, in any order. A click on a tile opens the
 browser.
 
 **Look.** A tile looks like a group of the info bar, straight on the wallpaper with no card
-behind it: the icon of the system on the left, the figures in columns of two or three rows (a
+behind it: the icon of the system on the left, the figures in columns of two to four rows (a
 value, a grey tag at the right such as the mount or *synced*, and a thin bar under figures with a
 share), and the name centred below. Columns are 104 pixels wide; between two columns of a tile
 runs a thin line that is always two rows high, so every line looks the same and every tile with
-two rows is equally tall (78 pixels at 1.0). `crontab-ui` lists its jobs in one wider column
-(time, then name). Bars and values turn yellow or red at `warn_at` and `critical_at`; names of
+two rows is equally tall (78 pixels at 1.0); a tile with more rows (a host with three or four
+disks) is taller. `crontab-ui` lists its jobs in one wider column (time, then name); with three
+jobs it is 86 pixels tall. Without an answer from Longhorn, `kubernetes` says *no data* in
+yellow there. Bars and values turn yellow or red at `warn_at` and `critical_at`; names of
 what is down or failed are red.
 
 ```toml

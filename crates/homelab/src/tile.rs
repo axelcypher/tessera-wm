@@ -65,6 +65,7 @@ pub fn sample(kind: WidgetKind, now: DateTime<Utc>) -> Option<TileData> {
             nodes: 3,
             nodes_ready: 3,
             longhorn: Some(Storage { total: 1200.0 * GIB, free: 820.0 * GIB }),
+            longhorn_asked: true,
         }),
         WidgetKind::Glances => TileData::Host(Host {
             cpu_percent: Some(12.0),

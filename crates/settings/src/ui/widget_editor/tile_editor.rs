@@ -52,6 +52,18 @@ const fn example_url(kind: WidgetKind) -> &'static str {
     }
 }
 
+/// The ground of the previews for light figures (the default): dark like a wallpaper.
+const DARK_GROUND: Color32 = Color32::from_rgb(0x1b, 0x23, 0x3a);
+/// The ground of the previews for dark figures.
+const LIGHT_GROUND: Color32 = Color32::from_rgb(0xcb, 0xd5, 0xe1);
+
+/// Whether the figures of `w` are dark (a dark `color`, for a light wallpaper): the tile has no
+/// card of its own, so the previews then show it on [`LIGHT_GROUND`].
+fn dark_figures(w: &WallpaperWidget) -> bool {
+    let c = w.color();
+    0.2126 * f32::from(c.r) + 0.7152 * f32::from(c.g) + 0.0722 * f32::from(c.b) < 128.0
+}
+
 fn color32(c: Rgba) -> Color32 {
     let [r, g, b, a] = c.0;
     Color32::from_rgba_unmultiplied(r, g, b, a)
@@ -195,6 +207,12 @@ pub(super) fn tile_preview(
     let now = Utc::now();
     let result = sample(widget.kind, now).map(|data| TileResult { data: Ok(data), at: now, failing_since: None });
     let (rect, response, painter) = preview_canvas(ui, monitor);
+    let dark = dark_figures(widget);
+    // The ring and the caption.
+    let ink = if dark { Color32::from_black_alpha(170) } else { Color32::from_white_alpha(170) };
+    if dark {
+        painter.rect_filled(rect, 0.0, LIGHT_GROUND);
+    }
     let k = rect.width() / monitor[0];
     let [x, y] = widget.position();
     let anchor = Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
@@ -203,13 +221,13 @@ pub(super) fn tile_preview(
         let at = place([0.0, 0.0, monitor[0], monitor[1]], widget.position(), widget.anchor.fraction(), tile.size);
         paint_tile(&painter, rect.min + Vec2::new(at[0] * k, at[1] * k), k, &tile);
     }
-    painter.circle_stroke(anchor, 3.0, Stroke::new(1.0_f32, Color32::from_white_alpha(120)));
+    painter.circle_stroke(anchor, 3.0, Stroke::new(1.0_f32, ink));
     preview_caption(
         &painter,
         rect,
         Align2::LEFT_BOTTOM,
         "Preview with example figures. Click to place the tile (the ring marks its position).",
-        170,
+        ink,
     );
     place_on_click(ctx, path, &response, rect);
     // The tile at its real size (at 100 % scaling, with the widget's own size).
@@ -220,8 +238,7 @@ pub(super) fn tile_preview(
         ui.label(egui::RichText::new("At its real size:").weak());
         let (area, _) = ui.allocate_exact_size(Vec2::new(tile.size[0] * k, tile.size[1] * k), Sense::hover());
         let painter = ui.painter_at(area.expand(1.0));
-        // A dark ground like a wallpaper: the tile has no card, its light text needs one.
-        painter.rect_filled(area.expand(1.0), 0.0, Color32::from_rgb(0x1b, 0x23, 0x3a));
+        painter.rect_filled(area.expand(1.0), 0.0, if dark { LIGHT_GROUND } else { DARK_GROUND });
         paint_tile(&painter, area.min, k, &tile);
     }
 }
@@ -449,6 +466,15 @@ mod tests {
     use super::*;
     use crate::ui::test_support::{doc, render, shows};
     use crate::ui::widgets::{Ctx, Live, UiState};
+
+    /// Light figures (the default) are previewed on a dark ground, dark ones on a light ground.
+    #[test]
+    fn dark_figures_get_a_light_ground() {
+        let w = WallpaperWidget { kind: WidgetKind::Gatus, ..WallpaperWidget::default() };
+        assert!(!dark_figures(&w), "the default text colour is light");
+        let dark = tessera_core::Color::rgba(0x1e, 0x29, 0x3b, 0xff);
+        assert!(dark_figures(&WallpaperWidget { color: Some(dark), ..w }));
+    }
 
     /// The editor of a status tile shows its preview with example figures and the settings of
     /// its kind; a secret is shown as the reference the file holds.
