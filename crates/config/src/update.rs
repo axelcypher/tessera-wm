@@ -6,6 +6,12 @@
 //! not need the network: the configuration, version numbers and their order, which release of the
 //! GitHub API's list is offered ([`select_release`]), the checksum file ([`expected_sha256`]) and
 //! the status the daemon reports over IPC ([`UpdateStatus`]).
+//!
+//! The repository is private: GitHub answers requests without sign-in with 404. The daemon
+//! therefore sends a token with read access from the credential manager ([`CREDENTIAL`]) to
+//! `api.github.com`, and downloads the files of a release through the API ([`ASSET_API_PREFIX`],
+//! answered with a redirect to GitHub's storage, [`is_storage_redirect`]), not through the
+//! release page.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -23,6 +29,18 @@ pub const RELEASES_PAGE: &str = "https://github.com/axelcypher/tessera-wm/releas
 pub const DOWNLOAD_PREFIX: &str = "https://github.com/axelcypher/tessera-wm/releases/download/";
 /// The page of a release starts with this.
 pub const RELEASE_PAGE_PREFIX: &str = "https://github.com/axelcypher/tessera-wm/releases/";
+/// The API address of a file of a release is this followed by its number (`GET` with
+/// `Accept: application/octet-stream` answers with a redirect to the file).
+pub const ASSET_API_PREFIX: &str = "https://api.github.com/repos/axelcypher/tessera-wm/releases/assets/";
+/// The hosts GitHub redirects the download of a file of a release to.
+pub const STORAGE_HOSTS: [&str; 3] =
+    ["objects.githubusercontent.com", "release-assets.githubusercontent.com", "github-releases.githubusercontent.com"];
+/// The entry of the Windows credential manager whose password is the token for the private
+/// repository (a generic credential, shared by the Latinum applications; the user name does not
+/// matter).
+pub const CREDENTIAL: &str = "latinum/github/releases";
+/// How to store the token (shown where it is missing).
+pub const CREDENTIAL_COMMAND: &str = "cmdkey /generic:latinum/github/releases /user:token /pass:<token>";
 /// The checksum file of a release.
 pub const CHECKSUM_FILE: &str = "SHA256SUMS.txt";
 /// Shortest accepted `interval_hours`.
@@ -203,6 +221,21 @@ pub fn download_url(tag: &str, file: &str) -> String {
     format!("{DOWNLOAD_PREFIX}{tag}/{file}")
 }
 
+/// Whether `url` is the API address of a file of a release of [`REPOSITORY`]
+/// ([`ASSET_API_PREFIX`] and a number).
+#[must_use]
+pub fn is_asset_api_url(url: &str) -> bool {
+    url.strip_prefix(ASSET_API_PREFIX)
+        .is_some_and(|id| (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `url` is an address GitHub may redirect the download of a file of a release to:
+/// `https://` on one of the [`STORAGE_HOSTS`], port 443, without a user name.
+#[must_use]
+pub fn is_storage_redirect(url: &str) -> bool {
+    crate::community::parse_https_url(url).is_ok_and(|u| u.port == 443 && STORAGE_HOSTS.contains(&u.host.as_str()))
+}
+
 /// A release that is newer than the running version.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -229,13 +262,22 @@ pub struct ReleaseInfo {
     pub installer_size: u64,
     /// The download address of [`CHECKSUM_FILE`].
     pub checksums_url: String,
+    /// The installer's API address ([`ASSET_API_PREFIX`]): the updater downloads from there.
+    pub installer_asset: String,
+    /// The API address of [`CHECKSUM_FILE`].
+    pub checksums_asset: String,
 }
 
 impl ReleaseInfo {
     /// Whether the release names exactly what [`select_release`] accepts: a normalized version,
     /// its tag `v<version>`, the installer [`installer_name`] and both files at
-    /// [`download_url`] of that tag, and a page of the repository. A release read back from the
+    /// [`download_url`] of that tag and at two different API addresses of the repository's files
+    /// ([`is_asset_api_url`]), and a page of the repository. A release read back from the
     /// updater's state file (which every process of the user can write) is used only then.
+    ///
+    /// The API addresses are numbers and cannot be tied to the tag here; the checksum file binds
+    /// them: it must list a checksum for exactly this installer's name, and the installer must
+    /// match it, so another file of the repository's releases is not installed in its place.
     #[must_use]
     pub fn is_genuine(&self) -> bool {
         Version::parse(&self.version).is_ok_and(|v| v.to_string() == self.version)
@@ -243,6 +285,9 @@ impl ReleaseInfo {
             && self.installer == installer_name(&self.version)
             && self.installer_url == download_url(&self.tag, &self.installer)
             && self.checksums_url == download_url(&self.tag, CHECKSUM_FILE)
+            && is_asset_api_url(&self.installer_asset)
+            && is_asset_api_url(&self.checksums_asset)
+            && self.installer_asset != self.checksums_asset
             && (self.page == RELEASES_PAGE || self.page.starts_with(RELEASE_PAGE_PREFIX))
             && !self.page.chars().any(|c| c.is_whitespace() || c == '"')
     }
@@ -272,6 +317,9 @@ struct ApiRelease {
 struct ApiAsset {
     name: String,
     browser_download_url: String,
+    /// The API address (downloads with a token go there).
+    #[serde(default)]
+    url: String,
     #[serde(default)]
     size: u64,
 }
@@ -293,8 +341,9 @@ fn cut(text: &str, max: usize) -> String {
 ///
 /// Drafts are skipped; the stable channel skips releases GitHub marks as prereleases and versions
 /// with a prerelease label. A release counts only with its tag `v<version>`, the installer
-/// [`installer_name`] and [`CHECKSUM_FILE`], both downloaded from [`DOWNLOAD_PREFIX`] (a release
-/// whose files are still being uploaded is offered at the next check).
+/// [`installer_name`] and [`CHECKSUM_FILE`], both downloaded from [`DOWNLOAD_PREFIX`] and with
+/// an API address of the repository ([`is_asset_api_url`]; a release whose files are still being
+/// uploaded is offered at the next check).
 pub fn select_release(json: &[u8], channel: UpdateChannel, current: &Version) -> Result<Option<ReleaseInfo>, String> {
     let releases: Vec<ApiRelease> =
         serde_json::from_slice(json).map_err(|e| format!("unexpected answer from GitHub: {e}"))?;
@@ -315,7 +364,7 @@ pub fn select_release(json: &[u8], channel: UpdateChannel, current: &Version) ->
         let installer = installer_name(&name);
         let asset = |file: &str| {
             let url = download_url(&r.tag_name, file);
-            r.assets.iter().find(|a| a.name == file && a.browser_download_url == url)
+            r.assets.iter().find(|a| a.name == file && a.browser_download_url == url && is_asset_api_url(&a.url))
         };
         let (Some(msi), Some(sums)) = (asset(&installer), asset(CHECKSUM_FILE)) else { continue };
         let info = ReleaseInfo {
@@ -336,6 +385,8 @@ pub fn select_release(json: &[u8], channel: UpdateChannel, current: &Version) ->
             installer_url: msi.browser_download_url.clone(),
             installer_size: msi.size,
             checksums_url: sums.browser_download_url.clone(),
+            installer_asset: msi.url.clone(),
+            checksums_asset: sums.url.clone(),
         };
         best = Some((version, info));
     }
@@ -415,6 +466,9 @@ pub struct UpdateStatus {
     pub installs: u64,
     /// The web page of the releases.
     pub releases_page: String,
+    /// The last check or download sent the token from the credential manager ([`CREDENTIAL`]);
+    /// `false` also before the first check.
+    pub token: bool,
 }
 
 #[cfg(test)]
@@ -465,8 +519,10 @@ mod tests {
         let base = format!("{DOWNLOAD_PREFIX}{tag}/");
         let assets = if assets {
             serde_json::json!([
-                {"name": installer_name(version), "browser_download_url": format!("{base}{}", installer_name(version)), "size": 100},
-                {"name": "SHA256SUMS.txt", "browser_download_url": format!("{base}SHA256SUMS.txt"), "size": 2},
+                {"name": installer_name(version), "browser_download_url": format!("{base}{}", installer_name(version)),
+                 "url": format!("{ASSET_API_PREFIX}101"), "size": 100},
+                {"name": "SHA256SUMS.txt", "browser_download_url": format!("{base}SHA256SUMS.txt"),
+                 "url": format!("{ASSET_API_PREFIX}102"), "size": 2},
             ])
         } else {
             serde_json::json!([])
@@ -521,7 +577,11 @@ mod tests {
         let json = serde_json::to_vec(&[r]).unwrap_or_default();
         let Ok(Some(info)) = select_release(&json, UpdateChannel::Stable, &v("0.2.0")) else { panic!("offered") };
         assert!(info.is_genuine());
-        let bad: [fn(&mut ReleaseInfo); 7] = [
+        let bad: [fn(&mut ReleaseInfo); 11] = [
+            |r| r.installer_asset = "https://api.github.com/repos/someone/else/releases/assets/101".into(),
+            |r| r.checksums_asset = format!("{ASSET_API_PREFIX}102/../103"),
+            |r| r.installer_asset = String::new(),
+            |r| r.checksums_asset = r.installer_asset.clone(),
             |r| r.installer = "..\\evil.msi".into(),
             |r| r.installer_url = "https://evil.example/Tessera-0.2.1-windows-x64.msi".into(),
             |r| r.checksums_url = format!("{DOWNLOAD_PREFIX}v9.9.9/SHA256SUMS.txt"),
@@ -543,6 +603,44 @@ mod tests {
     }
 
     #[test]
+    fn files_need_an_api_address_of_the_repository() {
+        for url in ["", "https://api.github.com/repos/someone/else/releases/assets/101", "https://evil.example/101"] {
+            let mut r = release("v0.2.1", false, false, true);
+            r["assets"][0]["url"] = url.into();
+            assert_eq!(select(&[r], UpdateChannel::Stable, "0.2.0"), None, "{url}");
+        }
+        assert!(is_asset_api_url(&format!("{ASSET_API_PREFIX}723800916")));
+        for bad in ["", "x", "1/2", "12a", "-1", &"9".repeat(21)] {
+            assert!(!is_asset_api_url(&format!("{ASSET_API_PREFIX}{bad}")), "{bad}");
+        }
+        assert!(!is_asset_api_url("http://api.github.com/repos/axelcypher/tessera-wm/releases/assets/1"));
+    }
+
+    #[test]
+    fn downloads_are_only_redirected_to_githubs_storage() {
+        for good in [
+            "https://objects.githubusercontent.com/github-production-release-asset/1?X-Amz-Signature=a",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sp=r&sig=b",
+            "https://github-releases.githubusercontent.com/1/2",
+            "https://objects.githubusercontent.com:443/x",
+        ] {
+            assert!(is_storage_redirect(good), "{good}");
+        }
+        for bad in [
+            "http://objects.githubusercontent.com/x",
+            "https://objects.githubusercontent.com.evil.example/x",
+            "https://evil.example/objects.githubusercontent.com",
+            "https://user@objects.githubusercontent.com/x",
+            "https://objects.githubusercontent.com:8443/x",
+            "https://api.github.com/x",
+            "/relative",
+            "",
+        ] {
+            assert!(!is_storage_redirect(bad), "{bad}");
+        }
+    }
+
+    #[test]
     fn release_details_are_kept() {
         let mut r = release("v0.2.1", false, false, true);
         r["body"] = "x".repeat(MAX_NOTES_LEN + 10).into();
@@ -552,6 +650,8 @@ mod tests {
         assert_eq!(info.installer, "Tessera-0.2.1-windows-x64.msi");
         assert!(info.installer_url.ends_with("/v0.2.1/Tessera-0.2.1-windows-x64.msi"));
         assert!(info.checksums_url.ends_with("/v0.2.1/SHA256SUMS.txt"));
+        assert_eq!(info.installer_asset, format!("{ASSET_API_PREFIX}101"));
+        assert_eq!(info.checksums_asset, format!("{ASSET_API_PREFIX}102"));
         assert_eq!(info.installer_size, 100);
         assert!(info.notes.len() <= MAX_NOTES_LEN + '…'.len_utf8());
         assert!(

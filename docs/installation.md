@@ -268,9 +268,9 @@ tesserac update check     # look now
 tesserac update install   # asks, then downloads, verifies and installs (--yes: without asking)
 ```
 
-Tessera downloads the installer of the release and the release's `SHA256SUMS.txt` (only from
-the release downloads of `github.com/axelcypher/tessera-wm`), installs the file only if its
-SHA-256 checksum matches, and keeps it with the installer's log in
+Tessera downloads the installer of the release and the release's `SHA256SUMS.txt` (only files of
+that release of `axelcypher/tessera-wm`, through GitHub's API, which sends the download on to
+GitHub's storage), installs the file only if its SHA-256 checksum matches, and keeps it with the installer's log in
 `%LOCALAPPDATA%\Tessera\updates` (the next update replaces them). The installer runs with a
 progress bar and no questions (`msiexec /i … /passive /norestart`) after Windows asked for
 administrator rights; it closes Tessera's programs as described in
@@ -289,8 +289,23 @@ cancel the administrator prompt, nothing changes and the update stays offered.
   application runs with normal rights and its *Install* button is off. The installer is then kept
   in `C:\ProgramData\Tessera\updates` (only administrators can change it) and its log in your
   temporary folder.
-* The checks need the releases on GitHub to be public. For a private repository GitHub answers
-  with 404 and `tesserac update status` says so; install new versions by hand then.
+* **The repository is private:** GitHub shows its releases only with a token. Create a
+  fine-grained personal access token on GitHub (*Settings › Developer settings › Fine-grained
+  tokens*) for the repository `axelcypher/tessera-wm` with the permission *Contents: Read-only*
+  (GitHub adds *Metadata: Read-only*), and store it for your Windows account as the generic
+  credential `latinum/github/releases`:
+
+  ```powershell
+  cmdkey /generic:latinum/github/releases /user:token /pass:<token>
+  ```
+
+  The other Latinum applications (Scry, Cavea, Castellan) read the same entry, so one token with
+  read access to their repositories serves all of them. Tessera reads it for every check and
+  download (no restart needed), sends it only to `api.github.com` and never to the storage the
+  download is sent on to, and neither logs nor saves it. Without it GitHub answers with 404, and
+  `tesserac update status` and the settings application say how to store one; a token that is
+  invalid or expired is reported as such (status 401). Remove it with
+  `cmdkey /delete:latinum/github/releases`.
 * What a check found is kept in `%LOCALAPPDATA%\Tessera\update.json`, so a version is announced
   only once and the tray entry is back after a restart.
 

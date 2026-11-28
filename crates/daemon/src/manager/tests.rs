@@ -1868,6 +1868,7 @@ fn http_ok(d: &Desktop, text: &str) {
         status: 200,
         etag: Some("\"x\"".into()),
         last_modified: None,
+        location: None,
         body: text.as_bytes().to_vec(),
     }));
 }
