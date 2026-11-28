@@ -1,10 +1,11 @@
-//! What a tile shows: its figures turned into lines of a value and a label, with a tone and an
-//! optional bar, in German or English.
+//! What a tile shows, row by row like the info bar of the homepage: an icon on the left, one or
+//! two columns of rows and the name below, in German or English.
 //!
-//! Every tile has the same parts: an icon at the top left (and a short hint at the top right,
-//! such as nodes that are not ready), one or two columns of [`Metric`]s, and its name at the
-//! bottom. Bars and percent values turn yellow from `warn_at` and red from `critical_at` on;
-//! counts of things that are not fine (overdue, down, unhealthy) are yellow or red themselves.
+//! A row is a value on the left, a grey tag or a small icon on the right and a thin bar below
+//! (rows without a bar keep its room, so that all rows are equally high). Bars and percent values
+//! turn yellow from `warn_at` and red from `critical_at` on; values of things that are not fine
+//! (overdue, down, unhealthy, failed) are yellow or red themselves. Crontab shows a list instead:
+//! the time, then the job's name.
 
 use chrono::{DateTime, Datelike, Duration, Local, Utc};
 
@@ -26,7 +27,7 @@ pub enum Tone {
     /// The normal text colour.
     #[default]
     Normal,
-    /// The secondary colour (labels, missing values).
+    /// Like a tag (a value that is missing).
     Muted,
     /// Yellow: above `warn_at`, or something that needs a look.
     Warn,
@@ -34,53 +35,69 @@ pub enum Tone {
     Critical,
 }
 
-/// The icon at the top left of a tile.
+/// The icons of the tiles (those of the homepage's info bar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
-    /// A hexagon with a hub: a cluster.
+    /// The Kubernetes wheel: a cluster.
     Cluster,
-    /// Two stacked boxes: a host.
-    Server,
+    /// The Docker whale: a host.
+    Docker,
     /// A clock: scheduled jobs.
     Clock,
-    /// An archive box: backups.
-    Archive,
+    /// A clock with an arrow turning back: backups.
+    Backup,
     /// A pulse line: monitoring.
     Pulse,
-    /// A branch: GitOps.
-    Branch,
-    /// A cube: container stacks.
+    /// Two nodes joined both ways: GitOps.
+    Argo,
+    /// Three layers: container stacks.
     Stack,
+    /// A chip (small, next to the CPU load).
+    Cpu,
+    /// A memory module (small, next to the free memory).
+    Mem,
 }
 
-/// One line of a tile: a value, its label after it and an optional bar below.
+/// One row of a tile: a value, a grey tag or a small icon on the right and an optional bar below.
+/// In a list (Crontab) the tag is the time in front of the value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Metric {
-    /// The value (`23 %`, `41 GiB`, `15:30`).
+    /// The value (`23 %`, `41 GiB`, `50/79`, a job's name).
     pub value: String,
-    /// The label (`CPU`, `/data`, a job's name).
-    pub label: String,
-    /// The colour of the value (and of the bar).
+    /// The grey tag on the right (`/data`, `im Plan`), or the time of a job in a list.
+    pub tag: String,
+    /// A small icon on the right instead of the tag.
+    pub mini: Option<Icon>,
+    /// The colour of the value and of the bar.
     pub tone: Tone,
-    /// The colour of the label.
-    pub label_tone: Tone,
     /// A bar below, filled to this fraction (0–1).
     pub bar: Option<f32>,
+    /// The value may be cut off (a list of names); other values are shown whole.
+    pub long: bool,
 }
 
 impl Metric {
-    fn new(value: impl Into<String>, label: impl Into<String>, tone: Tone) -> Self {
-        Self { value: value.into(), label: label.into(), tone, label_tone: Tone::Muted, bar: None }
+    fn new(value: impl Into<String>, tag: impl Into<String>, tone: Tone) -> Self {
+        Self { value: value.into(), tag: tag.into(), mini: None, tone, bar: None, long: false }
     }
 
-    fn bar(mut self, fraction: f64) -> Self {
-        self.bar = Some((fraction / 100.0).clamp(0.0, 1.0) as f32);
+    fn icon(value: impl Into<String>, mini: Icon, tone: Tone) -> Self {
+        Self { mini: Some(mini), ..Self::new(value, "", tone) }
+    }
+
+    /// With a bar filled to `percent`.
+    fn bar(mut self, percent: f64) -> Self {
+        self.bar = Some((percent / 100.0).clamp(0.0, 1.0) as f32);
         self
     }
 
-    /// The label in the tone of the value (a job that failed, an endpoint that is down).
-    fn same_tone(mut self) -> Self {
-        self.label_tone = if self.tone == Tone::Normal { Tone::Muted } else { self.tone };
+    /// With a bar filled to `x` of `of` (empty without any).
+    fn share(self, x: u32, of: u32) -> Self {
+        self.bar(if of == 0 { 0.0 } else { f64::from(x) / f64::from(of) * 100.0 })
+    }
+
+    fn long(mut self) -> Self {
+        self.long = true;
         self
     }
 }
@@ -88,13 +105,13 @@ impl Metric {
 /// What one tile shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TileView {
-    /// The icon at the top left.
+    /// The icon on the left.
     pub icon: Icon,
-    /// A short hint at the top right.
-    pub hint: Option<(String, Tone)>,
-    /// One or two columns of lines (two columns share the width equally).
+    /// One or two columns of rows.
     pub columns: Vec<Vec<Metric>>,
-    /// The name at the bottom.
+    /// The columns are lists of jobs (time and name, no bars), wider than others.
+    pub list: bool,
+    /// The name below.
     pub name: String,
 }
 
@@ -131,73 +148,64 @@ impl Levels {
 
 /// Labels in both languages.
 struct Words {
-    free: &'static str,
     on_schedule: &'static str,
     overdue: &'static str,
-    last_ok: &'static str,
-    fullest: &'static str,
-    warnings: &'static str,
+    last: &'static str,
+    warning: (&'static str, &'static str),
+    no_warning: &'static str,
     undocumented: &'static str,
-    avg: &'static str,
-    down: &'static str,
-    synced: &'static str,
-    healthy: &'static str,
-    running: &'static str,
+    all_ok: &'static str,
+    stacks: &'static str,
     unhealthy: &'static str,
     stopped: &'static str,
-    not_ready: (&'static str, &'static str),
-    no_runs: &'static str,
+    nodes: (&'static str, &'static str),
+    not_ready: &'static str,
+    no_data: &'static str,
+    no_jobs: &'static str,
     error: &'static str,
     since: &'static str,
-    loading: &'static str,
     weekdays: [&'static str; 7],
     decimal: char,
 }
 
 const DE: Words = Words {
-    free: "frei",
     on_schedule: "im Plan",
     overdue: "überfällig",
-    last_ok: "zuletzt ok",
-    fullest: "vollstes Ziel",
-    warnings: "Warnungen",
-    undocumented: "undokumentiert",
-    avg: "Ø Antwort",
-    down: "down",
-    synced: "synced",
-    healthy: "healthy",
-    running: "Stacks laufen",
+    last: "zuletzt",
+    warning: ("Warnung", "Warnungen"),
+    no_warning: "keine Warnung",
+    undocumented: "o. Doku",
+    all_ok: "alles ok",
+    stacks: "Stacks",
     unhealthy: "gestört",
     stopped: "aus",
-    not_ready: ("Node nicht bereit", "Nodes nicht bereit"),
-    no_runs: "keine Läufe",
+    nodes: ("Node", "Nodes"),
+    not_ready: "nicht bereit",
+    no_data: "keine Daten",
+    no_jobs: "keine Jobs geplant",
     error: "Fehler",
     since: "seit",
-    loading: "lädt",
     weekdays: ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"],
     decimal: ',',
 };
 
 const EN: Words = Words {
-    free: "free",
     on_schedule: "on schedule",
     overdue: "overdue",
-    last_ok: "last ok",
-    fullest: "fullest target",
-    warnings: "warnings",
+    last: "last",
+    warning: ("warning", "warnings"),
+    no_warning: "no warnings",
     undocumented: "undocumented",
-    avg: "avg response",
-    down: "down",
-    synced: "synced",
-    healthy: "healthy",
-    running: "stacks running",
+    all_ok: "all ok",
+    stacks: "stacks",
     unhealthy: "unhealthy",
     stopped: "stopped",
-    not_ready: ("node not ready", "nodes not ready"),
-    no_runs: "no runs",
+    nodes: ("node", "nodes"),
+    not_ready: "not ready",
+    no_data: "no data",
+    no_jobs: "no jobs planned",
     error: "Error",
     since: "since",
-    loading: "loading",
     weekdays: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
     decimal: '.',
 };
@@ -215,6 +223,11 @@ impl Lang {
     pub const fn error_word(self) -> &'static str {
         self.words().error
     }
+}
+
+/// `n` and the singular or plural word (`1 Node`, `2 Nodes`).
+fn count(n: u32, words: (&str, &str)) -> String {
+    format!("{n} {}", if n == 1 { words.0 } else { words.1 })
 }
 
 /// A number with `decimals` places and the language's decimal separator.
@@ -289,72 +302,66 @@ fn of(x: u32, y: u32) -> String {
 
 const MISSING: &str = "–";
 
-/// Load lines: CPU and memory with bars.
-fn load_lines(cpu: Option<f64>, mem: Option<f64>, free: Option<f64>, levels: Levels, lang: Lang) -> Vec<Metric> {
-    let w = lang.words();
+/// CPU and memory: the load with a chip, the free memory with a module, both with bars.
+fn load_rows(cpu: Option<f64>, mem: Option<f64>, free: Option<f64>, levels: Levels, lang: Lang) -> Vec<Metric> {
     let cpu = match cpu {
-        Some(p) => Metric::new(percent(p, lang), "CPU", levels.tone(p)).bar(p),
-        None => Metric::new(MISSING, "CPU", Tone::Muted),
+        Some(p) => Metric::icon(percent(p, lang), Icon::Cpu, levels.tone(p)).bar(p),
+        None => Metric::icon(MISSING, Icon::Cpu, Tone::Muted),
     };
-    let mem_label = format!("MEM {}", w.free);
     let mem = match (free, mem) {
-        (Some(f), Some(p)) => Metric::new(bytes(f, lang), mem_label, levels.tone(p)).bar(p),
-        (Some(f), None) => Metric::new(bytes(f, lang), mem_label, Tone::Normal),
-        (None, Some(p)) => Metric::new(percent(p, lang), "MEM", levels.tone(p)).bar(p),
-        (None, None) => Metric::new(MISSING, mem_label, Tone::Muted),
+        (Some(f), Some(p)) => Metric::icon(bytes(f, lang), Icon::Mem, levels.tone(p)).bar(p),
+        (Some(f), None) => Metric::icon(bytes(f, lang), Icon::Mem, Tone::Normal),
+        (None, Some(p)) => Metric::icon(percent(p, lang), Icon::Mem, levels.tone(p)).bar(p),
+        (None, None) => Metric::icon(MISSING, Icon::Mem, Tone::Muted),
     };
     vec![cpu, mem]
 }
 
-fn space_line(space: Storage, label: impl Into<String>, levels: Levels, lang: Lang) -> Metric {
+/// Free space with its name and a bar of the used part.
+fn space_row(space: Storage, name: impl Into<String>, levels: Levels, lang: Lang) -> Metric {
     let p = space.used_percent();
-    Metric::new(bytes(space.free, lang), label, levels.tone(p)).bar(p)
+    Metric::new(bytes(space.free, lang), name, levels.tone(p)).bar(p)
 }
 
-fn cluster_view(c: &Cluster, levels: Levels, lang: Lang) -> (Option<(String, Tone)>, Vec<Vec<Metric>>) {
+fn cluster_view(c: &Cluster, levels: Levels, lang: Lang) -> Vec<Vec<Metric>> {
     let w = lang.words();
-    let mut columns = vec![load_lines(c.cpu_percent, c.mem_percent, c.mem_free, levels, lang)];
-    if let Some(l) = c.longhorn {
-        columns.push(vec![space_line(l, "Longhorn", levels, lang)]);
-    }
+    let mut right: Vec<Metric> = c.longhorn.map(|l| space_row(l, "Longhorn", levels, lang)).into_iter().collect();
     let missing = c.nodes.saturating_sub(c.nodes_ready);
-    let hint = (missing > 0).then(|| {
-        let word = if missing == 1 { w.not_ready.0 } else { w.not_ready.1 };
-        let tone = if c.nodes_ready == 0 { Tone::Critical } else { Tone::Warn };
-        (format!("{missing} {word}"), tone)
-    });
-    (hint, columns)
-}
-
-fn host_view(h: &Host, levels: Levels, lang: Lang) -> Vec<Vec<Metric>> {
-    let mut columns = vec![load_lines(h.cpu_percent, h.mem_percent, h.mem_free, levels, lang)];
-    if !h.disks.is_empty() {
-        columns.push(h.disks.iter().map(|d| space_line(d.space, d.mount.clone(), levels, lang)).collect());
+    if missing > 0 {
+        right.push(Metric::new(count(missing, w.nodes), w.not_ready, Tone::Critical));
+    }
+    let mut columns = vec![load_rows(c.cpu_percent, c.mem_percent, c.mem_free, levels, lang)];
+    if !right.is_empty() {
+        columns.push(right);
     }
     columns
 }
 
+fn host_view(h: &Host, levels: Levels, lang: Lang) -> Vec<Vec<Metric>> {
+    let disks = if h.disks.is_empty() {
+        vec![Metric::new("Disks", lang.words().no_data, Tone::Warn)]
+    } else {
+        h.disks.iter().map(|d| space_row(d.space, d.mount.clone(), levels, lang)).collect()
+    };
+    vec![load_rows(h.cpu_percent, h.mem_percent, h.mem_free, levels, lang), disks]
+}
+
 fn jobs_view(jobs: &[Job], now: DateTime<Utc>, lang: Lang) -> Vec<Vec<Metric>> {
     if jobs.is_empty() {
-        return vec![vec![Metric::new(MISSING, lang.words().no_runs, Tone::Muted)]];
+        return vec![vec![Metric::new(lang.words().no_jobs, "", Tone::Normal).long()]];
     }
     let lines = jobs
         .iter()
         .map(|j| {
             let at = j.at.map_or_else(|| MISSING.to_owned(), |t| when(t, now, lang));
             let tone = if j.problem { Tone::Critical } else { Tone::Normal };
-            Metric::new(at, j.name.clone(), tone).same_tone()
+            Metric::new(j.name.clone(), at, tone).long()
         })
         .collect();
     vec![lines]
 }
 
-fn backups_view(
-    b: &Backups,
-    now: DateTime<Utc>,
-    levels: Levels,
-    lang: Lang,
-) -> (Option<(String, Tone)>, Vec<Vec<Metric>>) {
+fn backups_view(b: &Backups, now: DateTime<Utc>, levels: Levels, lang: Lang) -> Vec<Vec<Metric>> {
     let w = lang.words();
     // Like backup-ui's own summary: red with an overdue job, yellow with a warning or a job
     // without data.
@@ -365,86 +372,68 @@ fn backups_view(
     } else {
         Tone::Normal
     };
-    let mut left = vec![Metric::new(of(b.on_schedule(), b.total()), w.on_schedule, tone)];
-    if b.overdue > 0 {
-        left.push(Metric::new(b.overdue.to_string(), w.overdue, Tone::Critical).same_tone());
-    } else if let Some(t) = b.last_success {
-        left.push(Metric::new(when(t, now, lang), w.last_ok, Tone::Normal));
+    let last = if let Some(t) = b.last_success {
+        when(t, now, lang)
     } else if let (Some(d), Lang::En) = (b.last_success_ago, lang) {
-        left.push(Metric::new(ago_en(d), w.last_ok, Tone::Normal));
-    } else if let Some(text) = &b.last_success_text {
+        ago_en(d)
+    } else {
         // backup-ui's own words ("vor 3 Stunden"), as precise as it gives them.
-        left.push(Metric::new(text.clone(), w.last_ok, Tone::Normal));
-    }
-    let mut right = Vec::new();
-    if let Some(p) = b.fullest_percent {
-        let name = b.fullest_name.clone().unwrap_or_else(|| w.fullest.to_owned());
-        right.push(Metric::new(percent(p, lang), name, levels.tone(p)).bar(p));
-    }
-    let warn = if b.warning > 0 { Tone::Warn } else { Tone::Normal };
-    right.push(Metric::new(b.warning.to_string(), w.warnings, warn));
-    let hint = (b.undocumented > 0).then(|| (format!("{} {}", b.undocumented, w.undocumented), Tone::Warn));
-    (hint, vec![left, right])
+        b.last_success_text.clone().unwrap_or_else(|| MISSING.to_owned())
+    };
+    let left = vec![
+        Metric::new(of(b.on_schedule(), b.total()), w.on_schedule, tone).share(b.on_schedule(), b.total()),
+        if b.overdue > 0 {
+            Metric::new(format!("{} {}", b.overdue, w.overdue), last, Tone::Critical)
+        } else {
+            Metric::new(last, w.last, Tone::Normal)
+        },
+    ];
+    let fullest = match b.fullest_percent {
+        Some(p) => Metric::new(percent(p, lang), b.fullest_name.clone().unwrap_or_default(), levels.tone(p)).bar(p),
+        None => Metric::new(MISSING, "", Tone::Muted),
+    };
+    let warnings = if b.warning > 0 {
+        Metric::new(count(b.warning, w.warning), "", Tone::Warn)
+    } else {
+        let tag = if b.undocumented > 0 { format!("{} {}", b.undocumented, w.undocumented) } else { String::new() };
+        Metric::new(w.no_warning, tag, Tone::Normal)
+    };
+    vec![left, vec![fullest, warnings]]
 }
-
-/// The most names of problems a tile lists (Gatus, Argo CD).
-const MAX_NAMES: usize = 2;
 
 fn endpoints_view(e: &Endpoints, lang: Lang) -> Vec<Vec<Metric>> {
     let w = lang.words();
-    let up_tone = if e.down.is_empty() { Tone::Normal } else { Tone::Critical };
-    let mut left = vec![Metric::new(of(e.up, e.total), "up", up_tone)];
-    if let Some(ms) = e.mean_ms {
-        left.push(Metric::new(format!("{} ms", num(ms.round(), 0, lang)), w.avg, Tone::Normal));
-    }
-    if e.down.is_empty() {
-        return vec![left];
-    }
-    let mut right: Vec<Metric> =
-        e.down.iter().take(MAX_NAMES).map(|n| Metric::new(n.clone(), w.down, Tone::Critical).same_tone()).collect();
-    if e.down.len() > MAX_NAMES {
-        right.push(Metric::new(format!("+{}", e.down.len() - MAX_NAMES), w.down, Tone::Critical).same_tone());
-    }
-    vec![left, right]
+    let up = Metric::new(of(e.up, e.total), "up", if e.down.is_empty() { Tone::Normal } else { Tone::Critical })
+        .share(e.up, e.total);
+    let second = if e.down.is_empty() {
+        let avg = e.mean_ms.map(|ms| format!("Ø {} ms", num(ms.round(), 0, lang))).unwrap_or_default();
+        Metric::new(w.all_ok, avg, Tone::Normal)
+    } else {
+        Metric::new(e.down.join(", "), "", Tone::Critical).long()
+    };
+    vec![vec![up, second]]
 }
 
-fn apps_view(a: &Apps, lang: Lang) -> Vec<Vec<Metric>> {
-    let w = lang.words();
+fn apps_view(a: &Apps) -> Vec<Vec<Metric>> {
     let tone = |n: u32| if n < a.total { Tone::Warn } else { Tone::Normal };
     let degraded = a.problems.iter().any(|(_, s)| matches!(s.as_str(), "Degraded" | "Missing"));
-    let health_tone = if degraded { Tone::Critical } else { tone(a.healthy) };
-    let left = vec![
-        Metric::new(of(a.synced, a.total), w.synced, tone(a.synced)),
-        Metric::new(of(a.healthy, a.total), w.healthy, health_tone),
-    ];
-    if a.problems.is_empty() {
-        return vec![left];
-    }
-    let mut right: Vec<Metric> = a
-        .problems
-        .iter()
-        .take(MAX_NAMES)
-        .map(|(name, status)| {
-            let tone = if matches!(status.as_str(), "Degraded" | "Missing") { Tone::Critical } else { Tone::Warn };
-            Metric::new(name.clone(), status.clone(), tone).same_tone()
-        })
-        .collect();
-    if a.problems.len() > MAX_NAMES {
-        right.push(Metric::new(format!("+{}", a.problems.len() - MAX_NAMES), "", Tone::Muted));
-    }
-    vec![left, right]
+    let health = if degraded { Tone::Critical } else { tone(a.healthy) };
+    vec![vec![
+        Metric::new(of(a.synced, a.total), "synced", tone(a.synced)).share(a.synced, a.total),
+        Metric::new(of(a.healthy, a.total), "healthy", health).share(a.healthy, a.total),
+    ]]
 }
 
 fn stacks_view(s: &Stacks, lang: Lang) -> Vec<Vec<Metric>> {
     let w = lang.words();
-    let run_tone = if s.running < s.total { Tone::Warn } else { Tone::Normal };
-    let left = vec![Metric::new(of(s.running, s.total), w.running, run_tone)];
-    let bad = if s.unhealthy > 0 { Tone::Critical } else { Tone::Normal };
-    let right = vec![
-        Metric::new(s.unhealthy.to_string(), w.unhealthy, bad).same_tone(),
-        Metric::new(s.stopped.to_string(), w.stopped, Tone::Normal),
-    ];
-    vec![left, right]
+    let problems = s.down + s.unhealthy;
+    let tone = if problems > 0 { Tone::Critical } else { Tone::Normal };
+    let stopped = if s.stopped > 0 { format!("{} {}", s.stopped, w.stopped) } else { String::new() };
+    let state = if problems > 0 { format!("{problems} {}", w.unhealthy) } else { w.all_ok.to_owned() };
+    vec![vec![
+        Metric::new(of(s.running, s.total), w.stacks, tone).share(s.running, s.total),
+        Metric::new(state, stopped, tone),
+    ]]
 }
 
 /// The icon of a kind of tile.
@@ -453,11 +442,11 @@ pub const fn icon_of(kind: tessera_config::widget::WidgetKind) -> Icon {
     use tessera_config::widget::WidgetKind as K;
     match kind {
         K::Kubernetes => Icon::Cluster,
-        K::Glances | K::AudioTrace | K::Lyrics => Icon::Server,
+        K::Glances | K::AudioTrace | K::Lyrics => Icon::Docker,
         K::CrontabUi => Icon::Clock,
-        K::BackupUi => Icon::Archive,
+        K::BackupUi => Icon::Backup,
         K::Gatus => Icon::Pulse,
-        K::ArgoCd => Icon::Branch,
+        K::ArgoCd => Icon::Argo,
         K::Komodo => Icon::Stack,
     }
 }
@@ -466,25 +455,20 @@ pub const fn icon_of(kind: tessera_config::widget::WidgetKind) -> Icon {
 #[must_use]
 pub fn view(data: &TileData, name: &str, now: DateTime<Utc>, levels: Levels, lang: Lang) -> TileView {
     use tessera_config::widget::WidgetKind as K;
-    let (kind, hint, columns) = match data {
-        TileData::Cluster(c) => {
-            let (hint, columns) = cluster_view(c, levels, lang);
-            (K::Kubernetes, hint, columns)
-        }
-        TileData::Host(h) => (K::Glances, None, host_view(h, levels, lang)),
-        TileData::Jobs(j) => (K::CrontabUi, None, jobs_view(j, now, lang)),
-        TileData::Backups(b) => {
-            let (hint, columns) = backups_view(b, now, levels, lang);
-            (K::BackupUi, hint, columns)
-        }
-        TileData::Endpoints(e) => (K::Gatus, None, endpoints_view(e, lang)),
-        TileData::Apps(a) => (K::ArgoCd, None, apps_view(a, lang)),
-        TileData::Stacks(s) => (K::Komodo, None, stacks_view(s, lang)),
+    let (kind, columns) = match data {
+        TileData::Cluster(c) => (K::Kubernetes, cluster_view(c, levels, lang)),
+        TileData::Host(h) => (K::Glances, host_view(h, levels, lang)),
+        TileData::Jobs(j) => (K::CrontabUi, jobs_view(j, now, lang)),
+        TileData::Backups(b) => (K::BackupUi, backups_view(b, now, levels, lang)),
+        TileData::Endpoints(e) => (K::Gatus, endpoints_view(e, lang)),
+        TileData::Apps(a) => (K::ArgoCd, apps_view(a)),
+        TileData::Stacks(s) => (K::Komodo, stacks_view(s, lang)),
     };
-    TileView { icon: icon_of(kind), hint, columns, name: name.to_owned() }
+    TileView { icon: icon_of(kind), columns, list: kind == K::CrontabUi, name: name.to_owned() }
 }
 
-/// The view of a tile whose source failed since `since`: `Error` with a short reason.
+/// The view of a tile whose source failed since `since`: `–` and `Error` in red, below the
+/// reason and since when.
 #[must_use]
 pub fn error_view(
     kind: tessera_config::widget::WidgetKind,
@@ -495,21 +479,25 @@ pub fn error_view(
     lang: Lang,
 ) -> TileView {
     let w = lang.words();
+    let since = since.map(|t| format!("{} {}", w.since, when(t, now, lang))).unwrap_or_default();
     TileView {
         icon: icon_of(kind),
-        hint: since.map(|t| (format!("{} {}", w.since, when(t, now, lang)), Tone::Muted)),
-        columns: vec![vec![Metric::new(w.error, reason, Tone::Critical)]],
+        columns: vec![vec![
+            Metric::new(MISSING, w.error, Tone::Critical),
+            Metric::new(reason, since, Tone::Normal).long(),
+        ]],
+        list: false,
         name: name.to_owned(),
     }
 }
 
-/// The view of a tile before its first answer.
+/// The view of a tile before its first answer: `…`.
 #[must_use]
-pub fn loading_view(kind: tessera_config::widget::WidgetKind, name: &str, lang: Lang) -> TileView {
+pub fn loading_view(kind: tessera_config::widget::WidgetKind, name: &str) -> TileView {
     TileView {
         icon: icon_of(kind),
-        hint: None,
-        columns: vec![vec![Metric::new("…", lang.words().loading, Tone::Muted)]],
+        columns: vec![vec![Metric::new("…", "", Tone::Normal), Metric::new("", "", Tone::Normal)]],
+        list: false,
         name: name.to_owned(),
     }
 }
@@ -537,10 +525,7 @@ mod tests {
     fn the_last_backup_is_named_as_backup_ui_names_it() {
         let b = crate::data::backups("{\"ok\":3,\"lastSuccess\":\"vor 2 Tagen\"}".as_bytes()).unwrap();
         let now = Utc::now();
-        let shown = |lang| {
-            let (_, columns) = backups_view(&b, now, Levels::default(), lang);
-            columns[0][1].value.clone()
-        };
+        let shown = |lang| backups_view(&b, now, Levels::default(), lang)[0][1].value.clone();
         assert_eq!(shown(Lang::De), "vor 2 Tagen", "no clock time made up from it");
         assert_eq!(shown(Lang::En), "2 days ago");
         assert_eq!(ago_en(Duration::hours(1)), "1 hour ago");
@@ -562,16 +547,21 @@ mod tests {
             disks: vec![Disk { mount: "/".into(), space: Storage { total: 100.0 * GIB, free: 41.0 * GIB } }],
         };
         let v = view(&TileData::Host(h), "vm-docker-02", now(), l, Lang::De);
-        assert_eq!(v.icon, Icon::Server);
+        assert_eq!(v.icon, Icon::Docker);
         let [left, right] = v.columns.as_slice() else { panic!("two columns") };
         assert_eq!((left[0].value.as_str(), left[0].tone, left[0].bar), ("97 %", Tone::Critical, Some(0.97)));
-        assert_eq!((left[1].value.as_str(), left[1].label.as_str(), left[1].tone), ("2,3 GiB", "MEM frei", Tone::Warn));
-        assert_eq!((right[0].value.as_str(), right[0].label.as_str(), right[0].tone), ("41 GiB", "/", Tone::Normal));
+        assert_eq!((left[0].mini, left[1].mini), (Some(Icon::Cpu), Some(Icon::Mem)), "small icons, no tags");
+        assert_eq!((left[1].value.as_str(), left[1].tone), ("2,3 GiB", Tone::Warn));
+        assert_eq!((right[0].value.as_str(), right[0].tag.as_str(), right[0].tone), ("41 GiB", "/", Tone::Normal));
         assert_eq!(v.name, "vm-docker-02");
+        let h = Host { cpu_percent: None, mem_percent: None, mem_free: None, disks: Vec::new() };
+        let v = view(&TileData::Host(h), "h", now(), l, Lang::De);
+        assert_eq!((v.columns[0][0].value.as_str(), v.columns[0][0].bar), ("–", None));
+        assert_eq!((v.columns[1][0].tag.as_str(), v.columns[1][0].tone), ("keine Daten", Tone::Warn));
     }
 
     #[test]
-    fn hints_and_problems() {
+    fn problems_are_rows_like_on_the_homepage() {
         let c = Cluster {
             cpu_percent: Some(23.0),
             mem_percent: None,
@@ -580,21 +570,55 @@ mod tests {
             nodes_ready: 2,
             longhorn: Some(Storage { total: 100.0, free: 38.0 }),
         };
-        let v = view(&TileData::Cluster(c), "k3s", now(), Levels::default(), Lang::De);
-        assert_eq!(v.hint, Some(("1 Node nicht bereit".to_owned(), Tone::Warn)));
-        assert_eq!(v.columns[1][0].label, "Longhorn");
+        let v = view(&TileData::Cluster(c.clone()), "k3s", now(), Levels::default(), Lang::De);
+        let right = &v.columns[1];
+        assert_eq!((right[0].tag.as_str(), right[0].bar), ("Longhorn", Some(0.62)));
+        assert_eq!(
+            (right[1].value.as_str(), right[1].tag.as_str(), right[1].tone),
+            ("1 Node", "nicht bereit", Tone::Critical)
+        );
         assert_eq!(v.columns[0][1].value, "–");
+        let v = view(
+            &TileData::Cluster(Cluster { longhorn: None, nodes_ready: 3, ..c }),
+            "k3s",
+            now(),
+            Levels::default(),
+            Lang::De,
+        );
+        assert_eq!(v.columns.len(), 1, "no Longhorn, all nodes ready: one column");
+        // Gatus: the names of the endpoints that are down, in red, or all ok with the mean time.
         let e = Endpoints { up: 39, total: 42, down: vec!["a".into(), "b".into(), "c".into()], mean_ms: Some(84.4) };
         let v = view(&TileData::Endpoints(e), "Gatus", now(), Levels::default(), Lang::En);
-        let names: Vec<_> = v.columns[1].iter().map(|m| m.value.as_str()).collect();
-        assert_eq!(names, ["a", "b", "+1"]);
-        assert_eq!((v.columns[0][0].tone, v.columns[0][1].value.as_str()), (Tone::Critical, "84 ms"));
-        let e = Endpoints { up: 42, total: 42, down: vec![], mean_ms: None };
-        assert_eq!(view(&TileData::Endpoints(e), "Gatus", now(), Levels::default(), Lang::En).columns.len(), 1);
-        let s = Stacks { total: 26, running: 24, unhealthy: 1, stopped: 1 };
+        let rows = &v.columns[0];
+        assert_eq!((rows[0].value.as_str(), rows[0].tag.as_str(), rows[0].tone), ("39/42", "up", Tone::Critical));
+        assert_eq!((rows[1].value.as_str(), rows[1].tone, rows[1].long), ("a, b, c", Tone::Critical, true));
+        let e = Endpoints { up: 42, total: 42, down: vec![], mean_ms: Some(84.4) };
+        let v = view(&TileData::Endpoints(e), "Gatus", now(), Levels::default(), Lang::De);
+        assert_eq!((v.columns[0][1].value.as_str(), v.columns[0][1].tag.as_str()), ("alles ok", "Ø 84 ms"));
+        // Komodo: down and unhealthy stacks are problems, stopped ones are only named.
+        let s = Stacks { total: 26, running: 23, unhealthy: 1, down: 1, stopped: 1 };
         let v = view(&TileData::Stacks(s), "Komodo", now(), Levels::default(), Lang::De);
-        assert_eq!((v.columns[0][0].value.as_str(), v.columns[0][0].tone), ("24/26", Tone::Warn));
-        assert_eq!((v.columns[1][0].label.as_str(), v.columns[1][0].tone), ("gestört", Tone::Critical));
+        let rows = &v.columns[0];
+        assert_eq!((rows[0].value.as_str(), rows[0].tag.as_str(), rows[0].tone), ("23/26", "Stacks", Tone::Critical));
+        assert_eq!((rows[1].value.as_str(), rows[1].tag.as_str()), ("2 gestört", "1 aus"));
+        let s = Stacks { total: 26, running: 25, unhealthy: 0, down: 0, stopped: 1 };
+        let v = view(&TileData::Stacks(s), "Komodo", now(), Levels::default(), Lang::En);
+        assert_eq!((v.columns[0][0].tone, v.columns[0][1].value.as_str()), (Tone::Normal, "all ok"));
+        // Argo CD: synced and healthy with bars; degraded is red.
+        let a = Apps { total: 31, synced: 29, healthy: 31, problems: vec![("x".into(), "OutOfSync".into())] };
+        let v = view(&TileData::Apps(a), "Argo CD", now(), Levels::default(), Lang::En);
+        assert_eq!((v.columns[0][0].tone, v.columns[0][1].tone), (Tone::Warn, Tone::Normal));
+        // Backups: overdue jobs in red with the last success as the tag, warnings in yellow.
+        let b = crate::data::backups(
+            br#"{"ok":50,"warning":2,"overdue":2,"nodata":25,"lastSuccess":"vor 1 Stunde","storageFullest":"NAS 39 %"}"#,
+        )
+        .unwrap();
+        let v = view(&TileData::Backups(b), "Backups", now(), Levels::default(), Lang::De);
+        let [left, right] = v.columns.as_slice() else { panic!("two columns") };
+        assert_eq!((left[0].value.as_str(), left[0].tag.as_str(), left[0].tone), ("50/79", "im Plan", Tone::Critical));
+        assert_eq!((left[1].value.as_str(), left[1].tag.as_str()), ("2 überfällig", "vor 1 Stunde"));
+        assert_eq!((right[0].value.as_str(), right[0].tag.as_str()), ("39 %", "NAS"));
+        assert_eq!((right[1].value.as_str(), right[1].tone), ("2 Warnungen", Tone::Warn));
     }
 
     #[test]
@@ -606,14 +630,15 @@ mod tests {
             Job { at: Some(later), name: "b".into(), problem: true },
         ];
         let v = view(&TileData::Jobs(jobs), "Crontab", today, Levels::default(), Lang::En);
+        assert!(v.list);
         let lines = &v.columns[0];
-        assert_eq!(lines[0].value.len(), 5, "only the time today: {}", lines[0].value);
-        assert!(
-            lines[1].value.contains(' ') && lines[1].tone == Tone::Critical && lines[1].label_tone == Tone::Critical
-        );
+        assert_eq!(lines[0].tag.len(), 5, "only the time today: {}", lines[0].tag);
+        assert!(lines[1].tag.contains(' ') && lines[1].value == "b" && lines[1].tone == Tone::Critical);
         let v =
             error_view(tessera_config::widget::WidgetKind::Gatus, "Gatus", "no answer", Some(today), today, Lang::De);
-        assert_eq!((v.columns[0][0].value.as_str(), v.columns[0][0].label.as_str()), ("Fehler", "no answer"));
-        assert!(v.hint.unwrap().0.starts_with("seit "));
+        let rows = &v.columns[0];
+        assert_eq!((rows[0].value.as_str(), rows[0].tag.as_str(), rows[0].tone), ("–", "Fehler", Tone::Critical));
+        assert_eq!(rows[1].value, "no answer");
+        assert!(rows[1].tag.starts_with("seit "));
     }
 }

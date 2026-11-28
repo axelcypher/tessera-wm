@@ -233,7 +233,7 @@ mod tests {
         let loading = TileRequest::of(&p, &results, now).unwrap();
         let [x, y, w, h] = loading.rect();
         assert_eq!((x + w, y + h), (3840.0, 1080.0), "bottom right corner of the second monitor");
-        assert_eq!(w, (212.0f32 * 1.25).round());
+        assert_eq!(w, (136.0f32 * 1.25).round(), "one column of the info bar");
         assert_eq!(loading.link.as_deref(), Some("https://gatus.example.internal"));
         // A result changes what it shows.
         let q = TileQuery::of(&p.widget).unwrap();

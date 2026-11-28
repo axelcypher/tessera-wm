@@ -175,7 +175,9 @@ pub struct Stacks {
     pub running: u32,
     /// Unhealthy stacks.
     pub unhealthy: u32,
-    /// Stacks that are stopped or down.
+    /// Stacks that are down (they should run but do not).
+    pub down: u32,
+    /// Stacks that are stopped on purpose.
     pub stopped: u32,
 }
 
@@ -666,7 +668,8 @@ pub fn stacks(body: &[u8]) -> Result<Stacks, ParseError> {
         total: count(v.get("total")),
         running: count(v.get("running")),
         unhealthy: count(v.get("unhealthy")),
-        stopped: count(v.get("stopped")) + count(v.get("down")),
+        down: count(v.get("down")),
+        stopped: count(v.get("stopped")),
     })
 }
 
@@ -840,6 +843,6 @@ mod tests {
         assert_eq!(a.problems, [("z".to_owned(), "Degraded".to_owned()), ("b".to_owned(), "OutOfSync".to_owned())]);
         assert_eq!(apps(br#"{"items":null}"#).unwrap().total, 0);
         let s = stacks(br#"{"total":26,"running":24,"stopped":1,"down":1,"unhealthy":0,"unknown":0}"#).unwrap();
-        assert_eq!(s, Stacks { total: 26, running: 24, unhealthy: 0, stopped: 2 });
+        assert_eq!(s, Stacks { total: 26, running: 24, unhealthy: 0, down: 1, stopped: 1 });
     }
 }

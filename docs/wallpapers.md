@@ -1299,6 +1299,15 @@ tile is a widget of its own: each has its own `position`, `monitors`, size and c
 tiles can sit anywhere on any monitor, in any order. A click on a tile opens the system in the
 browser.
 
+**Look.** A tile looks like a group of the info bar, straight on the wallpaper with no card
+behind it: the icon of the system on the left, the figures in columns of two or three rows (a
+value, a grey tag at the right such as the mount or *synced*, and a thin bar under figures with a
+share), and the name centred below. Columns are 104 pixels wide; between two columns of a tile
+runs a thin line that is always two rows high, so every line looks the same and every tile with
+two rows is equally tall (78 pixels at 1.0). `crontab-ui` lists its jobs in one wider column
+(time, then name). Bars and values turn yellow or red at `warn_at` and `critical_at`; names of
+what is down or failed are red.
+
 ```toml
 # The cluster: CPU, memory and Longhorn storage, nodes that are not ready.
 [[wallpaper.widgets]]
@@ -1345,8 +1354,8 @@ The other keys and their defaults:
 | `link` | the `url` (`kubernetes`, `glances`: none) | The page a click opens; `""` opens nothing. |
 | `refresh` | `15` | Seconds between two requests (5–3600). |
 | `warn_at`, `critical_at` | `85`, `95` | From this load in percent on, bars and values turn yellow or red (`kubernetes`, `glances`, `backup-ui`). |
-| `scale` | `1.0` | The size on top of the monitor's scaling (0.5–3.0); at 1.0 a tile is 212 pixels wide at 100 %. |
-| `color`, `opacity` | `#161616c7`, `1.0` | The card behind the figures and the opacity of the whole tile. |
+| `scale` | `1.0` | The size on top of the monitor's scaling (0.5–3.0); at 1.0 and 100 % a tile with one column is 136 pixels wide, with two 252 (`crontab-ui` 214). |
+| `color`, `opacity` | `#e2e8f0`, `1.0` | The colour of text, icons and bars (bars at half, their tracks at a fifth of it), light like the info bar on a dark wallpaper; a dark one such as `#1e293b` suits a light wallpaper. Yellow and red stay as they are. `opacity` is that of the whole tile. |
 | `language` | `"auto"` | The labels: German when Windows shows German, else English; `"de"` or `"en"`. |
 | `username`, `password` | none | HTTP basic authentication, for a tile behind a proxy that asks for it. |
 | `longhorn` | `true` | `kubernetes`: the free space of Longhorn on the right. |
@@ -1375,13 +1384,13 @@ token cannot reach another server.
 
 | Kind | Requests | What it shows |
 |---|---|---|
-| `kubernetes` | `/api/v1/nodes`, `/apis/metrics.k8s.io/v1beta1/nodes`, the Longhorn nodes | CPU and memory of all nodes, free memory, nodes not ready, free Longhorn space |
-| `glances` | `/api/4/cpu`, `/api/4/mem`, `/api/4/fs` | CPU, memory, the disks |
+| `kubernetes` | `/api/v1/nodes`, `/apis/metrics.k8s.io/v1beta1/nodes`, the Longhorn nodes | CPU of all nodes and free memory (bars: CPU and memory in use); right: free Longhorn space and nodes not ready (red) |
+| `glances` | `/api/4/cpu`, `/api/4/mem`, `/api/4/fs` | CPU and free memory; right: the free space of each disk with its mount (*no data* in yellow without disks) |
 | `crontab-ui` | `/api/upcoming?limit=50` | three jobs with their time: those that failed or were missed first (in red, however late they run next), then the next ones, sorted by time |
-| `backup-ui` | `/api/summary` | jobs on schedule of all (like backup-ui: red with an overdue job, yellow with a warning or a job without data), the last success or the overdue jobs, the fullest target, undocumented sources |
-| `gatus` | `/api/v1/endpoints/statuses` | endpoints up, the names of those down, else the mean response time |
-| `argocd` | `/api/v1/applications` (names, sync and health only) | applications synced and healthy, the names of the others |
-| `komodo` | `POST /read` with `GetStacksSummary` | stacks running, unhealthy and stopped |
+| `backup-ui` | `/api/summary` | jobs on schedule of all (like backup-ui: red with an overdue job, yellow with a warning or a job without data) and the overdue jobs or the last success; right: the fullest target and the warnings, with the sources without documentation as the tag |
+| `gatus` | `/api/v1/endpoints/statuses` | endpoints up; the names of those down in red, else *all ok* with the mean response time |
+| `argocd` | `/api/v1/applications` (names, sync and health only) | applications synced and healthy, each with a bar (red when one is degraded or missing) |
+| `komodo` | `POST /read` with `GetStacksSummary` | stacks running; the stacks down or unhealthy in red, else *all ok*, with the stopped ones as the tag |
 
 backup-ui names the last success as a relative German text (*vor 1 Stunde*). The tile shows it
 as it is with German labels and in English as the same length of time (*1 hour ago*; *vor 7
@@ -1397,8 +1406,8 @@ certificate. For a cluster with a certificate of its own (k3s), import its autho
 Authorities* of your user (`certmgr.msc`, or `certutil -user -addstore Root server-ca.crt`).
 Until then the tile says *certificate refused*.
 
-**What a tile shows when it has no figures.** *loading* until the first answer; when a request
-fails, the reason (*no answer*, *certificate refused*, *access denied*, *HTTP 503*, *unreadable
+**What a tile shows when it has no figures.** *…* until the first answer; when a request
+fails, a red *–* with *Error* and below it the reason (*no answer*, *certificate refused*, *access denied*, *HTTP 503*, *unreadable
 answer*, *credential missing*) and since when. The last figures are not kept on the tile while
 the system does not answer, so a stale figure never looks current. A tile whose `url` cannot be
 used (no host, a port outside 1–65535, another scheme) is refused by the configuration check and,

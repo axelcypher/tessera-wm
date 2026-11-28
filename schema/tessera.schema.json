@@ -3852,7 +3852,7 @@
           "default": "all"
         },
         "color": {
-          "description": "Colour (with alpha). `audio-trace`: of the line and the dot (default a heart monitor\ngreen, `#3dff8b`). `lyrics`: of the text (default white).",
+          "description": "Colour (with alpha). `audio-trace`: of the line and the dot (default a heart monitor\ngreen, `#3dff8b`). `lyrics`: of the text (default white). Status tiles: of the text and\nthe icons; tags, bars and rules are lighter shades of it (default `#e2e8f0`; a dark one\nsuch as `#1e293b` suits a bright wallpaper). A tile has no card behind it.",
           "anyOf": [
             {
               "$ref": "#/$defs/Color"

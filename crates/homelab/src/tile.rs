@@ -24,7 +24,7 @@ pub fn tile_view(w: &WallpaperWidget, result: Option<&TileResult>, now: DateTime
     let lang = crate::lang_of(w.language);
     let name = w.tile_name();
     match result {
-        None => loading_view(w.kind, &name, lang),
+        None => loading_view(w.kind, &name),
         Some(TileResult { data: Ok(data), .. }) => view(data, &name, now, levels_of(w), lang),
         Some(TileResult { data: Err(e), failing_since, .. }) => {
             error_view(w.kind, &name, &e.reason(lang), *failing_since, now, lang)
@@ -41,7 +41,7 @@ pub fn look_of(w: &WallpaperWidget, dpi_scale: f32) -> Look {
     let c = w.color();
     Look {
         scale: dpi * own,
-        fill: Rgba([c.r, c.g, c.b, c.a]),
+        color: Rgba([c.r, c.g, c.b, c.a]),
         opacity: if w.opacity.is_finite() { w.opacity.clamp(0.0, 1.0) } else { 1.0 },
     }
 }
@@ -95,7 +95,7 @@ pub fn sample(kind: WidgetKind, now: DateTime<Utc>) -> Option<TileData> {
             mean_ms: Some(86.0),
         }),
         WidgetKind::ArgoCd => TileData::Apps(Apps { total: 24, synced: 24, healthy: 24, problems: Vec::new() }),
-        WidgetKind::Komodo => TileData::Stacks(Stacks { total: 18, running: 17, unhealthy: 0, stopped: 1 }),
+        WidgetKind::Komodo => TileData::Stacks(Stacks { total: 18, running: 17, unhealthy: 0, down: 0, stopped: 1 }),
         WidgetKind::AudioTrace | WidgetKind::Lyrics => return None,
     })
 }
@@ -113,6 +113,7 @@ mod tests {
             .iter()
             .filter_map(|s| match s {
                 Shape::Text { runs, .. } => Some(runs.iter().map(|r| r.text.as_str()).collect::<String>()),
+                Shape::Pair { value, tag, .. } => Some(format!("{} {}", value.text, tag.text)),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -128,7 +129,11 @@ mod tests {
             language: TileLanguage::En,
             ..WallpaperWidget::default()
         };
-        assert!(texts(&tile_layout(&w, None, 1.0, now)).contains("loading"));
+        assert!(
+            texts(&tile_layout(&w, None, 1.0, now)).starts_with('…'),
+            "{}",
+            texts(&tile_layout(&w, None, 1.0, now))
+        );
         let ok = TileResult { data: Ok(sample(WidgetKind::Komodo, now).unwrap()), at: now, failing_since: None };
         let shown = texts(&tile_layout(&w, Some(&ok), 1.0, now));
         assert!(shown.contains("17") && shown.contains("Komodo"), "{shown}");
@@ -146,7 +151,7 @@ mod tests {
         let w = WallpaperWidget { kind: WidgetKind::Gatus, scale: 9.0, opacity: 0.5, ..WallpaperWidget::default() };
         let look = look_of(&w, 1.5);
         assert_eq!((look.scale, look.opacity), (1.5 * TILE_SCALE_RANGE.1, 0.5));
-        assert_eq!(look.fill, Rgba([0x16, 0x16, 0x16, 0xc7]));
+        assert_eq!(look.color, crate::layout::TEXT, "the info bar's light text");
         let w = WallpaperWidget { warn_at: f32::NAN, critical_at: 250.0, ..w };
         assert_eq!(levels_of(&w), Levels { warn_at: 85.0, critical_at: 100.0 });
         for kind in WidgetKind::TILES {

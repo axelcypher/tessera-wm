@@ -1543,7 +1543,7 @@ font_size = 32
 | `jitter` | number | `0.1` | *audio-trace*: 0–1; unrest of the line with the loudness between beats. |
 | `silence_threshold` | number | `0.08` | *audio-trace*: loudness below which it counts as silence (0–1 over −60–0 dBFS). |
 | `silence_timeout` | number | `4.0` | *audio-trace*: seconds of silence until no new line is drawn (1–30; 3–5 look best). |
-| `color` | colour | per kind | Colour with alpha. *audio-trace*: of the line and the dot (default `"#3dff8b"`); *lyrics*: of the text (default `"#ffffff"`); *tile*: of the card (default `"#161616c7"`). |
+| `color` | colour | per kind | Colour with alpha. *audio-trace*: of the line and the dot (default `"#3dff8b"`); *lyrics*: of the text (default `"#ffffff"`); *tile*: of text, icons and bars, there is no card (default `"#e2e8f0"`, light like the info bar of the homepage). |
 | `thickness` | number | `2.5` | *audio-trace*: line width in pixels at 100 % scaling (0.5–20). |
 | `glow` | number | `0.6` | *audio-trace*: strength of the glow (0–1). |
 | `dot_size` | number | `8.0` | *audio-trace*: diameter of the dot in pixels at 100 % scaling (0–40, 0 = no dot). |

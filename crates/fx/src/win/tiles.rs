@@ -1,29 +1,30 @@
-//! The pictures of the status tiles: Direct2D draws a [`TileLayout`] (the card, the icon, the
-//! bars and the text, laid out by DirectWrite) into a WIC bitmap in memory, like the lyrics
-//! ([`super::text`]); the render thread uploads it as a texture and draws it until the tile
-//! shows something else.
+//! The pictures of the status tiles: Direct2D draws a [`TileLayout`] (the icons, the bars, the
+//! rules and the text, laid out by DirectWrite) on a transparent WIC bitmap in memory, like the
+//! lyrics ([`super::text`]); the render thread uploads it as a texture and draws it until the
+//! tile shows something else. There is no card: what is not drawn stays transparent.
 //!
 //! A tile is rasterized when what it shows changes: a new result of its system (every `refresh`
 //! seconds at most), a new setting, the time it names (once a minute at most). That takes well
-//! under a millisecond for a tile of 212 × 100 pixels.
+//! under a millisecond for a tile of 252 × 78 pixels.
 
 use tessera_homelab::layout::{Align, ICON_BOX, Rgba, Run, Shape, Stroke, TileLayout, icon_strokes};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
-    D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW,
+    D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_LINE_JOIN_ROUND, D2D1_QUADRATIC_BEZIER_SEGMENT,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
-    D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Factory,
-    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_LINE_JOIN_ROUND, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Factory, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
+    IDWriteFactory, IDWriteFontCollection, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
@@ -182,29 +183,19 @@ impl TileRasterizer {
     /// Draws one shape (between `BeginDraw` and `EndDraw`).
     fn draw(&self, target: &ID2D1RenderTarget, shape: &Shape) -> Result<(), String> {
         match shape {
-            Shape::Card { rect: r, radius, fill, edge, edge_width } => {
-                let fill = Self::brush(target, *fill)?;
-                let edge = Self::brush(target, *edge)?;
-                // The edge lies inside the card.
-                let inset = edge_width / 2.0;
-                let outer = D2D1_ROUNDED_RECT { rect: rect(*r), radiusX: *radius, radiusY: *radius };
-                let inner = D2D1_ROUNDED_RECT {
-                    rect: rect([r[0] + inset, r[1] + inset, r[2] - 2.0 * inset, r[3] - 2.0 * inset]),
-                    radiusX: (radius - inset).max(0.0),
-                    radiusY: (radius - inset).max(0.0),
-                };
-                // SAFETY: drawing on a target between BeginDraw and EndDraw; the rectangles and
-                // brushes outlive the calls.
-                unsafe {
-                    target.FillRoundedRectangle(&raw const outer, &fill);
-                    target.DrawRoundedRectangle(&raw const inner, &edge, *edge_width, None);
-                }
+            Shape::Rule { rect: r, color: c } => {
+                let brush = Self::brush(target, *c)?;
+                let area = rect(*r);
+                // SAFETY: drawing on a target between BeginDraw and EndDraw; the rectangle and
+                // brush outlive the call.
+                unsafe { target.FillRectangle(&raw const area, &brush) };
             }
             Shape::Bar { rect: r, fraction, track, fill } => {
                 let radius = r[3] / 2.0;
                 let track = Self::brush(target, *track)?;
                 let whole = D2D1_ROUNDED_RECT { rect: rect(*r), radiusX: radius, radiusY: radius };
-                // SAFETY: as above.
+                // SAFETY: drawing on a target between BeginDraw and EndDraw; the rectangle and
+                // brush outlive the call.
                 unsafe { target.FillRoundedRectangle(&raw const whole, &track) };
                 let filled = r[2] * fraction.clamp(0.0, 1.0);
                 if filled > 0.0 {
@@ -221,7 +212,14 @@ impl TileRasterizer {
             Shape::Icon { rect: r, icon, color: c, stroke } => {
                 self.draw_icon(target, *r, icon_strokes(*icon), *c, *stroke)?
             }
-            Shape::Text { rect: r, runs, align } => self.draw_text(target, *r, runs, *align)?,
+            Shape::Text { rect: r, runs, align } => {
+                if let Some(layout) = self.text_layout(target, runs, [r[2], r[3]], *align, true)? {
+                    Self::draw_layout(target, &layout, [r[0], r[1]], runs);
+                }
+            }
+            Shape::Pair { rect: r, value, tag, gap, cut_value } => {
+                self.draw_pair(target, *r, value, tag, *gap, *cut_value)?
+            }
         }
         Ok(())
     }
@@ -255,32 +253,30 @@ impl TileRasterizer {
                         };
                         target.DrawRoundedRectangle(&raw const rr, &brush, width, &self.round);
                     }
-                    Stroke::Line(points) | Stroke::Closed(points) => {
+                    Stroke::Line(points) | Stroke::Closed(points) | Stroke::Fill(points) => {
                         let Some((first, rest)) = points.split_first() else { continue };
+                        let filled = matches!(stroke, Stroke::Fill(_));
                         let geometry = self.d2d.CreatePathGeometry().map_err(fail("path"))?;
                         let sink = geometry.Open().map_err(fail("path"))?;
-                        sink.BeginFigure(p(*first), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink.BeginFigure(
+                            p(*first),
+                            if filled { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW },
+                        );
                         for q in rest {
                             sink.AddLine(p(*q));
                         }
-                        let end = if matches!(stroke, Stroke::Closed(_)) {
-                            D2D1_FIGURE_END_CLOSED
-                        } else {
+                        let end = if matches!(stroke, Stroke::Line(_)) {
                             D2D1_FIGURE_END_OPEN
+                        } else {
+                            D2D1_FIGURE_END_CLOSED
                         };
                         sink.EndFigure(end);
                         sink.Close().map_err(fail("path"))?;
-                        target.DrawGeometry(&geometry, &brush, width, &self.round);
-                    }
-                    Stroke::Curve(a, control, b) => {
-                        let geometry = self.d2d.CreatePathGeometry().map_err(fail("path"))?;
-                        let sink = geometry.Open().map_err(fail("path"))?;
-                        sink.BeginFigure(p(a), D2D1_FIGURE_BEGIN_HOLLOW);
-                        let segment = D2D1_QUADRATIC_BEZIER_SEGMENT { point1: p(control), point2: p(b) };
-                        sink.AddQuadraticBezier(&raw const segment);
-                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                        sink.Close().map_err(fail("path"))?;
-                        target.DrawGeometry(&geometry, &brush, width, &self.round);
+                        if filled {
+                            target.FillGeometry(&geometry, &brush, None);
+                        } else {
+                            target.DrawGeometry(&geometry, &brush, width, &self.round);
+                        }
                     }
                 }
             }
@@ -288,17 +284,23 @@ impl TileRasterizer {
         Ok(())
     }
 
-    /// One line of runs on a common baseline, centred vertically in `r`, cut off with an
-    /// ellipsis where it is too wide.
-    fn draw_text(&self, target: &ID2D1RenderTarget, r: [f32; 4], runs: &[Run], align: Align) -> Result<(), String> {
-        let Some(base) = runs.first() else { return Ok(()) };
+    /// One line of runs on a common baseline, `size` = `[width, height]`, centred vertically,
+    /// cut off with an ellipsis where it is too wide when `trim` (`None`: no text).
+    fn text_layout(
+        &self,
+        target: &ID2D1RenderTarget,
+        runs: &[Run],
+        size: [f32; 2],
+        align: Align,
+        trim: bool,
+    ) -> Result<Option<IDWriteTextLayout>, String> {
+        let Some(base) = runs.first() else { return Ok(None) };
         let text: Vec<u16> = runs.iter().flat_map(|run| run.text.encode_utf16()).collect();
         if text.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let fail = |what: &'static str| move |e: windows::core::Error| format!("{what}: {e}");
         let weight = |bold: bool| if bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
-        let default = Self::brush(target, base.color)?;
         // SAFETY: static NUL-terminated family name and locale; the text slice outlives the
         // layout's creation (DirectWrite copies it); brushes outlive the drawing.
         unsafe {
@@ -320,14 +322,22 @@ impl TileRasterizer {
                 .SetTextAlignment(match align {
                     Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
                     Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+                    Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
                 })
                 .map_err(fail("text format"))?;
-            let ellipsis = self.dwrite.CreateEllipsisTrimmingSign(&format).map_err(fail("ellipsis"))?;
-            let trimming =
-                DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
-            format.SetTrimming(&raw const trimming, &ellipsis).map_err(fail("trimming"))?;
-            let layout =
-                self.dwrite.CreateTextLayout(&text, &format, r[2].max(1.0), r[3].max(1.0)).map_err(fail("layout"))?;
+            if trim {
+                let ellipsis = self.dwrite.CreateEllipsisTrimmingSign(&format).map_err(fail("ellipsis"))?;
+                let trimming = DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    delimiter: 0,
+                    delimiterCount: 0,
+                };
+                format.SetTrimming(&raw const trimming, &ellipsis).map_err(fail("trimming"))?;
+            }
+            let layout = self
+                .dwrite
+                .CreateTextLayout(&text, &format, size[0].max(1.0), size[1].max(1.0))
+                .map_err(fail("layout"))?;
             let mut start = 0u32;
             for run in runs {
                 let length = u32::try_from(run.text.encode_utf16().count()).unwrap_or(0);
@@ -342,7 +352,68 @@ impl TileRasterizer {
                 layout.SetDrawingEffect(&effect, range).map_err(fail("drawing effect"))?;
                 start += length;
             }
-            target.DrawTextLayout(Vector2 { X: r[0], Y: r[1] }, &layout, &default, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            Ok(Some(layout))
+        }
+    }
+
+    /// The width of a laid out text, without trailing spaces (0 when it cannot be measured).
+    fn text_width(layout: &IDWriteTextLayout) -> f32 {
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: the out pointer is valid for the call.
+        if unsafe { layout.GetMetrics(&raw mut metrics) }.is_ok() { metrics.width } else { 0.0 }
+    }
+
+    /// Draws a text laid out by [`Self::text_layout`] with its top left corner at `at`, clipped
+    /// to its box.
+    fn draw_layout(target: &ID2D1RenderTarget, layout: &IDWriteTextLayout, at: [f32; 2], runs: &[Run]) {
+        let Some(base) = runs.first() else { return };
+        let Ok(default) = Self::brush(target, base.color) else { return };
+        // SAFETY: drawing on a target between BeginDraw and EndDraw; layout and brush outlive the
+        // call.
+        unsafe { target.DrawTextLayout(Vector2 { X: at[0], Y: at[1] }, layout, &default, D2D1_DRAW_TEXT_OPTIONS_CLIP) };
+    }
+
+    /// A value at the left of `r` and a tag at its right edge (see [`Shape::Pair`]).
+    fn draw_pair(
+        &self,
+        target: &ID2D1RenderTarget,
+        r: [f32; 4],
+        value: &Run,
+        tag: &Run,
+        gap: f32,
+        cut_value: bool,
+    ) -> Result<(), String> {
+        let (value, tag) = (std::slice::from_ref(value), std::slice::from_ref(tag));
+        let height = r[3];
+        let right = r[0] + r[2];
+        if cut_value {
+            // The tag whole (at most half the width), the value cut before it.
+            let tag_width = match self.text_layout(target, tag, [r[2] / 2.0, height], Align::Right, true)? {
+                Some(layout) => {
+                    let width = Self::text_width(&layout).min(r[2] / 2.0);
+                    Self::draw_layout(target, &layout, [r[0] + r[2] / 2.0, r[1]], tag);
+                    width + gap
+                }
+                None => 0.0,
+            };
+            if let Some(layout) = self.text_layout(target, value, [r[2] - tag_width, height], Align::Left, true)? {
+                Self::draw_layout(target, &layout, [r[0], r[1]], value);
+            }
+            return Ok(());
+        }
+        // The value whole, the tag cut to fit after it.
+        let value_width = match self.text_layout(target, value, [r[2], height], Align::Left, false)? {
+            Some(layout) => {
+                Self::draw_layout(target, &layout, [r[0], r[1]], value);
+                Self::text_width(&layout) + gap
+            }
+            None => 0.0,
+        };
+        let room = right - (r[0] + value_width);
+        if room >= 1.0
+            && let Some(layout) = self.text_layout(target, tag, [room, height], Align::Right, true)?
+        {
+            Self::draw_layout(target, &layout, [r[0] + value_width, r[1]], tag);
         }
         Ok(())
     }
@@ -367,10 +438,12 @@ mod tests {
             let image = r.render(&layout).unwrap().unwrap();
             assert_eq!([image.width as f32, image.height as f32], layout.size, "{kind:?}");
             assert!(image.rgba.chunks(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]), "premultiplied");
-            // The corner is outside the rounded card, the middle is inside.
+            // No card: the corners and most of the tile stay transparent, the figures are drawn.
             assert_eq!(image.rgba[3], 0, "{kind:?}");
-            let mid = ((image.height / 2 * image.width + image.width / 2) * 4 + 3) as usize;
-            assert!(image.rgba[mid] > 100, "{kind:?}");
+            let alpha: Vec<u8> = image.rgba.chunks(4).map(|p| p[3]).collect();
+            let clear = alpha.iter().filter(|a| **a == 0).count();
+            assert!(clear * 2 > alpha.len(), "{kind:?}: mostly transparent");
+            assert!(alpha.iter().any(|a| *a > 200), "{kind:?}: something drawn");
         }
         assert_eq!(r.render(&TileLayout { size: [0.0, 10.0], shapes: Vec::new() }).unwrap(), None);
     }

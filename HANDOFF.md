@@ -202,7 +202,8 @@ waren dort noch nicht installiert.
 - [ ] **Homelab-Statuskacheln:** je Kachel `url` eintragen; die Zugänge `tessera/…` legt Castellan
   aus Vault in der Anmeldeinformationsverwaltung ab (ohne Castellan: `cmdkey /generic:tessera/…
   /user:tessera /pass`), k3s-CA in „Vertrauenswürdige Stammzertifizierungsstellen“ des Benutzers.
-  Zeigen alle sieben Kacheln Werte (alle 15 s neu), gelb ab 85 %, rot ab 95 %? Öffnet ein Klick
+  Zeigen alle sieben Kacheln Werte (alle 15 s neu), gelb ab 85 %, rot ab 95 %? Sehen sie aus wie
+  die Info-Leiste der Homepage (keine Karte, Trennstriche gleich hoch)? Öffnet ein Klick
   die App, aber nicht bei einem Fenster oder Desktop-Icon über der Kachel, und bei Doppelklick
   nur einmal? Pausiert die Abfrage bei Vollbild? `tesserac fx status` zeigt `source_error` bei
   abgeschaltetem Dienst.

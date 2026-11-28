@@ -1,36 +1,58 @@
 //! The geometry of a tile: a list of [`Shape`]s in pixels, the same for the wallpaper (Direct2D
 //! in `tessera-fx`) and the preview of the settings application (egui).
 //!
+//! A tile looks like one of the homepage's info bar (`#hl-info`): no card, an icon of 20 pixels
+//! on the left, columns of 104 pixels with rows of 12-pixel text, a value on the left and a grey
+//! tag or a small icon on the right, and a bar of 4 pixels below; the name is centred below.
+//! A second column is set off by a thin rule. Every rule has the same height (two rows), and the
+//! body of every tile is at least two rows high, so tiles side by side are equally high and their
+//! names line up unless a column has more rows.
+//!
 //! Sizes are given at 100 % and multiplied by `scale` (the monitor's DPI scale times the widget's
-//! `scale`). A tile is [`TILE_WIDTH`] wide; its height follows the longest column, but is at least
-//! that of two lines with bars, so that most tiles placed side by side are equally high and their
-//! names line up. Colours follow the dark theme of Tessera's settings: the text `#ededed`, labels
-//! `#9a9a9a`, warnings `#d6b25e`, errors `#e07a7a`, bars `#d4d4d4` on a faint track, and a card
-//! with a faint edge whose fill is the widget's `color`.
+//! `scale`). Colours come from the widget's `color` (the text; default `#e2e8f0`, the info bar's
+//! light text): tags at 60 %, the track of a bar at 20 % and its fill at 50 %; yellow
+//! (`#fbbf24`, bars `#f59e0b`) and red (`#f87171`, bars `#ef4444`) as on the homepage.
 
 use crate::view::{Icon, Metric, TileView, Tone};
 
-/// The width of a tile at 100 %.
-pub const TILE_WIDTH: f32 = 212.0;
-/// Space between the edge of the card and its content (left and right).
-pub const PAD_X: f32 = 12.0;
-const PAD_TOP: f32 = 10.0;
-const PAD_BOTTOM: f32 = 9.0;
-const HEAD: f32 = 14.0;
-const GAP: f32 = 8.0;
-const COLUMN_GAP: f32 = 14.0;
-const LINE: f32 = 17.0;
-const LINE_GAP: f32 = 6.0;
-const BAR_GAP: f32 = 3.0;
-const BAR: f32 = 3.0;
-const NAME: f32 = 16.0;
-const RADIUS: f32 = 8.0;
-/// Font sizes at 100 %: values, labels, the name, the hint.
-const VALUE_PX: f32 = 13.0;
-const LABEL_PX: f32 = 11.0;
-const NAME_PX: f32 = 12.0;
-/// The content is at least as high as two lines with bars.
-const MIN_CONTENT: f32 = 2.0 * (LINE + BAR_GAP + BAR) + LINE_GAP;
+/// Space above and below a tile.
+const PAD_Y: f32 = 6.0;
+/// The side of the big icon.
+const ICON: f32 = 20.0;
+/// Space between the icon and a column, and between two columns (on both sides of the rule).
+const GAP: f32 = 12.0;
+/// The width of a column (a second one includes its rule and the space after it).
+pub const COLUMN: f32 = 104.0;
+/// The width of a list (Crontab).
+const LIST: f32 = 182.0;
+/// The width of the rule between two columns.
+const RULE: f32 = 1.0;
+/// A line of text and its font size.
+const LINE: f32 = 16.0;
+const FONT: f32 = 12.0;
+/// The bar below a value: space above it and its height.
+const BAR_GAP: f32 = 2.0;
+const BAR: f32 = 4.0;
+/// One row: the text and the bar (also where there is no bar).
+const ROW: f32 = LINE + BAR_GAP + BAR;
+/// Space between rows, and between the lines of a list.
+const ROW_GAP: f32 = 2.0;
+const LIST_GAP: f32 = 3.2;
+/// The width of the time in a list.
+const TIME: f32 = 56.0;
+/// The value starts this far inside its column.
+const VALUE_INSET: f32 = 2.0;
+/// Space between a value and its tag.
+const TAG_GAP: f32 = 8.0;
+/// The side of a small icon.
+const MINI: f32 = 12.0;
+/// Space between the body and the name.
+const NAME_GAP: f32 = 4.0;
+/// The body is at least two rows high; the rules between columns are that high.
+const BODY: f32 = 2.0 * ROW + ROW_GAP;
+/// Line widths of the icons, in units of their box.
+const ICON_STROKE: f32 = 1.6;
+const MINI_STROKE: f32 = 2.0;
 
 /// A colour, straight (not premultiplied) RGBA.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,31 +79,16 @@ impl Rgba {
     }
 }
 
-/// The text colour.
-pub const TEXT: Rgba = Rgba::rgb(0xed, 0xed, 0xed);
-/// Labels and missing values.
-pub const MUTED: Rgba = Rgba::rgb(0x9a, 0x9a, 0x9a);
-/// Warnings.
-pub const WARN: Rgba = Rgba::rgb(0xd6, 0xb2, 0x5e);
-/// Errors.
-pub const CRITICAL: Rgba = Rgba::rgb(0xe0, 0x7a, 0x7a);
-/// The fill of a normal bar.
-pub const BAR_FILL: Rgba = Rgba::rgb(0xd4, 0xd4, 0xd4);
-/// The track of a bar.
-pub const TRACK: Rgba = Rgba([255, 255, 255, 33]);
-/// The edge of the card.
-pub const EDGE: Rgba = Rgba([255, 255, 255, 23]);
-
-/// The colour of a tone (for text).
-#[must_use]
-pub const fn tone_color(tone: Tone) -> Rgba {
-    match tone {
-        Tone::Normal => TEXT,
-        Tone::Muted => MUTED,
-        Tone::Warn => WARN,
-        Tone::Critical => CRITICAL,
-    }
-}
+/// The default colour of the text: the info bar's light text (Tailwind slate-200).
+pub const TEXT: Rgba = Rgba::rgb(0xe2, 0xe8, 0xf0);
+/// Yellow values (amber-400).
+pub const WARN: Rgba = Rgba::rgb(0xfb, 0xbf, 0x24);
+/// Yellow bars (amber-500 at 85 %).
+const WARN_BAR: Rgba = Rgba([0xf5, 0x9e, 0x0b, 217]);
+/// Red values (red-400).
+pub const CRITICAL: Rgba = Rgba::rgb(0xf8, 0x71, 0x71);
+/// Red bars (red-500 at 85 %).
+const CRITICAL_BAR: Rgba = Rgba([0xef, 0x44, 0x44, 217]);
 
 /// A piece of text with its own size, weight and colour.
 #[derive(Debug, Clone, PartialEq)]
@@ -103,24 +110,13 @@ pub enum Align {
     Left,
     /// At the right edge.
     Right,
+    /// In the middle.
+    Center,
 }
 
 /// One thing to draw, in pixels from the tile's top left corner.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shape {
-    /// The card: a rounded rectangle with a fill and an edge.
-    Card {
-        /// `[x, y, width, height]`.
-        rect: [f32; 4],
-        /// Corner radius.
-        radius: f32,
-        /// Its fill.
-        fill: Rgba,
-        /// Its edge (one pixel at 100 %).
-        edge: Rgba,
-        /// Width of the edge.
-        edge_width: f32,
-    },
     /// A line of text: runs one after the other on a common baseline, vertically centred in
     /// `rect`, cut off with an ellipsis where it is wider than `rect`.
     Text {
@@ -128,10 +124,26 @@ pub enum Shape {
         rect: [f32; 4],
         /// The pieces.
         runs: Vec<Run>,
-        /// Left or right aligned.
+        /// Left, right or centred.
         align: Align,
     },
-    /// A bar: a track and the filled part from the left.
+    /// A value at the left of `rect` and a tag at its right edge, at least `gap` apart,
+    /// vertically centred. The value is shown whole and the tag cut off with an ellipsis to fit
+    /// after it; with `cut_value` the tag is shown whole (at most half the width) and the value
+    /// is cut.
+    Pair {
+        /// `[x, y, width, height]`.
+        rect: [f32; 4],
+        /// The value.
+        value: Run,
+        /// The tag (empty: none).
+        tag: Run,
+        /// The least space between them.
+        gap: f32,
+        /// The value gives way instead of the tag.
+        cut_value: bool,
+    },
+    /// A bar: a track and the filled part from the left, with round ends.
     Bar {
         /// `[x, y, width, height]` of the track.
         rect: [f32; 4],
@@ -142,13 +154,20 @@ pub enum Shape {
         /// The filled part.
         fill: Rgba,
     },
-    /// An icon drawn with lines in a square.
+    /// A filled rectangle: the rule between two columns.
+    Rule {
+        /// `[x, y, width, height]`.
+        rect: [f32; 4],
+        /// Its colour.
+        color: Rgba,
+    },
+    /// An icon drawn with lines (and filled shapes) in a square.
     Icon {
         /// `[x, y, width, height]`.
         rect: [f32; 4],
         /// Which.
         icon: Icon,
-        /// Line colour.
+        /// Line and fill colour.
         color: Rgba,
         /// Line width.
         stroke: f32,
@@ -169,19 +188,66 @@ pub struct TileLayout {
 pub struct Look {
     /// Pixels per pixel at 100 % (DPI scale × the widget's `scale`).
     pub scale: f32,
-    /// The fill of the card.
-    pub fill: Rgba,
+    /// The colour of the text and the icons; tags, bars and rules are lighter shades of it.
+    pub color: Rgba,
     /// The opacity of the whole tile (0–1).
     pub opacity: f32,
 }
 
-fn metric_height(m: &Metric) -> f32 {
-    if m.bar.is_some() { LINE + BAR_GAP + BAR } else { LINE }
+/// The colours of a tile, faded by its opacity.
+struct Palette {
+    text: Rgba,
+    tag: Rgba,
+    time: Rgba,
+    track: Rgba,
+    fill: Rgba,
+    warn: Rgba,
+    critical: Rgba,
+    warn_bar: Rgba,
+    critical_bar: Rgba,
 }
 
-fn column_height(column: &[Metric]) -> f32 {
-    let lines: f32 = column.iter().map(metric_height).sum();
-    lines + LINE_GAP * column.len().saturating_sub(1) as f32
+impl Palette {
+    fn of(c: Rgba, o: f32) -> Self {
+        Self {
+            text: c.faded(o),
+            tag: c.faded(0.6 * o),
+            time: c.faded(0.85 * o),
+            track: c.faded(0.2 * o),
+            fill: c.faded(0.5 * o),
+            warn: WARN.faded(o),
+            critical: CRITICAL.faded(o),
+            warn_bar: WARN_BAR.faded(o),
+            critical_bar: CRITICAL_BAR.faded(o),
+        }
+    }
+
+    const fn value(&self, tone: Tone) -> Rgba {
+        match tone {
+            Tone::Normal => self.text,
+            Tone::Muted => self.tag,
+            Tone::Warn => self.warn,
+            Tone::Critical => self.critical,
+        }
+    }
+
+    const fn bar(&self, tone: Tone) -> Rgba {
+        match tone {
+            Tone::Normal | Tone::Muted => self.fill,
+            Tone::Warn => self.warn_bar,
+            Tone::Critical => self.critical_bar,
+        }
+    }
+}
+
+/// Text in the tile's font size.
+fn run(text: &str, color: Rgba, s: f32) -> Run {
+    Run { text: text.to_owned(), size: FONT * s, bold: false, color }
+}
+
+fn column_height(rows: usize, list: bool) -> f32 {
+    let (line, gap) = if list { (LINE, LIST_GAP) } else { (ROW, ROW_GAP) };
+    line * rows as f32 + gap * rows.saturating_sub(1) as f32
 }
 
 /// Lays out `view`.
@@ -189,71 +255,100 @@ fn column_height(column: &[Metric]) -> f32 {
 pub fn layout(view: &TileView, look: &Look) -> TileLayout {
     let s = if look.scale.is_finite() && look.scale > 0.0 { look.scale } else { 1.0 };
     let o = if look.opacity.is_finite() { look.opacity.clamp(0.0, 1.0) } else { 1.0 };
-    let content = view.columns.iter().map(|c| column_height(c)).fold(MIN_CONTENT, f32::max);
-    let height = PAD_TOP + HEAD + GAP + content + GAP + NAME + PAD_BOTTOM;
-    let (w, h) = ((TILE_WIDTH * s).round(), (height * s).round());
-    let mut shapes = vec![Shape::Card {
-        rect: [0.0, 0.0, w, h],
-        radius: RADIUS * s,
-        fill: look.fill.faded(o),
-        edge: EDGE.faded(o),
-        edge_width: s.max(1.0),
-    }];
-    let inner = TILE_WIDTH - 2.0 * PAD_X;
-    shapes.push(Shape::Icon {
-        rect: [PAD_X * s, PAD_TOP * s, HEAD * s, HEAD * s],
+    let pal = Palette::of(look.color, o);
+    let full = if view.list { LIST } else { COLUMN };
+    let body = view.columns.iter().map(|c| column_height(c.len(), view.list)).fold(BODY, f32::max);
+    let width = ICON + view.columns.len().max(1) as f32 * (GAP + full);
+    let height = PAD_Y + body + NAME_GAP + LINE + PAD_Y;
+    let mut shapes = vec![Shape::Icon {
+        rect: [0.0, (PAD_Y + (body - ICON) / 2.0) * s, ICON * s, ICON * s],
         icon: view.icon,
-        color: MUTED.faded(o),
-        stroke: 1.8 * HEAD / 24.0 * s,
-    });
-    if let Some((hint, tone)) = &view.hint {
-        let x = PAD_X + HEAD + GAP;
-        shapes.push(Shape::Text {
-            rect: [x * s, PAD_TOP * s, (TILE_WIDTH - PAD_X - x) * s, HEAD * s],
-            runs: vec![Run { text: hint.clone(), size: LABEL_PX * s, bold: false, color: tone_color(*tone).faded(o) }],
-            align: Align::Right,
-        });
-    }
-    let top = PAD_TOP + HEAD + GAP;
-    let n = view.columns.len().max(1) as f32;
-    let col_w = (inner - COLUMN_GAP * (n - 1.0)) / n;
-    for (i, column) in view.columns.iter().enumerate() {
-        let x = PAD_X + i as f32 * (col_w + COLUMN_GAP);
-        let mut y = top;
-        for m in column {
-            let mut runs =
-                vec![Run { text: m.value.clone(), size: VALUE_PX * s, bold: true, color: tone_color(m.tone).faded(o) }];
-            if !m.label.is_empty() {
-                runs.push(Run {
-                    text: format!("\u{2002}{}", m.label),
-                    size: LABEL_PX * s,
-                    bold: false,
-                    color: tone_color(m.label_tone).faded(o),
-                });
+        color: pal.text,
+        stroke: ICON_STROKE * ICON / ICON_BOX * s,
+    }];
+    let mut x = ICON + GAP;
+    for (i, rows) in view.columns.iter().enumerate() {
+        let (cx, cw) = if i == 0 {
+            (x, full)
+        } else {
+            shapes.push(Shape::Rule {
+                rect: [x * s, (PAD_Y + (body - BODY) / 2.0) * s, (RULE * s).max(1.0), BODY * s],
+                color: pal.track,
+            });
+            (x + RULE + GAP, full - RULE - GAP)
+        };
+        let mut y = PAD_Y + (body - column_height(rows.len(), view.list)) / 2.0;
+        for m in rows {
+            if view.list {
+                list_line(&mut shapes, m, [cx, y, cw], &pal, s);
+                y += LINE + LIST_GAP;
+            } else {
+                row(&mut shapes, m, [cx, y, cw], &pal, s);
+                y += ROW + ROW_GAP;
             }
-            shapes.push(Shape::Text { rect: [x * s, y * s, col_w * s, LINE * s], runs, align: Align::Left });
-            if let Some(fraction) = m.bar {
-                let fill = match m.tone {
-                    Tone::Warn => WARN,
-                    Tone::Critical => CRITICAL,
-                    Tone::Normal | Tone::Muted => BAR_FILL,
-                };
-                shapes.push(Shape::Bar {
-                    rect: [x * s, (y + LINE + BAR_GAP) * s, col_w * s, (BAR * s).max(1.0)],
-                    fraction: fraction.clamp(0.0, 1.0),
-                    track: TRACK.faded(o),
-                    fill: fill.faded(o),
-                });
-            }
-            y += metric_height(m) + LINE_GAP;
         }
+        x += full + GAP;
     }
     shapes.push(Shape::Text {
-        rect: [PAD_X * s, (height - PAD_BOTTOM - NAME) * s, inner * s, NAME * s],
-        runs: vec![Run { text: view.name.clone(), size: NAME_PX * s, bold: true, color: TEXT.faded(o) }],
+        rect: [0.0, (PAD_Y + body + NAME_GAP) * s, width * s, LINE * s],
+        runs: vec![run(&view.name, pal.text, s)],
+        align: Align::Center,
+    });
+    TileLayout { size: [(width * s).round(), (height * s).round()], shapes }
+}
+
+/// A row at `[x, y, width]`: the value, the tag or small icon, the bar.
+fn row(shapes: &mut Vec<Shape>, m: &Metric, [x, y, w]: [f32; 3], pal: &Palette, s: f32) {
+    let value = run(&m.value, pal.value(m.tone), s);
+    if let Some(mini) = m.mini {
+        shapes.push(Shape::Icon {
+            rect: [(x + w - MINI) * s, (y + (LINE - MINI) / 2.0) * s, MINI * s, MINI * s],
+            icon: mini,
+            color: pal.text,
+            stroke: MINI_STROKE * MINI / ICON_BOX * s,
+        });
+        let width = w - VALUE_INSET - MINI - TAG_GAP;
+        shapes.push(Shape::Text {
+            rect: [(x + VALUE_INSET) * s, y * s, width * s, LINE * s],
+            runs: vec![value],
+            align: Align::Left,
+        });
+    } else {
+        shapes.push(Shape::Pair {
+            rect: [(x + VALUE_INSET) * s, y * s, (w - VALUE_INSET) * s, LINE * s],
+            value,
+            tag: run(&m.tag, pal.tag, s),
+            gap: TAG_GAP * s,
+            cut_value: m.long,
+        });
+    }
+    if let Some(fraction) = m.bar {
+        shapes.push(Shape::Bar {
+            rect: [x * s, (y + LINE + BAR_GAP) * s, w * s, (BAR * s).max(1.0)],
+            fraction: fraction.clamp(0.0, 1.0),
+            track: pal.track,
+            fill: pal.bar(m.tone),
+        });
+    }
+}
+
+/// A line of a list at `[x, y, width]`: the time (the tag), then the name (the value).
+fn list_line(shapes: &mut Vec<Shape>, m: &Metric, [x, y, w]: [f32; 3], pal: &Palette, s: f32) {
+    let rest = if m.tag.is_empty() {
+        0.0
+    } else {
+        shapes.push(Shape::Text {
+            rect: [x * s, y * s, TIME * s, LINE * s],
+            runs: vec![run(&m.tag, pal.time, s)],
+            align: Align::Left,
+        });
+        TIME + TAG_GAP
+    };
+    shapes.push(Shape::Text {
+        rect: [(x + rest) * s, y * s, (w - rest) * s, LINE * s],
+        runs: vec![run(&m.value, pal.value(m.tone), s)],
         align: Align::Left,
     });
-    TileLayout { size: [w, h], shapes }
 }
 
 /// One stroke of an icon, in a box of 24 × 24 units (lines with round caps and joins).
@@ -263,49 +358,280 @@ pub enum Stroke {
     Line(&'static [[f32; 2]]),
     /// A closed line through these points.
     Closed(&'static [[f32; 2]]),
+    /// A filled polygon through these points (it may be concave, see [`triangles`]).
+    Fill(&'static [[f32; 2]]),
     /// A circle: centre and radius.
     Circle([f32; 2], f32),
     /// A rounded rectangle: `[x, y, width, height]` and the corner radius.
     Rect([f32; 4], f32),
-    /// A quadratic curve: start, control point, end.
-    Curve([f32; 2], [f32; 2], [f32; 2]),
 }
 
 /// The side of the box [`icon_strokes`] are drawn in.
 pub const ICON_BOX: f32 = 24.0;
 
-/// The strokes of an icon (in a box of [`ICON_BOX`] units).
+/// The strokes of an icon (in a box of [`ICON_BOX`] units): the icons of the homepage's info bar,
+/// their curves flattened into lines.
 #[must_use]
 pub const fn icon_strokes(icon: Icon) -> &'static [Stroke] {
-    use Stroke::{Circle, Closed, Curve, Line, Rect};
+    use Stroke::{Circle, Closed, Fill, Line, Rect};
     match icon {
         Icon::Cluster => &[
-            Closed(&[[12.0, 2.0], [20.7, 7.0], [20.7, 17.0], [12.0, 22.0], [3.3, 17.0], [3.3, 7.0]]),
-            Circle([12.0, 12.0], 3.0),
+            Closed(&[[12.0, 2.0], [3.5, 6.2], [1.4, 15.4], [7.3, 22.8], [16.7, 22.8], [22.6, 15.4], [20.5, 6.2]]),
+            Circle([12.0, 12.6], 2.6),
+            Line(&[[12.0, 6.0], [12.0, 10.0]]),
+            Line(&[[12.0, 15.2], [12.0, 19.2]]),
+            Line(&[[6.3, 9.8], [9.7, 11.6]]),
+            Line(&[[14.3, 13.6], [17.7, 15.4]]),
+            Line(&[[6.3, 15.4], [9.7, 13.6]]),
+            Line(&[[14.3, 11.6], [17.7, 9.8]]),
         ],
-        Icon::Server => &[
-            Rect([3.0, 3.0, 18.0, 7.0], 2.0),
-            Rect([3.0, 14.0, 18.0, 7.0], 2.0),
-            Line(&[[7.0, 6.5], [7.01, 6.5]]),
-            Line(&[[7.0, 17.5], [7.01, 17.5]]),
+        // The whale's outline, 24 wide and centred.
+        Icon::Docker => &[Fill(&[
+            [20.66, 4.77],
+            [20.23, 4.80],
+            [19.83, 4.90],
+            [19.45, 5.06],
+            [19.11, 5.27],
+            [18.80, 5.54],
+            [18.54, 5.84],
+            [18.32, 6.19],
+            [18.16, 6.57],
+            [18.06, 6.97],
+            [18.03, 7.40],
+            [17.99, 6.97],
+            [17.89, 6.57],
+            [17.73, 6.19],
+            [17.52, 5.84],
+            [17.26, 5.54],
+            [16.95, 5.27],
+            [16.61, 5.06],
+            [16.23, 4.90],
+            [15.82, 4.80],
+            [15.40, 4.77],
+            [12.06, 4.77],
+            [12.06, 6.88],
+            [12.10, 7.36],
+            [12.21, 7.81],
+            [12.39, 8.24],
+            [12.63, 8.62],
+            [12.92, 8.97],
+            [13.27, 9.26],
+            [13.65, 9.50],
+            [14.07, 9.68],
+            [14.53, 9.79],
+            [15.00, 9.83],
+            [16.67, 9.83],
+            [16.67, 11.40],
+            [15.05, 11.40],
+            [14.31, 11.34],
+            [13.61, 11.17],
+            [12.96, 10.89],
+            [12.36, 10.52],
+            [11.82, 10.07],
+            [11.37, 9.53],
+            [11.00, 8.94],
+            [10.72, 8.28],
+            [10.55, 7.58],
+            [10.49, 6.84],
+            [10.49, 4.77],
+            [4.28, 4.77],
+            [3.59, 4.82],
+            [2.93, 4.98],
+            [2.31, 5.24],
+            [1.75, 5.59],
+            [1.25, 6.02],
+            [0.83, 6.52],
+            [0.48, 7.08],
+            [0.22, 7.70],
+            [0.06, 8.35],
+            [0.00, 9.05],
+            [0.00, 14.95],
+            [0.06, 15.64],
+            [0.22, 16.30],
+            [0.48, 16.92],
+            [0.83, 17.48],
+            [1.25, 17.98],
+            [1.75, 18.41],
+            [2.31, 18.75],
+            [2.93, 19.01],
+            [3.59, 19.18],
+            [4.28, 19.23],
+            [15.05, 19.23],
+            [15.75, 19.18],
+            [16.41, 19.01],
+            [17.02, 18.75],
+            [17.58, 18.41],
+            [18.08, 17.98],
+            [18.51, 17.48],
+            [18.86, 16.92],
+            [19.12, 16.30],
+            [19.28, 15.64],
+            [19.34, 14.95],
+            [19.34, 9.83],
+            [21.05, 9.83],
+            [21.53, 9.79],
+            [21.98, 9.68],
+            [22.40, 9.50],
+            [22.79, 9.26],
+            [23.13, 8.97],
+            [23.43, 8.62],
+            [23.67, 8.24],
+            [23.85, 7.81],
+            [23.96, 7.36],
+            [24.00, 6.88],
+            [24.00, 4.77],
+        ])],
+        Icon::Clock => &[Circle([12.0, 12.0], 9.0), Line(&[[12.0, 7.0], [12.0, 12.0], [15.5, 14.0]])],
+        Icon::Backup => &[
+            Line(&[
+                [3.00, 12.00],
+                [3.05, 12.98],
+                [3.21, 13.94],
+                [3.47, 14.89],
+                [3.84, 15.80],
+                [4.30, 16.66],
+                [4.85, 17.47],
+                [5.48, 18.22],
+                [6.20, 18.89],
+                [6.98, 19.48],
+                [7.82, 19.98],
+                [8.71, 20.39],
+                [9.64, 20.69],
+                [10.60, 20.90],
+                [11.57, 21.00],
+                [12.55, 20.99],
+                [13.52, 20.88],
+                [14.48, 20.66],
+                [15.40, 20.34],
+                [16.29, 19.92],
+                [17.12, 19.41],
+                [17.90, 18.81],
+                [18.60, 18.13],
+                [19.23, 17.37],
+                [19.77, 16.56],
+                [20.21, 15.69],
+                [20.57, 14.77],
+                [20.81, 13.83],
+                [20.96, 12.86],
+                [21.00, 11.88],
+                [20.93, 10.90],
+                [20.76, 9.94],
+                [20.48, 9.00],
+                [20.10, 8.09],
+                [19.63, 7.24],
+                [19.07, 6.44],
+                [18.42, 5.70],
+                [17.70, 5.04],
+                [16.91, 4.46],
+                [16.06, 3.97],
+                [15.16, 3.58],
+                [14.23, 3.29],
+                [13.27, 3.10],
+                [12.29, 3.01],
+                [11.31, 3.03],
+                [10.34, 3.16],
+                [9.39, 3.40],
+                [8.47, 3.73],
+                [7.59, 4.16],
+                [6.76, 4.69],
+                [6.00, 5.30],
+            ]),
+            Line(&[[3.0, 4.0], [3.0, 8.0], [7.0, 8.0]]),
+            Line(&[[12.0, 7.5], [12.0, 12.0], [15.0, 14.0]]),
         ],
-        Icon::Clock => &[Circle([12.0, 12.0], 9.5), Line(&[[12.0, 6.5], [12.0, 12.0], [15.5, 14.0]])],
-        Icon::Archive => {
-            &[Rect([2.5, 3.5, 19.0, 5.0], 1.0), Rect([4.5, 8.5, 15.0, 12.0], 1.5), Line(&[[10.0, 12.5], [14.0, 12.5]])]
-        }
-        Icon::Pulse => &[Line(&[[2.0, 12.0], [6.0, 12.0], [9.0, 4.0], [15.0, 20.0], [18.0, 12.0], [22.0, 12.0]])],
-        Icon::Branch => &[
-            Line(&[[6.0, 3.5], [6.0, 15.0]]),
-            Circle([18.0, 6.0], 2.5),
-            Circle([6.0, 18.0], 2.5),
-            Curve([18.0, 8.5], [18.0, 15.5], [8.5, 17.5]),
+        Icon::Pulse => &[Line(&[[2.0, 12.0], [6.0, 12.0], [9.0, 5.0], [13.0, 19.0], [16.0, 12.0], [22.0, 12.0]])],
+        Icon::Argo => &[
+            Circle([6.0, 6.0], 2.5),
+            Circle([18.0, 18.0], 2.5),
+            Line(&[
+                [6.00, 8.50],
+                [6.00, 11.50],
+                [6.06, 12.19],
+                [6.24, 12.87],
+                [6.54, 13.50],
+                [6.94, 14.07],
+                [7.43, 14.56],
+                [8.00, 14.96],
+                [8.63, 15.26],
+                [9.31, 15.44],
+                [10.00, 15.50],
+                [15.50, 15.50],
+            ]),
+            Line(&[
+                [18.00, 15.50],
+                [18.00, 12.50],
+                [17.94, 11.81],
+                [17.76, 11.13],
+                [17.46, 10.50],
+                [17.06, 9.93],
+                [16.57, 9.44],
+                [16.00, 9.04],
+                [15.37, 8.74],
+                [14.69, 8.56],
+                [14.00, 8.50],
+                [8.50, 8.50],
+            ]),
         ],
         Icon::Stack => &[
-            Closed(&[[12.0, 2.5], [21.0, 7.0], [12.0, 11.5], [3.0, 7.0]]),
+            Closed(&[[12.0, 3.0], [21.0, 7.5], [12.0, 12.0], [3.0, 7.5]]),
             Line(&[[3.0, 12.0], [12.0, 16.5], [21.0, 12.0]]),
-            Line(&[[3.0, 17.0], [12.0, 21.5], [21.0, 17.0]]),
+            Line(&[[3.0, 16.5], [12.0, 21.0], [21.0, 16.5]]),
+        ],
+        Icon::Cpu => &[
+            Rect([6.0, 6.0, 12.0, 12.0], 1.5),
+            Line(&[[9.0, 2.0], [9.0, 5.0]]),
+            Line(&[[15.0, 2.0], [15.0, 5.0]]),
+            Line(&[[9.0, 19.0], [9.0, 22.0]]),
+            Line(&[[15.0, 19.0], [15.0, 22.0]]),
+            Line(&[[2.0, 9.0], [5.0, 9.0]]),
+            Line(&[[2.0, 15.0], [5.0, 15.0]]),
+            Line(&[[19.0, 9.0], [22.0, 9.0]]),
+            Line(&[[19.0, 15.0], [22.0, 15.0]]),
+        ],
+        Icon::Mem => &[
+            Rect([2.0, 7.0, 20.0, 10.0], 1.5),
+            Line(&[[6.0, 11.0], [6.0, 13.0]]),
+            Line(&[[10.0, 11.0], [10.0, 13.0]]),
+            Line(&[[14.0, 11.0], [14.0, 13.0]]),
+            Line(&[[18.0, 11.0], [18.0, 13.0]]),
         ],
     }
+}
+
+/// Triangles that fill a simple polygon (concave allowed, no holes): indices into `points`, by
+/// ear clipping. For painters that only fill convex shapes.
+#[must_use]
+pub fn triangles(points: &[[f32; 2]]) -> Vec<[usize; 3]> {
+    let cross = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let n = points.len();
+    let area: f32 = (0..n).map(|i| cross([0.0, 0.0], points[i], points[(i + 1) % n])).sum();
+    let sign = if area >= 0.0 { 1.0 } else { -1.0 };
+    let mut left: Vec<usize> = (0..n).collect();
+    let mut out = Vec::with_capacity(n.saturating_sub(2));
+    while left.len() > 3 {
+        let m = left.len();
+        let corner = |i: usize| (points[left[(i + m - 1) % m]], points[left[i]], points[left[(i + 1) % m]]);
+        let ear = (0..m).find(|&i| {
+            let (a, b, c) = corner(i);
+            cross(a, b, c) * sign > 0.0
+                && left.iter().all(|&j| {
+                    let q = points[j];
+                    q == a
+                        || q == b
+                        || q == c
+                        // A point inside or on an edge (a reflex corner touching it) blocks.
+                        || !(cross(a, b, q) * sign >= 0.0 && cross(b, c, q) * sign >= 0.0 && cross(c, a, q) * sign >= 0.0)
+                })
+        });
+        // Only collinear points are left: nothing more to fill.
+        let Some(i) = ear else { break };
+        out.push([left[(i + m - 1) % m], left[i], left[(i + 1) % m]]);
+        left.remove(i);
+    }
+    if left.len() == 3 {
+        out.push([left[0], left[1], left[2]]);
+    }
+    out
 }
 
 /// Where a tile of `size` sits in a monitor `area` (`[x, y, width, height]`) for a `position`
@@ -325,68 +651,163 @@ pub fn place(area: [f32; 4], position: [f32; 2], anchor: [f32; 2], size: [f32; 2
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::view::Tone;
 
     fn metric(bar: bool) -> Metric {
         Metric {
             value: "23 %".into(),
-            label: "CPU".into(),
+            tag: "/data".into(),
+            mini: None,
             tone: Tone::Warn,
-            label_tone: Tone::Muted,
             bar: bar.then_some(0.5),
+            long: false,
         }
     }
 
+    fn look() -> Look {
+        Look { scale: 1.0, color: TEXT, opacity: 1.0 }
+    }
+
+    fn view(columns: Vec<Vec<Metric>>) -> TileView {
+        TileView { icon: Icon::Pulse, columns, list: false, name: "a".into() }
+    }
+
+    fn rules(l: &TileLayout) -> Vec<[f32; 4]> {
+        l.shapes.iter().filter_map(|s| if let Shape::Rule { rect, .. } = s { Some(*rect) } else { None }).collect()
+    }
+
     #[test]
-    fn tiles_are_equally_high_unless_a_column_is_longer() {
-        let look = Look { scale: 1.0, fill: Rgba([22, 22, 22, 199]), opacity: 1.0 };
-        let short = TileView { icon: Icon::Pulse, hint: None, columns: vec![vec![metric(false)]], name: "a".into() };
-        let two = TileView { columns: vec![vec![metric(true), metric(true)]], ..short.clone() };
-        let four = TileView { columns: vec![vec![metric(true)], vec![metric(true); 4]], ..short.clone() };
-        let (a, b, c) = (layout(&short, &look), layout(&two, &look), layout(&four, &look));
-        assert_eq!(a.size, b.size, "a short tile is as high as one with two bars");
-        assert_eq!(a.size[0], TILE_WIDTH);
-        assert!(c.size[1] > b.size[1]);
-        let scaled = layout(&two, &Look { scale: 1.5, ..look });
-        assert_eq!(scaled.size, [(TILE_WIDTH * 1.5).round(), (b.size[1] * 1.5).round()]);
-        // The bar takes the tone's colour; the opacity fades everything.
-        let faded = layout(&two, &Look { opacity: 0.5, ..look });
-        let bars: Vec<_> = faded
+    fn tiles_look_like_the_info_bar() {
+        let one = layout(&view(vec![vec![metric(true), metric(false)]]), &look());
+        let two = layout(&view(vec![vec![metric(true); 2], vec![metric(true); 2]]), &look());
+        let three = layout(&view(vec![vec![metric(true); 2], vec![metric(true); 3]]), &look());
+        // The icon (20), a gap (12) and a column (104); a second column brings its own gap.
+        assert_eq!(one.size, [136.0, 6.0 + 46.0 + 4.0 + 16.0 + 6.0]);
+        assert_eq!(two.size, [252.0, one.size[1]], "two rows: equally high, the names line up");
+        assert_eq!(three.size[1], one.size[1] + 24.0, "a third row adds a row and a gap");
+        // Rules are equally high everywhere (two rows) and centred on the body.
+        assert_eq!(rules(&two), [[148.0, 6.0, 1.0, 46.0]]);
+        assert_eq!(rules(&three), [[148.0, 18.0, 1.0, 46.0]], "as high as two rows, also next to three");
+        assert!(rules(&one).is_empty());
+        // Bars of 4 pixels, coloured by the tone; a row without a bar keeps its room.
+        let bars: Vec<_> = one
+            .shapes
+            .iter()
+            .filter_map(|s| if let Shape::Bar { rect, fill, .. } = s { Some((*rect, *fill)) } else { None })
+            .collect();
+        assert_eq!(bars, [([32.0, 24.0, 104.0, 4.0], WARN_BAR)]);
+        // Values in yellow, tags at 60 % of the text colour, never bold.
+        let pair = one.shapes.iter().find_map(|s| {
+            if let Shape::Pair { rect, value, tag, .. } = s { Some((*rect, value.clone(), tag.clone())) } else { None }
+        });
+        let Some((rect, value, tag)) = pair else { panic!("a value with its tag") };
+        assert_eq!(rect, [34.0, 6.0, 102.0, 16.0]);
+        assert_eq!((value.color, value.bold, tag.color, tag.size), (WARN, false, TEXT.faded(0.6), 12.0));
+        // The name is centred under the whole tile; no card behind it all.
+        let name = one.shapes.iter().find_map(|s| match s {
+            Shape::Text { rect, align: Align::Center, runs } => Some((*rect, runs[0].text.clone())),
+            _ => None,
+        });
+        assert_eq!(name, Some(([0.0, 56.0, 136.0, 16.0], "a".to_owned())));
+        assert_eq!(one.shapes.len(), 1 + 2 + 1 + 1, "icon, two pairs, one bar, the name");
+        // Scaled and faded.
+        let scaled = layout(&view(vec![vec![metric(true)]]), &Look { scale: 1.5, opacity: 0.5, ..look() });
+        assert_eq!(scaled.size, [204.0, 117.0]);
+        let tag =
+            scaled.shapes.iter().find_map(|s| if let Shape::Pair { tag, .. } = s { Some(tag.clone()) } else { None });
+        assert_eq!(tag.map(|t| (t.size, t.color)), Some((18.0, TEXT.faded(0.3))));
+    }
+
+    #[test]
+    fn small_icons_lists_and_long_values() {
+        let cpu = Metric { mini: Some(Icon::Cpu), tag: String::new(), ..metric(true) };
+        let l = layout(&view(vec![vec![cpu, Metric { long: true, ..metric(false) }]]), &look());
+        let minis: Vec<_> = l
+            .shapes
+            .iter()
+            .filter_map(|s| if let Shape::Icon { rect, icon: Icon::Cpu, .. } = s { Some(*rect) } else { None })
+            .collect();
+        assert_eq!(minis, [[124.0, 8.0, 12.0, 12.0]], "at the right, centred on the line");
+        assert!(l.shapes.iter().any(|s| matches!(s, Shape::Pair { cut_value: true, .. })));
+        let jobs = TileView {
+            icon: Icon::Clock,
+            columns: vec![vec![Metric { value: "renovate".into(), tag: "15:30".into(), ..metric(false) }; 3]],
+            list: true,
+            name: "Crontab".into(),
+        };
+        let l = layout(&jobs, &look());
+        assert_eq!(l.size, [214.0, (6.0_f32 + 54.4 + 4.0 + 16.0 + 6.0).round()]);
+        let times: Vec<_> = l
             .shapes
             .iter()
             .filter_map(|s| match s {
-                Shape::Bar { fill, fraction, .. } => Some((*fill, *fraction)),
+                Shape::Text { rect, runs, .. } if runs[0].text == "15:30" => Some((rect[2], runs[0].color)),
                 _ => None,
             })
             .collect();
-        assert_eq!(bars, [(WARN.faded(0.5), 0.5), (WARN.faded(0.5), 0.5)]);
-        // Two columns share the width.
-        let texts: Vec<f32> = c
-            .shapes
-            .iter()
-            .filter_map(|s| match s {
-                Shape::Text { rect, align: Align::Left, .. } => Some(rect[0]),
-                _ => None,
-            })
-            .collect();
-        assert!(texts.contains(&PAD_X) && texts.iter().any(|x| *x > TILE_WIDTH / 2.0));
+        assert_eq!(times, [(56.0, TEXT.faded(0.85)); 3]);
+        assert!(l.shapes.iter().all(|s| !matches!(s, Shape::Bar { .. })), "lists have no bars");
     }
 
     #[test]
     fn icons_stay_in_their_box() {
         let inside = |p: [f32; 2]| (0.0..=ICON_BOX).contains(&p[0]) && (0.0..=ICON_BOX).contains(&p[1]);
-        for icon in [Icon::Cluster, Icon::Server, Icon::Clock, Icon::Archive, Icon::Pulse, Icon::Branch, Icon::Stack] {
+        for icon in [
+            Icon::Cluster,
+            Icon::Docker,
+            Icon::Clock,
+            Icon::Backup,
+            Icon::Pulse,
+            Icon::Argo,
+            Icon::Stack,
+            Icon::Cpu,
+            Icon::Mem,
+        ] {
             assert!(!icon_strokes(icon).is_empty());
             for stroke in icon_strokes(icon) {
                 let ok = match *stroke {
-                    Stroke::Line(p) | Stroke::Closed(p) => p.len() >= 2 && p.iter().all(|&q| inside(q)),
+                    Stroke::Line(p) | Stroke::Closed(p) | Stroke::Fill(p) => {
+                        p.len() >= 2 && p.iter().all(|&q| inside(q))
+                    }
                     Stroke::Circle(c, r) => inside([c[0] - r, c[1] - r]) && inside([c[0] + r, c[1] + r]),
                     Stroke::Rect([x, y, w, h], _) => inside([x, y]) && inside([x + w, y + h]),
-                    Stroke::Curve(a, b, c) => inside(a) && inside(b) && inside(c),
                 };
                 assert!(ok, "{icon:?}: {stroke:?}");
             }
         }
+    }
+
+    #[test]
+    fn concave_shapes_are_cut_into_triangles() {
+        let area = |p: &[[f32; 2]], t: &[[usize; 3]]| -> f32 {
+            t.iter()
+                .map(|&[a, b, c]| {
+                    let (a, b, c) = (p[a], p[b], p[c]);
+                    ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() / 2.0
+                })
+                .sum()
+        };
+        let shoelace = |p: &[[f32; 2]]| -> f32 {
+            (0..p.len())
+                .map(|i| {
+                    let (a, b) = (p[i], p[(i + 1) % p.len()]);
+                    a[0] * b[1] - b[0] * a[1]
+                })
+                .sum::<f32>()
+                .abs()
+                / 2.0
+        };
+        // An L, both ways round.
+        let mut l = [[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0], [1.0, 2.0], [0.0, 2.0]];
+        for _ in 0..2 {
+            let t = triangles(&l);
+            assert_eq!(t.len(), 4);
+            assert!((area(&l, &t) - 3.0).abs() < 1e-4);
+            l.reverse();
+        }
+        // The whale: all of it, nothing twice.
+        let Stroke::Fill(whale) = icon_strokes(Icon::Docker)[0] else { panic!("filled") };
+        let t = triangles(whale);
+        assert!((area(whale, &t) - shoelace(whale)).abs() < 0.01, "{} vs {}", area(whale, &t), shoelace(whale));
     }
 
     #[test]

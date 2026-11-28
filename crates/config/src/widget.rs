@@ -54,9 +54,9 @@ pub const DEFAULT_WARN_AT: f32 = 85.0;
 pub const DEFAULT_CRITICAL_AT: f32 = 95.0;
 /// Range of `scale` of a status tile.
 pub const TILE_SCALE_RANGE: (f32, f32) = (0.5, 3.0);
-/// The background of a status tile without `color`: the cards of the settings (`#161616`) at
-/// 78 % opacity.
-pub const TILE_COLOR: Color = Color::rgba(0x16, 0x16, 0x16, 0xc7);
+/// The text of a status tile without `color`: the light text of the homepage's info bar
+/// (`#e2e8f0`, Tailwind slate-200). Tags, bars and rules are lighter shades of it.
+pub const TILE_COLOR: Color = Color::rgba(0xe2, 0xe8, 0xf0, 0xff);
 
 /// What a widget shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
@@ -166,7 +166,7 @@ impl WidgetKind {
     }
 
     /// The colour of a widget of this kind without `color`: a heart monitor green for a trace,
-    /// white for lyrics, the translucent dark card of a status tile.
+    /// white for lyrics, the info bar's light text for a status tile.
     #[must_use]
     pub const fn default_color(self) -> Color {
         match self {
@@ -593,7 +593,9 @@ pub struct WallpaperWidget {
     /// travels out (1–30; 3–5 look best).
     pub silence_timeout: f32,
     /// Colour (with alpha). `audio-trace`: of the line and the dot (default a heart monitor
-    /// green, `#3dff8b`). `lyrics`: of the text (default white).
+    /// green, `#3dff8b`). `lyrics`: of the text (default white). Status tiles: of the text and
+    /// the icons; tags, bars and rules are lighter shades of it (default `#e2e8f0`; a dark one
+    /// such as `#1e293b` suits a bright wallpaper). A tile has no card behind it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<Color>,
     /// `audio-trace`: width of the line in pixels at 100 % scaling (0.5–20).

@@ -33,8 +33,10 @@ such as `-rc.1`.
 * Homelab status tiles on the wallpaper: a Kubernetes cluster, a host with Glances, crontab-ui,
   backup-ui, Gatus, Argo CD and Komodo, each a widget of its own that you place freely, refreshed
   every 15 seconds while visible, yellow from 85 % and red from 95 %; a click on a tile opens the
-  system in the browser. In the settings app: Wallpaper → Widgets, with a preview of example
-  figures ([docs/wallpapers.md](docs/wallpapers.md#widgets-homelab-status-tiles)).
+  system in the browser. The tiles look like the info bar of the homepage, straight on the
+  wallpaper without a card, with lines of equal height between their columns. In the settings
+  app: Wallpaper → Widgets, with a preview of example figures
+  ([docs/wallpapers.md](docs/wallpapers.md#widgets-homelab-status-tiles)).
 
 * Lyrics widget on the wallpaper: with `last_word = "break-off"` (in the settings app: **Last
   word**, *breaks off and falls away*) the last word of every line breaks off once it has been

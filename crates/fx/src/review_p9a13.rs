@@ -138,7 +138,7 @@ fn all_seven_parsers_read_their_answers() {
     let a = data::apps(br#"{"items":[{"metadata":{"name":"x"},"status":{"sync":{"status":"Synced"},"health":{"status":"Progressing"}}}]}"#).unwrap();
     assert_eq!((a.total, a.synced, a.healthy), (1, 1, 0));
     let s = data::stacks(br#"{"total":3,"running":2,"stopped":0,"down":1,"unhealthy":0,"unknown":0}"#).unwrap();
-    assert_eq!((s.running, s.stopped), (2, 1));
+    assert_eq!((s.running, s.down, s.stopped), (2, 1, 0));
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn a_failed_job_after_the_next_three_is_shown_in_red() {
     let jobs = data::jobs(body, tessera_homelab::fetch::MAX_JOBS).unwrap();
     assert!(jobs.iter().any(|j| j.name == "nightly-backup" && j.problem), "{jobs:?}");
     let v = view::view(&TileData::Jobs(jobs), "Crontab", t("2026-11-28T15:00:00Z"), Levels::default(), Lang::De);
-    let red = v.columns.iter().flatten().any(|m| m.tone == Tone::Critical || m.label_tone == Tone::Critical);
+    let red = v.columns.iter().flatten().any(|m| m.tone == Tone::Critical);
     assert!(red, "the failed job is red: {v:?}");
 }
 

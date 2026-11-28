@@ -2,12 +2,13 @@
 //! `gatus`, `argocd`, `komodo`): the preview, laid out like on the wallpaper
 //! ([`tessera_homelab::tile_layout`]) with example figures, and the settings of a tile.
 
+use std::sync::Arc;
+
 use chrono::Utc;
-use eframe::egui::epaint::QuadraticBezierShape;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
-use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Galley, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 use tessera_config::widget::{LEVEL_RANGE, REFRESH_RANGE, TILE_SCALE_RANGE, WallpaperWidget, WidgetKind};
-use tessera_homelab::layout::{self, Align, ICON_BOX, Rgba, Shape as TileShape, TileLayout, icon_strokes, place};
+use tessera_homelab::layout::{self, Align, ICON_BOX, Rgba, Run, Shape as TileShape, TileLayout, icon_strokes, place};
 use tessera_homelab::{TileResult, sample, tile_layout};
 
 use super::{UNIT, color_row, place_on_click, position_editor, preview_canvas, preview_caption, slider};
@@ -56,15 +57,76 @@ fn color32(c: Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
+/// The runs on one line at `k` points per pixel, cut with an ellipsis at `max_width` points
+/// (`None`: whole).
+fn line(painter: &Painter, runs: &[Run], k: f32, max_width: Option<f32>) -> Arc<Galley> {
+    let mut job = LayoutJob::default();
+    for run in runs.iter().filter(|r| !r.text.is_empty()) {
+        let format = TextFormat {
+            font_id: FontId::proportional((run.size * k).max(1.0)),
+            color: color32(run.color),
+            valign: egui::Align::BOTTOM,
+            ..TextFormat::default()
+        };
+        job.append(&run.text, 0.0, format);
+    }
+    job.wrap = TextWrapping {
+        max_width: max_width.map_or(f32::INFINITY, |w| w.max(1.0)),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    painter.layout_job(job)
+}
+
+/// Draws a line of text in `area`, vertically centred, clipped to the area.
+fn put(painter: &Painter, area: Rect, galley: Arc<Galley>, align: Align) {
+    let size = galley.size();
+    let x = match align {
+        Align::Left => area.left(),
+        Align::Right => area.right() - size.x,
+        Align::Center => area.center().x - size.x / 2.0,
+    };
+    let pos = Pos2::new(x, area.center().y - size.y / 2.0);
+    painter.with_clip_rect(area.expand(1.0)).galley(pos, galley, Color32::WHITE);
+}
+
+/// Draws a value and its tag as the wallpaper does ([`TileShape::Pair`]): the value whole and the
+/// tag cut to fit after it, or with `cut_value` the tag whole (at most half the width) and the
+/// value cut before it.
+fn put_pair(painter: &Painter, area: Rect, k: f32, (value, tag): (&Run, &Run), gap: f32, cut_value: bool) {
+    let (value, tag) = (std::slice::from_ref(value), std::slice::from_ref(tag));
+    let has = |runs: &[Run]| runs.iter().any(|r| !r.text.is_empty());
+    if cut_value {
+        let mut taken = 0.0;
+        if has(tag) {
+            let galley = line(painter, tag, k, Some(area.width() / 2.0));
+            taken = galley.size().x + gap;
+            put(painter, area, galley, Align::Right);
+        }
+        put(painter, area, line(painter, value, k, Some(area.width() - taken)), Align::Left);
+        return;
+    }
+    let mut taken = 0.0;
+    if has(value) {
+        let galley = line(painter, value, k, None);
+        taken = galley.size().x + gap;
+        put(painter, area, galley, Align::Left);
+    }
+    let room = area.width() - taken;
+    if has(tag) && room >= k {
+        put(painter, area, line(painter, tag, k, Some(room)), Align::Right);
+    }
+}
+
 /// Paints a tile laid out in pixels at `origin`, `k` points per pixel.
 fn paint_tile(painter: &Painter, origin: Pos2, k: f32, tile: &TileLayout) {
     let at = |x: f32, y: f32| origin + Vec2::new(x * k, y * k);
     let rect = |r: [f32; 4]| Rect::from_min_size(at(r[0], r[1]), Vec2::new(r[2] * k, r[3] * k));
     for shape in &tile.shapes {
         match shape {
-            TileShape::Card { rect: r, radius, fill, edge, edge_width } => {
-                let stroke = Stroke::new(edge_width * k, color32(*edge));
-                painter.rect(rect(*r), radius * k, color32(*fill), stroke, egui::StrokeKind::Inside);
+            TileShape::Rule { rect: r, color } => {
+                painter.rect_filled(rect(*r), 0.0, color32(*color));
             }
             TileShape::Bar { rect: r, fraction, track, fill } => {
                 let whole = rect(*r);
@@ -88,6 +150,17 @@ fn paint_tile(painter: &Painter, origin: Pos2, k: f32, tile: &TileLayout) {
                         layout::Stroke::Closed(points) => {
                             painter.add(Shape::closed_line(points.iter().map(|q| p(*q)).collect(), s));
                         }
+                        layout::Stroke::Fill(points) => {
+                            // egui fills only convex paths: the shape cut into triangles.
+                            let mut mesh = Mesh::default();
+                            for q in points {
+                                mesh.colored_vertex(p(*q), color32(*color));
+                            }
+                            for [a, b, c] in layout::triangles(points) {
+                                mesh.add_triangle(a as u32, b as u32, c as u32);
+                            }
+                            painter.add(Shape::mesh(mesh));
+                        }
                         layout::Stroke::Circle(c, radius) => {
                             painter.circle_stroke(p(c), radius * unit * k, s);
                         }
@@ -95,44 +168,15 @@ fn paint_tile(painter: &Painter, origin: Pos2, k: f32, tile: &TileLayout) {
                             let r = Rect::from_min_max(p([x, y]), p([x + w, y + h]));
                             painter.rect_stroke(r, radius * unit * k, s, egui::StrokeKind::Middle);
                         }
-                        layout::Stroke::Curve(a, b, c) => {
-                            let curve = QuadraticBezierShape::from_points_stroke(
-                                [p(a), p(b), p(c)],
-                                false,
-                                Color32::TRANSPARENT,
-                                s,
-                            );
-                            painter.add(curve);
-                        }
                     }
                 }
             }
             TileShape::Text { rect: r, runs, align } => {
                 let area = rect(*r);
-                let mut job = LayoutJob::default();
-                for run in runs {
-                    let format = TextFormat {
-                        font_id: FontId::proportional((run.size * k).max(1.0)),
-                        color: color32(run.color),
-                        valign: egui::Align::BOTTOM,
-                        ..TextFormat::default()
-                    };
-                    job.append(&run.text, 0.0, format);
-                }
-                job.wrap = TextWrapping {
-                    max_width: area.width().max(1.0),
-                    max_rows: 1,
-                    break_anywhere: true,
-                    overflow_character: Some('…'),
-                };
-                let galley = painter.layout_job(job);
-                let size = galley.size();
-                let x = match align {
-                    Align::Left => area.left(),
-                    Align::Right => area.right() - size.x,
-                };
-                let pos = Pos2::new(x, area.center().y - size.y / 2.0);
-                painter.with_clip_rect(area.expand(1.0)).galley(pos, galley, Color32::WHITE);
+                put(painter, area, line(painter, runs, k, Some(area.width())), *align);
+            }
+            TileShape::Pair { rect: r, value, tag, gap, cut_value } => {
+                put_pair(painter, rect(*r), k, (value, tag), gap * k, *cut_value);
             }
         }
     }
@@ -176,7 +220,7 @@ pub(super) fn tile_preview(
         ui.label(egui::RichText::new("At its real size:").weak());
         let (area, _) = ui.allocate_exact_size(Vec2::new(tile.size[0] * k, tile.size[1] * k), Sense::hover());
         let painter = ui.painter_at(area.expand(1.0));
-        // A dark ground like a wallpaper, so that the translucent card shows as it will.
+        // A dark ground like a wallpaper: the tile has no card, its light text needs one.
         painter.rect_filled(area.expand(1.0), 0.0, Color32::from_rgb(0x1b, 0x23, 0x3a));
         paint_tile(&painter, area.min, k, &tile);
     }
@@ -415,14 +459,9 @@ mod tests {
         let mut state = UiState::default();
         state.widget_editor.selected = Some(0);
         let texts = render(&mut d, &mut state, &Live::default(), editor);
-        for text in [
-            "At its real size:",
-            "Address",
-            "API key",
-            "API secret",
-            "credman:tessera/komodo-key",
-            "17/18\u{2002}stacks running",
-        ] {
+        for text in
+            ["At its real size:", "Address", "API key", "API secret", "credman:tessera/komodo-key", "17/18", "stacks"]
+        {
             assert!(shows(&texts, text), "{text}: {texts:?}");
         }
         assert!(!shows(&texts, "Token") && !shows(&texts, "Longhorn"), "{texts:?}");
