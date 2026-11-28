@@ -153,6 +153,23 @@ impl ComGuard {
     }
 }
 
+impl ComGuard {
+    /// Joins a single-threaded apartment (for the shell: `ShellExecuteW`). A thread already in an
+    /// apartment keeps it (and nothing is uninitialized on drop).
+    pub(crate) fn sta() -> Result<Self, String> {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+        // SAFETY: plain COM initialization of the calling thread; balanced in `Drop`.
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        if hr.is_ok() {
+            Ok(Self { initialized: true })
+        } else if hr == windows::Win32::Foundation::RPC_E_CHANGED_MODE {
+            Ok(Self { initialized: false })
+        } else {
+            Err(format!("CoInitializeEx failed: {}", windows::core::Error::from(hr)))
+        }
+    }
+}
+
 impl Drop for ComGuard {
     fn drop(&mut self) {
         if self.initialized {
@@ -187,6 +204,9 @@ pub(crate) mod msg {
     pub(crate) const WAKE: u32 = WM_APP + 4;
     /// The render thread presents into the window in `wParam` with a bitblt swap chain.
     pub(crate) const BITBLT: u32 = WM_APP + 5;
+    /// Status tiles with a link are drawn (`wParam` 1) or none any more (0): watch the mouse
+    /// or stop watching it.
+    pub(crate) const TILES: u32 = WM_APP + 6;
 }
 
 /// The UI thread's control window (0 while it does not exist).

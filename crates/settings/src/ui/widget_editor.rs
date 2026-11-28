@@ -31,6 +31,8 @@ use crate::choices::Source;
 use super::monitor_list;
 use super::widgets::{self, Ctx, ElementOp, MenuItem};
 
+mod tile_editor;
+
 /// Width of the preview in points (at most).
 const PREVIEW_WIDTH: f32 = 640.0;
 /// Frame interval of the preview animation.
@@ -110,6 +112,21 @@ pub(crate) fn widget_of(table: &Value) -> WallpaperWidget {
         lyrics_dir: field(table, "lyrics_dir").unwrap_or(d.lyrics_dir),
         reveal: field(table, "reveal").unwrap_or(d.reveal),
         fallback: field(table, "fallback").unwrap_or(d.fallback),
+        url: field(table, "url").unwrap_or(d.url),
+        link: field(table, "link").or(d.link),
+        token: field(table, "token").or(d.token),
+        username: field(table, "username").unwrap_or(d.username),
+        password: field(table, "password").or(d.password),
+        api_key: field(table, "api_key").or(d.api_key),
+        api_secret: field(table, "api_secret").or(d.api_secret),
+        refresh: field(table, "refresh").unwrap_or(d.refresh),
+        warn_at: field(table, "warn_at").unwrap_or(d.warn_at),
+        critical_at: field(table, "critical_at").unwrap_or(d.critical_at),
+        anchor: field(table, "anchor").unwrap_or(d.anchor),
+        scale: field(table, "scale").unwrap_or(d.scale),
+        language: field(table, "language").unwrap_or(d.language),
+        longhorn: field(table, "longhorn").unwrap_or(d.longhorn),
+        mounts: field(table, "mounts").unwrap_or(d.mounts),
     }
 }
 
@@ -128,14 +145,33 @@ const fn kind_label(kind: WidgetKind) -> &'static str {
     match kind {
         WidgetKind::AudioTrace => "Audio trace (heart monitor)",
         WidgetKind::Lyrics => "Lyrics",
+        WidgetKind::Kubernetes => "Kubernetes cluster",
+        WidgetKind::Glances => "Host (Glances)",
+        WidgetKind::CrontabUi => "Cron jobs (crontab-ui)",
+        WidgetKind::BackupUi => "Backups (backup-ui)",
+        WidgetKind::Gatus => "Uptime (Gatus)",
+        WidgetKind::ArgoCd => "Argo CD",
+        WidgetKind::Komodo => "Komodo",
     }
 }
+
+/// The heading of the status tiles in the list of kinds.
+const TILES_HEADING: &str = "Status tiles: a homelab system at a glance, a click opens it";
 
 /// What a widget of the kind shows, in a few words (the "New widget" row and the editor).
 const fn kind_summary(kind: WidgetKind) -> &'static str {
     match kind {
         WidgetKind::AudioTrace => "a dot that draws a line with the music, like a heart monitor",
         WidgetKind::Lyrics => "the sung line of the playing song, word by word as it is sung",
+        WidgetKind::Kubernetes => {
+            "a status tile with CPU, memory and Longhorn storage of a cluster and its ready nodes"
+        }
+        WidgetKind::Glances => "a status tile with CPU, memory and the disks of a host",
+        WidgetKind::CrontabUi => "a status tile with the next cron jobs, red when one failed",
+        WidgetKind::BackupUi => "a status tile with the backup jobs on schedule, overdue jobs and the fullest target",
+        WidgetKind::Gatus => "a status tile with the endpoints up and the names of those down",
+        WidgetKind::ArgoCd => "a status tile with the applications synced and healthy",
+        WidgetKind::Komodo => "a status tile with the stacks running, unhealthy and stopped",
     }
 }
 
@@ -235,7 +271,9 @@ fn widget_menu(ui: &mut Ui, index: usize, len: usize) -> Option<WidgetOp> {
 pub(crate) const DESCRIPTION: &str = "Widgets are drawn over the wallpaper on the monitors you choose. The audio \
      trace is a dot that draws a line with the music, like a heart monitor: it jumps with the beat, goes flat in \
      silence and stops after a few seconds. Lyrics show the current line of the playing song, built up word by word \
-     as it is sung, and hide while nothing plays.";
+     as it is sung, and hide while nothing plays. Status tiles show a homelab system (a cluster, a host, cron jobs, \
+     backups, uptime, Argo CD or Komodo), each a tile of its own that you place freely; a click on a tile opens the \
+     system in the browser.";
 
 /// The widget editor (the subpage "Widgets" of the Wallpaper page).
 pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
@@ -337,6 +375,16 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor) {
             editor.preview = None;
             lyrics_preview(ui, ctx, &widget, &path, monitor);
         }
+        WidgetKind::Kubernetes
+        | WidgetKind::Glances
+        | WidgetKind::CrontabUi
+        | WidgetKind::BackupUi
+        | WidgetKind::Gatus
+        | WidgetKind::ArgoCd
+        | WidgetKind::Komodo => {
+            editor.preview = None;
+            tile_editor::tile_preview(ui, ctx, &widget, &path, monitor);
+        }
     }
     ui.add_enabled_ui(!ctx.locked(&path), |ui| settings(ui, ctx, &path, &widget));
 }
@@ -355,17 +403,26 @@ fn new_widget_row(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor, lis
         // Wraps on a narrow window (or a zoomed one), so that Add widget stays in view (P6v19-N1).
         ui.horizontal_wrapped(|ui| {
             ui.label("New widget:");
-            // Each kind with what it shows: a weak line below it and as its tooltip.
-            widgets::combo("new-widget-kind").selected_text(kind_label(editor.new_kind)).width(220.0).show_ui(
-                ui,
-                |ui| {
-                    for kind in WidgetKind::ALL {
+            widgets::combo("new-widget-kind")
+                .selected_text(kind_label(editor.new_kind))
+                .width(220.0)
+                .height(380.0)
+                .show_ui(ui, |ui| {
+                    // The music widgets with a line on what they show; the status tiles under a
+                    // heading of their own, their line as the tooltip (the list fits without
+                    // scrolling).
+                    for kind in WidgetKind::ALL.into_iter().filter(|k| !k.is_tile()) {
                         ui.selectable_value(&mut editor.new_kind, kind, kind_label(kind))
                             .on_hover_text(kind_summary(kind));
                         ui.label(RichText::new(kind_summary(kind)).small().weak());
                     }
-                },
-            );
+                    ui.separator();
+                    ui.label(RichText::new(TILES_HEADING).small().weak());
+                    for kind in WidgetKind::TILES {
+                        ui.selectable_value(&mut editor.new_kind, kind, kind_label(kind))
+                            .on_hover_text(kind_summary(kind));
+                    }
+                });
             ui.label("on");
             let shown = match editor.new_monitor {
                 None => "all monitors".to_owned(),
@@ -647,6 +704,13 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             let example = match w.kind {
                 WidgetKind::AudioTrace => "e.g. Pulse",
                 WidgetKind::Lyrics => "e.g. Sing-along",
+                WidgetKind::Kubernetes => "e.g. k3s",
+                WidgetKind::Glances => "e.g. vm-docker-01",
+                WidgetKind::CrontabUi => "e.g. Crontab",
+                WidgetKind::BackupUi => "e.g. Backups",
+                WidgetKind::Gatus => "e.g. Gatus",
+                WidgetKind::ArgoCd => "e.g. Argo CD",
+                WidgetKind::Komodo => "e.g. Komodo",
             };
             widgets::row(
                 ui,
@@ -675,6 +739,13 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
     match w.kind {
         WidgetKind::AudioTrace => trace_settings(ui, ctx, path, w),
         WidgetKind::Lyrics => lyrics_settings(ui, ctx, path, w),
+        WidgetKind::Kubernetes
+        | WidgetKind::Glances
+        | WidgetKind::CrontabUi
+        | WidgetKind::BackupUi
+        | WidgetKind::Gatus
+        | WidgetKind::ArgoCd
+        | WidgetKind::Komodo => tile_editor::tile_settings(ui, ctx, path, w),
     }
 }
 
@@ -1496,8 +1567,11 @@ mod tests {
         let open = click(&texts, kind_label(WidgetKind::AudioTrace), &mut d);
         for kind in WidgetKind::ALL {
             assert!(open.iter().any(|(t, _)| t == kind_label(kind)), "{kind:?}: {open:?}");
-            assert!(open.iter().any(|(t, _)| t == kind_summary(kind)), "{kind:?}: {open:?}");
+            // The status tiles name what they show in their tooltip, under a heading.
+            let summary = open.iter().any(|(t, _)| t == kind_summary(kind));
+            assert_eq!(summary, !kind.is_tile(), "{kind:?}: {open:?}");
         }
+        assert!(open.iter().any(|(t, _)| t == TILES_HEADING), "{open:?}");
         let chosen = click(&open, kind_label(WidgetKind::Lyrics), &mut d);
         let added = click(&chosen, "Add widget", &mut d);
         let widget = d.user_value(&KeyPath::parse("wallpaper.widgets[0]")).cloned();

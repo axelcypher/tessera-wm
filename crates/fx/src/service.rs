@@ -28,6 +28,7 @@ use tessera_core::{MonitorInfo, Rect, StateSnapshot};
 use tessera_ipc::{FxRequest, Notification, Response};
 
 use crate::audio::{AudioFrame, AudioStatus};
+use crate::homelab::{HomelabRun, homelab_run};
 use crate::lyrics::{LyricsRun, lyrics_run};
 use crate::monitors::{
     OrderedMonitor, bounding_box, covered_by_workspace, focused_workspace_index, order_monitors, region_in,
@@ -128,6 +129,9 @@ pub struct Outputs {
     pub audio_device: Option<String>,
     /// How the lyrics source runs (`Some(None)`: it stops; see [`crate::lyrics::lyrics_run`]).
     pub lyrics: Option<Option<LyricsRun>>,
+    /// How the source of the status tiles runs (`Some(None)`: it stops; see
+    /// [`crate::homelab::homelab_run`]).
+    pub homelab: Option<Option<HomelabRun>>,
     /// Package search directories to watch for hot reload (recursively; directories that do
     /// not exist yet are watched for their creation).
     pub watch: Option<Vec<PathBuf>>,
@@ -163,6 +167,7 @@ struct Emitted {
     audio: Option<bool>,
     audio_device: Option<String>,
     lyrics: Option<Option<LyricsRun>>,
+    homelab: Option<Option<HomelabRun>>,
     watch: Option<Vec<PathBuf>>,
     wallpapers: Option<Vec<(usize, String)>>,
     effect: Option<Option<String>>,
@@ -1269,6 +1274,8 @@ impl Service {
                 || canvas_audio);
         // The lyrics source runs while a lyrics widget is planned, paused with its surfaces.
         let lyrics = lyrics_run(&plan.surfaces);
+        // The tile source runs while a status tile is planned, paused with its surfaces.
+        let homelab = homelab_run(&plan.surfaces);
 
         let watch = self.watch_dirs.clone();
 
@@ -1335,6 +1342,10 @@ impl Service {
         if self.emitted.lyrics.as_ref() != Some(&lyrics) {
             self.emitted.lyrics = Some(lyrics.clone());
             out.lyrics = Some(lyrics);
+        }
+        if self.emitted.homelab.as_ref() != Some(&homelab) {
+            self.emitted.homelab = Some(homelab.clone());
+            out.homelab = Some(homelab);
         }
         if self.emitted.watch.as_ref() != Some(&watch) {
             self.emitted.watch = Some(watch.clone());
@@ -1581,6 +1592,7 @@ impl Service {
                     "points": running.map(|r| r.samples),
                     "audio_problem": if w.widget.uses_audio() { audio_problem.clone() } else { None },
                     "problem": running.and_then(|r| r.problem.clone()),
+                    "source_error": running.and_then(|r| r.source_error.clone()),
                 })
             })
             .collect()

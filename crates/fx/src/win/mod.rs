@@ -22,6 +22,7 @@ mod brightness_tests;
 #[cfg(test)]
 mod canvas_tests;
 mod capture;
+mod click;
 mod compile;
 mod desktop;
 mod gpu;
@@ -43,6 +44,7 @@ mod review_p9a12;
 #[cfg(test)]
 mod review_p9a9;
 mod text;
+mod tiles;
 mod ui;
 mod util;
 mod video;
@@ -55,6 +57,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
 use tessera_common::logging::{self, LogOptions};
 use tessera_config::{Config, Sources};
+use tessera_homelab::{SystemSecrets, TileQuery, TileResult, TileSink, TileThread, WinHttp};
 use tessera_lyrics::{LyricsInfo, LyricsQuery, LyricsSink, LyricsThread, SourceOptions};
 use tokio::sync::{broadcast, oneshot};
 use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
@@ -65,10 +68,12 @@ use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetP
 use crate::audio::SharedAudio;
 use crate::cli::Args;
 use crate::control::{self, ControlEvent, Controller, Platform};
+use crate::homelab::HomelabRun;
 use crate::lyrics::LyricsRun;
 use crate::plan::{RenderPlan, SharedTelemetry, WindowConfig};
 use crate::service::{Service, standard_search};
 use audio::AudioCapture;
+use click::TileHits;
 use render::{RenderCommand, RenderSender};
 use ui::{EXIT_FATAL, Ui, UiHandle};
 use util::{OwnedHandle, msg, post_to_ui};
@@ -83,6 +88,8 @@ struct WinPlatform {
     audio: AudioCapture,
     /// The lyrics source of the lyrics widgets and how it runs, while one is planned.
     lyrics: Option<(LyricsThread, LyricsRun)>,
+    /// The source of the status tiles and how it runs, while one is planned.
+    homelab: Option<(TileThread, HomelabRun)>,
 }
 
 /// Hands the results of the lyrics source to the render thread (which wakes up for them).
@@ -93,6 +100,18 @@ impl LyricsSink for RenderSink {
         if !self.0.send(RenderCommand::Lyrics(query, info)) {
             tracing::debug!("render thread is gone; lyrics dropped");
         }
+    }
+}
+
+impl TileSink for RenderSink {
+    fn post(&self, query: TileQuery, result: TileResult) {
+        if !self.0.send(RenderCommand::Tile(Box::new((query, result)))) {
+            tracing::debug!("render thread is gone; tile result dropped");
+        }
+    }
+
+    fn panicked(&self, name: &str) {
+        tracing::error!("the thread {name} of the status tiles panicked");
     }
 }
 
@@ -155,6 +174,44 @@ impl Platform for WinPlatform {
                         self.lyrics = Some((thread, run));
                     }
                     Err(e) => tracing::error!("cannot start the lyrics source: {e}"),
+                }
+            }
+        }
+    }
+
+    fn homelab(&mut self, run: Option<HomelabRun>) {
+        match (run, self.homelab.as_mut()) {
+            (None, _) => {
+                // Dropping the thread stops it; the tiles forget their results.
+                if self.homelab.take().is_some() {
+                    tracing::debug!("tile source stopped");
+                    self.render.send(RenderCommand::TilesStopped);
+                }
+            }
+            (Some(run), Some((thread, current))) => {
+                if run.queries != current.queries {
+                    thread.plan(run.queries.clone());
+                }
+                if run.paused != current.paused {
+                    thread.pause(run.paused);
+                }
+                *current = run;
+            }
+            (Some(run), None) => {
+                let fetch = match WinHttp::open() {
+                    Ok(fetch) => Arc::new(fetch),
+                    Err(e) => {
+                        tracing::error!("status tiles cannot fetch: {e}");
+                        return;
+                    }
+                };
+                let sink = Arc::new(RenderSink(self.render.clone()));
+                match TileThread::spawn("fx", fetch, Arc::new(SystemSecrets), sink, run.queries.clone(), run.paused) {
+                    Ok(thread) => {
+                        tracing::debug!(queries = run.queries.len(), paused = run.paused, "tile source started");
+                        self.homelab = Some((thread, run));
+                    }
+                    Err(e) => tracing::error!("cannot start the tile source: {e}"),
                 }
             }
         }
@@ -288,9 +345,11 @@ fn serve(args: &Args, config: &Config, locked_keys: Vec<String>, config_error: O
     let telemetry = SharedTelemetry::default();
     let shared_audio = SharedAudio::default();
 
-    let render = render::spawn(control_tx.clone(), telemetry.clone(), shared_audio.clone())?;
+    let hits = TileHits::default();
+    let render = render::spawn(control_tx.clone(), telemetry.clone(), shared_audio.clone(), hits.clone())?;
     let ui_handle = UiHandle::default();
-    let mut ui = match Ui::new(control_tx.clone(), render.sender.clone(), Arc::clone(&render.done), ui_handle.clone()) {
+    let ui = Ui::new(control_tx.clone(), render.sender.clone(), Arc::clone(&render.done), ui_handle.clone(), hits);
+    let mut ui = match ui {
         Ok(ui) => ui,
         Err(e) => {
             render.sender.send(RenderCommand::Shutdown);
@@ -304,6 +363,7 @@ fn serve(args: &Args, config: &Config, locked_keys: Vec<String>, config_error: O
         ui: ui_handle,
         audio: AudioCapture::new(shared_audio.clone(), control_tx.clone()),
         lyrics: None,
+        homelab: None,
     };
     let mut service = Service::new(config, sources.user.clone(), config_error, standard_search());
     service.set_locked_keys(locked_keys);

@@ -19,8 +19,20 @@ such as `-rc.1`.
 * `[[wallpaper.widgets]]`, kind `lyrics`: new key `last_word` (`"stay"`, the default, or
   `"break-off"`). Going back to 0.5.0 with `last_word` in the user file: 0.5.0 does not know the
   key and runs without the user file.
+* `[[wallpaper.widgets]]`: seven new kinds of status tile, `kubernetes`, `glances`,
+  `crontab-ui`, `backup-ui`, `gatus`, `argocd` and `komodo`, with the keys `url`, `link`,
+  `token`, `username`, `password`, `api_key`, `api_secret`, `refresh`, `warn_at`, `critical_at`,
+  `anchor`, `scale`, `language`, `longhorn` and `mounts`. Secrets are only referenced
+  (`"credman:<name>"`, `"env:<NAME>"`). Going back to 0.5.0 with a tile in the user file: 0.5.0
+  does not know the kind and runs without the user file.
 
 ### Added
+
+* Homelab status tiles on the wallpaper: a Kubernetes cluster, a host with Glances, crontab-ui,
+  backup-ui, Gatus, Argo CD and Komodo, each a widget of its own that you place freely, refreshed
+  every 15 seconds while visible, yellow from 85 % and red from 95 %; a click on a tile opens the
+  system in the browser. In the settings app: Wallpaper → Widgets, with a preview of example
+  figures ([docs/wallpapers.md](docs/wallpapers.md#widgets-homelab-status-tiles)).
 
 * Lyrics widget on the wallpaper: with `last_word = "break-off"` (in the settings app: **Last
   word**, *breaks off and falls away*) the last word of every line breaks off once it has been

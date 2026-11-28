@@ -955,7 +955,8 @@ choose, at the monitor's full resolution. The first kind is the **audio trace**:
 draws a line while music plays, like a heart monitor: the line jumps with the beat, travels
 away from the dot and out over the edge of the screen, goes flat in silence and stops a few
 seconds later. The second kind shows the **lyrics** of the playing song, word by word as they
-are sung ([below](#widgets-lyrics)). Every `[[wallpaper.widgets]]` entry names its `kind`.
+are sung ([below](#widgets-lyrics)); seven more are **status tiles** of homelab systems
+([below](#widgets-homelab-status-tiles)). Every `[[wallpaper.widgets]]` entry names its `kind`.
 
 ```toml
 [wallpaper]
@@ -1288,6 +1289,131 @@ that run ahead or behind: set `offset_ms`. `tesserac fx status` lists a lyrics w
 `kind = "lyrics"` and `state` = `drawing` (it shows text), `idle`, `paused` or `unavailable`
 (the text cannot be drawn; `problem` says why, for example a missing text shader or a picture
 that could not be made).
+
+## Widgets: homelab status tiles
+
+Seven kinds of widget show a system of the homelab as a small tile, the way the info bar of the
+homepage does: `kubernetes` (a cluster), `glances` (a host), `crontab-ui` (cron jobs),
+`backup-ui` (backups), `gatus` (uptime), `argocd` (Argo CD) and `komodo` (Docker stacks). Every
+tile is a widget of its own: each has its own `position`, `monitors`, size and colour, so the
+tiles can sit anywhere on any monitor, in any order. A click on a tile opens the system in the
+browser.
+
+```toml
+# The cluster: CPU, memory and Longhorn storage, nodes that are not ready.
+[[wallpaper.widgets]]
+kind = "kubernetes"
+name = "k3s"                                    # the title of the tile (default: the kind)
+url = "https://k3s.example.internal:6443"       # the API server
+token = "credman:tessera/k3s"                   # a service account that may read nodes and metrics
+monitors = ["primary"]
+position = [0.02, 0.05]                         # fractions of the monitor
+anchor = "top-left"                             # which point of the tile sits at position
+
+# A Docker host with Glances (API v4): CPU, memory and its disks.
+[[wallpaper.widgets]]
+kind = "glances"
+name = "vm-docker-01"
+url = "http://vm-docker-01.example.internal:61208"
+mounts = ["/", "/data"]                         # omitted: every real disk (at most four)
+position = [0.02, 0.17]
+
+[[wallpaper.widgets]]
+kind = "backup-ui"
+url = "https://backup.example.internal"
+token = "credman:tessera/backup-ui"             # only when backup-ui wants a token
+position = [0.98, 0.05]
+anchor = "top-right"
+
+[[wallpaper.widgets]]
+kind = "argocd"
+url = "https://argocd.example.internal"
+token = "credman:tessera/argocd"                # a read-only account of Argo CD
+
+[[wallpaper.widgets]]
+kind = "komodo"
+url = "https://komodo.example.internal"
+api_key = "credman:tessera/komodo-key"          # a read-only API key and its secret
+api_secret = "credman:tessera/komodo-secret"
+```
+
+The other keys and their defaults:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `link` | the `url` (`kubernetes`, `glances`: none) | The page a click opens; `""` opens nothing. |
+| `refresh` | `15` | Seconds between two requests (5–3600). |
+| `warn_at`, `critical_at` | `85`, `95` | From this load in percent on, bars and values turn yellow or red (`kubernetes`, `glances`, `backup-ui`). |
+| `scale` | `1.0` | The size on top of the monitor's scaling (0.5–3.0); at 1.0 a tile is 212 pixels wide at 100 %. |
+| `color`, `opacity` | `#161616c7`, `1.0` | The card behind the figures and the opacity of the whole tile. |
+| `language` | `"auto"` | The labels: German when Windows shows German, else English; `"de"` or `"en"`. |
+| `username`, `password` | none | HTTP basic authentication, for a tile behind a proxy that asks for it. |
+| `longhorn` | `true` | `kubernetes`: the free space of Longhorn on the right. |
+
+**Credentials.** The configuration never holds a secret, only where it is kept:
+`"credman:<name>"` is a generic credential of the Windows Credential Manager, `"env:<NAME>"` an
+environment variable. Create a credential once in a terminal; `cmdkey` asks for the secret, so
+it does not land in the command history:
+
+```text
+cmdkey /generic:tessera/argocd /user:tessera /pass
+```
+
+and write `token = "credman:tessera/argocd"`. An address with a user and password in it
+(`https://user:pw@…`) is refused, for `url` and for `link`. Tessera never logs a secret and
+never shows it in an error or in `tesserac fx status`; a request never follows a redirect, so a
+token cannot reach another server.
+
+**What each tile asks.** All requests only read:
+
+| Kind | Requests | What it shows |
+|---|---|---|
+| `kubernetes` | `/api/v1/nodes`, `/apis/metrics.k8s.io/v1beta1/nodes`, the Longhorn nodes | CPU and memory of all nodes, free memory, nodes not ready, free Longhorn space |
+| `glances` | `/api/4/cpu`, `/api/4/mem`, `/api/4/fs` | CPU, memory, the disks |
+| `crontab-ui` | `/api/upcoming` | the next three jobs with their time, red when one failed or was missed |
+| `backup-ui` | `/api/summary` | jobs on schedule of all (like backup-ui: red with an overdue job, yellow with a warning or a job without data), the last success or the overdue jobs, the fullest target, undocumented sources |
+| `gatus` | `/api/v1/endpoints/statuses` | endpoints up, the names of those down, else the mean response time |
+| `argocd` | `/api/v1/applications` (names, sync and health only) | applications synced and healthy, the names of the others |
+| `komodo` | `POST /read` with `GetStacksSummary` | stacks running, unhealthy and stopped |
+
+For `kubernetes`, the service account needs `get` and `list` on `nodes`, on
+`nodes.metrics.k8s.io` and, with `longhorn`, on `nodes.longhorn.io` in `longhorn-system`.
+
+**Certificates.** HTTPS uses the certificates Windows trusts; there is no switch to accept any
+certificate. For a cluster with a certificate of its own (k3s), import its authority
+(`/var/lib/rancher/k3s/server/tls/server-ca.crt`) into *Trusted Root Certification
+Authorities* of your user (`certmgr.msc`, or `certutil -user -addstore Root server-ca.crt`).
+Until then the tile says *certificate refused*.
+
+**What a tile shows when it has no figures.** *loading* until the first answer; when a request
+fails, the reason (*no answer*, *certificate refused*, *access denied*, *HTTP 503*, *unreadable
+answer*, *credential missing*) and since when. The last figures are not kept on the tile while
+the system does not answer, so a stale figure never looks current.
+
+**Clicks.** The wallpaper lies behind the desktop icons and gets no mouse input of its own, so
+the wallpaper service watches the mouse buttons (Windows raw input) while a tile with a link is
+visible, and only then. A click (pressed and released within 0.6 s, moved at most 4 pixels)
+opens the tile's link when the desktop itself is under the pointer: a window over the tile and
+a desktop icon over the tile keep the click (the icon check asks Explorer through UI
+Automation; nothing runs in Explorer). A double click opens the page once. The page opens in the
+default browser.
+
+**Resource use.**
+
+* One source runs in the wallpaper service while at least one enabled tile with a usable `url`
+  is planned. It asks every distinct system once per `refresh`, even when several tiles on
+  several monitors show it, and pauses with the tiles' monitors (fullscreen, lock screen,
+  battery, covered, `tesserac fx pause`). Requests have a timeout of 10 seconds and answers are
+  read up to 4 MiB.
+* A tile is laid out and rasterized with Direct2D only when what it shows changes (a new
+  answer, a setting, the time it names: once a minute at most) and drawn from its texture
+  otherwise; a still wallpaper draws one new frame for a change and nothing in between.
+* While no tile with a link is visible, the mouse is not watched at all.
+
+**Problems.** `tesserac fx status` lists a tile with its `kind`, `state` = `idle` (no answer
+yet), `drawing`, `paused` or `unavailable` (`problem` says why, for example a missing text
+shader), and `source_error` while its system does not answer (the reason in words, without
+addresses or secrets).
 
 ## Commands and configuration
 

@@ -7,7 +7,9 @@
 //! per widget, which the GPU draws over the composed wallpaper. Lyrics widgets take the latest
 //! result of the lyrics source instead ([`Widgets::set_lyrics`]) and are drawn as text
 //! ([`Widgets::texts`], [`crate::lyrics`]); they change only at word times and animate only while
-//! a word that broke off falls away ([`Widgets::pieces`]).
+//! a word that broke off falls away ([`Widgets::pieces`]). Status tiles take the latest result of
+//! the tile source ([`Widgets::set_tiles`]) for the status; what they show is a
+//! [`crate::homelab::TileRequest`], drawn from a texture.
 //!
 //! While a widget animates, a surface without image layers composites like a scene
 //! ([`overlay_layers`]), so the widgets animate at `[wallpaper] fps` while the background
@@ -33,6 +35,7 @@ use tessera_config::widget::{DOT_SIZE_RANGE, THICKNESS_RANGE, WallpaperWidget, W
 use tessera_lyrics::{LyricsInfo, LyricsQuery};
 
 use crate::audio::AudioFrame;
+use crate::homelab::TileResults;
 use crate::layers::IDLE_POLL_FPS;
 use crate::lyrics::{BREAK_SECONDS, MAX_PIECES, ShownText, broken_piece, query_of, shown_text};
 use crate::plan::LayerPlan;
@@ -110,14 +113,30 @@ pub struct WidgetTelemetry {
     /// The monitor it is drawn on.
     pub monitor: usize,
     /// `drawing`, `silent`, `stopped` or `idle` (see [`TraceState`]); a lyrics widget is
-    /// `drawing` while it shows text, else `idle`.
+    /// `drawing` while it shows text, else `idle`; a status tile is `idle` until the first answer
+    /// of its system, then `drawing`.
     pub state: TraceState,
     /// Points of the line.
     pub samples: usize,
-    /// Why a lyrics widget cannot be drawn (no text rasterizer or shader, a failed picture);
-    /// the status then says `unavailable`.
+    /// Why a lyrics widget or a status tile cannot be drawn (no rasterizer or shader, a failed
+    /// picture); the status then says `unavailable`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// Why the system of a status tile gives no figures (the tile shows `Error`); no secrets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_error: Option<String>,
+}
+
+/// What a status tile shows, for the status.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum TileShown {
+    /// No answer yet.
+    #[default]
+    Loading,
+    /// The figures of the last answer.
+    Figures,
+    /// `Error`, for this reason.
+    Failing(String),
 }
 
 #[derive(Debug, Clone)]
@@ -128,6 +147,8 @@ struct Running {
     text: Option<ShownText>,
     /// The words of a lyrics widget that broke off and fall away, oldest first.
     pieces: Vec<Piece>,
+    /// What a status tile shows.
+    tile: TileShown,
 }
 
 /// A word that broke off a line and falls away.
@@ -147,6 +168,10 @@ impl Running {
 
     fn is_lyrics(&self) -> bool {
         self.plan.widget.enabled && self.plan.widget.uses_lyrics()
+    }
+
+    fn is_tile(&self) -> bool {
+        self.plan.widget.enabled && self.plan.widget.is_tile()
     }
 }
 
@@ -229,6 +254,8 @@ pub struct Widgets {
     text_problem: Option<String>,
     /// The id of the last word that broke off ([`ShownText::piece`]).
     pieces_made: u64,
+    /// Why status tiles cannot be drawn on this surface (see [`Self::set_tile_problem`]).
+    tile_problem: Option<String>,
 }
 
 impl Default for Widgets {
@@ -241,6 +268,7 @@ impl Default for Widgets {
             segments: Vec::new(),
             text_problem: None,
             pieces_made: 0,
+            tile_problem: None,
         }
     }
 }
@@ -265,17 +293,17 @@ impl Widgets {
             let kept = old.iter().position(|r| {
                 (r.plan.index, r.plan.monitor, r.plan.widget.kind) == (plan.index, plan.monitor, plan.widget.kind)
             });
-            let (trace, text, pieces) = match kept {
+            let (trace, text, pieces, tile) = match kept {
                 Some(i) => {
-                    let Running { mut trace, text, pieces, plan: before } = old.swap_remove(i);
+                    let Running { mut trace, text, pieces, plan: before, tile } = old.swap_remove(i);
                     trace.set_settings(settings);
                     // Falling words keep falling while nothing changed for them.
                     let pieces = if before == *plan { pieces } else { Vec::new() };
-                    (trace, text, pieces)
+                    (trace, text, pieces, tile)
                 }
-                None => (Trace::new(settings), None, Vec::new()),
+                None => (Trace::new(settings), None, Vec::new(), TileShown::Loading),
             };
-            self.running.push(Running { plan: plan.clone(), trace, text, pieces });
+            self.running.push(Running { plan: plan.clone(), trace, text, pieces, tile });
         }
         true
     }
@@ -363,6 +391,36 @@ impl Widgets {
             }
         }
         changed
+    }
+
+    /// Takes the latest results of the tile source for the status (a tile without a result is
+    /// loading).
+    pub fn set_tiles(&mut self, results: &TileResults) {
+        for r in self.running.iter_mut().filter(|r| r.plan.widget.is_tile()) {
+            let result = tessera_homelab::TileQuery::of(&r.plan.widget).and_then(|q| results.get(&q));
+            r.tile = match result.map(|x| &x.data) {
+                None => TileShown::Loading,
+                Some(Ok(_)) => TileShown::Figures,
+                Some(Err(e)) => TileShown::Failing(e.detail.clone()),
+            };
+        }
+    }
+
+    /// Why status tiles cannot be drawn on this surface (`None`: they can); the telemetry
+    /// reports it for every status tile.
+    pub fn set_tile_problem(&mut self, problem: Option<String>) {
+        self.tile_problem = problem;
+    }
+
+    /// Whether the surface has an enabled status tile.
+    #[must_use]
+    pub fn has_tiles(&self) -> bool {
+        self.running.iter().any(Running::is_tile)
+    }
+
+    /// The plans of the widgets (for the status tiles' [`crate::homelab::TileRequest`]s).
+    pub fn plans(&self) -> impl Iterator<Item = &WidgetPlan> {
+        self.running.iter().map(|r| &r.plan)
     }
 
     /// Why the text of lyrics widgets cannot be drawn on this surface (`None`: it can); the
@@ -459,8 +517,15 @@ impl Widgets {
                         capsules.push(Capsule { a: p, b: p, radius: dot, alpha: a });
                     }
                 }
-                // Lyrics are text, drawn from a texture of their own (`texts`).
-                WidgetKind::Lyrics => continue,
+                // Lyrics are text and status tiles pictures, drawn from textures of their own.
+                WidgetKind::Lyrics
+                | WidgetKind::Kubernetes
+                | WidgetKind::Glances
+                | WidgetKind::CrontabUi
+                | WidgetKind::BackupUi
+                | WidgetKind::Gatus
+                | WidgetKind::ArgoCd
+                | WidgetKind::Komodo => continue,
             }
             let mine = &capsules[start..];
             if mine.is_empty() {
@@ -505,9 +570,21 @@ impl Widgets {
                     (WidgetKind::AudioTrace, _) => r.trace.state(),
                     (WidgetKind::Lyrics, Some(t)) if !t.is_blank() => TraceState::Drawing,
                     (WidgetKind::Lyrics, _) => TraceState::Idle,
+                    _ if r.tile == TileShown::Loading => TraceState::Idle,
+                    _ => TraceState::Drawing,
                 },
                 samples: if r.is_trace() { r.trace.len() } else { 0 },
-                problem: if r.is_lyrics() { self.text_problem.clone() } else { None },
+                problem: if r.is_lyrics() {
+                    self.text_problem.clone()
+                } else if r.is_tile() {
+                    self.tile_problem.clone()
+                } else {
+                    None
+                },
+                source_error: match &r.tile {
+                    TileShown::Failing(e) if r.is_tile() => Some(e.clone()),
+                    _ => None,
+                },
             })
             .collect()
     }
