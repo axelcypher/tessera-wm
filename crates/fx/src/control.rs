@@ -389,7 +389,7 @@ pub fn watch_config(files: &[PathBuf], controller: Sender<ControlEvent>) -> Opti
 pub async fn route_request(request: FxRequest, controller: Sender<ControlEvent>) -> Reply {
     match request {
         FxRequest::Subscribe => Reply::Subscribe,
-        FxRequest::Ping => Reply::Response(Response::pong()),
+        FxRequest::Ping => Reply::Response(Response::pong(tessera_common::display_version())),
         other => {
             let (tx, rx) = oneshot::channel();
             if controller.send(ControlEvent::Request(other, tx)).is_err() {

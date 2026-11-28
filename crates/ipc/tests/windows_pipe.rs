@@ -39,7 +39,7 @@ fn start(name: &str, options: ServeOptions, notifications: broadcast::Sender<Not
             options,
             |req: Request, peer: Peer| async move {
                 match req {
-                    Request::Ping => Reply::Response(Response::pong()),
+                    Request::Ping => Reply::Response(Response::pong(env!("CARGO_PKG_VERSION"))),
                     Request::Subscribe => Reply::Subscribe,
                     Request::State => Reply::Response(Response::Text {
                         text: format!("{:?}|{:?}|{:?}", peer.pid, peer.elevated.is_some(), peer.integrity.is_some()),

@@ -724,7 +724,8 @@ fn ipc_commands_queries_and_errors() {
     d.add(1, "a.exe");
     let mut m = env.manager(d);
     m.start();
-    assert!(matches!(ipc(&mut m, Request::Ping), Response::Pong { .. }));
+    let Response::Pong { version, .. } = ipc(&mut m, Request::Ping) else { panic!("expected pong") };
+    assert_eq!(version, tessera_common::display_version());
     let Response::State { state } = ipc(&mut m, Request::State) else { panic!("expected state") };
     assert_eq!(state.monitors.len(), 1);
     assert!(matches!(ipc(&mut m, Request::Query { what: "focused-workspace-index".into() }), Response::Text { .. }));

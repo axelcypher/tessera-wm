@@ -1210,7 +1210,7 @@ impl<P: Platform> Manager<P> {
 
     fn on_ipc(&mut self, call: IpcCall) {
         let response = match call.request {
-            Request::Ping => Response::pong(),
+            Request::Ping => Response::pong(tessera_common::display_version()),
             Request::State => Response::State { state: Box::new(self.wm.snapshot()) },
             Request::Query { what } => match self.wm.query(&what) {
                 Ok(text) => Response::Text { text },

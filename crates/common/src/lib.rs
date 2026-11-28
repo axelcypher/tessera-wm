@@ -118,3 +118,6 @@ mod tests {
         assert_eq!(super::build_number(), parse_build(option_env!("TESSERA_BUILD_NUMBER")));
     }
 }
+
+#[cfg(test)]
+mod review_p7a6;

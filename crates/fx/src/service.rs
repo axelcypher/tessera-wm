@@ -1446,7 +1446,7 @@ impl Service {
             FxRequest::ListDevices => Response::Json { value: devices_json(&info.telemetry) },
             FxRequest::RgbPreview => Response::Json { value: self.rgb_preview(info) },
             FxRequest::Status => Response::Json { value: self.status(info) },
-            FxRequest::Ping => Response::pong(),
+            FxRequest::Ping => Response::pong(tessera_common::display_version()),
             FxRequest::Subscribe => Response::error("subscribe is handled by the IPC transport"),
         };
         let mut outputs = self.emit(Vec::new());

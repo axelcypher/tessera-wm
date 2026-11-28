@@ -88,6 +88,7 @@ abgelegt und begründet die vergebene Note.
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: P7v3-N1 bis N5) | 4 | 9.0 | **bestanden** | [phase-7-attempt-4.md](phase-7-attempt-4.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachprüfung: P7v4-N1/N2) | 5 | 9.2 | **bestanden** | [phase-7-attempt-5.md](phase-7-attempt-5.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachtrag: Buildnummer in der angezeigten Version) | 6 | 8.9 | **bestanden** | [phase-7-attempt-6.md](phase-7-attempt-6.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
 | 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
@@ -635,6 +636,18 @@ abgelegt und begründet die vergebene Note.
   Alle drei in `9ebf1d0` behoben, nachgeprüft in Versuch 5 (9.2; die Einstellungen können beim
   Abmelden oder Herunterfahren nicht hängen bleiben, der Ablauf Ablehnung → Speichern → neuer
   Versuch ist über echte Frames belegt), ohne neue Befunde.
+
+  Nachtrag Versuch 6 (Buildnummer in der angezeigten Version, `a80ce4d`; Anlass: der
+  Auftraggeber sah nach der Installation von 0.6.0.25 nur „0.6.0“) mit 8.9 bestanden. Tray,
+  `--version`, `tesserac update status` und die Seite Updates zeigen `0.6.0 (build 25)`;
+  `UpdateStatus` hat dafür das Feld `build`. Behoben, Nachprüfung in Versuch 7:
+  - P7v6-N1 (Mittel): `pong` meldete die Version ohne Buildnummer, die Titelleiste der
+    Einstellungen und `tesserac ping` zeigten weiter „0.6.0“. Jetzt antworten Daemon und fx mit
+    `display_version()`.
+  - P7v6-N2 (Niedrig): Der Update-Dialog des Trays nennt die Buildnummer.
+  - P7v6-N3 (Niedrig): `build` ist in `docs/ipc.md` beschrieben.
+
+  Die Review-Tests laufen als `crates/common/src/review_p7a6.rs`.
 - **Phase 8:** Versuch 2 mit 8.6 bestanden, Versuch 3 (Korrekturen `682d9c1`) mit 8.7.
   P8v2-M1 (Release-Bedingung), N2 und N3 sind behoben, N1 weitgehend. Die Befunde P8v3-N1 bis
   N6 sind in `7d197cb` behoben, nachgeprüft in Versuch 4 (8.9; `overridden_by` für die
