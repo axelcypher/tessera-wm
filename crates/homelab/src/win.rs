@@ -85,21 +85,28 @@ fn failure(what: &str, e: &windows::core::Error) -> FetchError {
     }
 }
 
-/// The headers of a request as one block, wiped when dropped (values may be secrets).
+/// The headers of a request as one block, wiped when dropped (values may be secrets); the
+/// values are copied into it without a temporary string.
 struct HeaderBlock(Vec<u16>);
 
 impl HeaderBlock {
     fn of(request: &HttpRequest) -> Self {
-        let mut block = Vec::new();
+        // Room for every unit up front: a growing vector would leave copies of the secrets in
+        // the memory it gives back (UTF-16 needs at most one unit per UTF-8 byte).
+        let room = request.headers.iter().map(|(name, value)| name.len() + value.len() + 4).sum();
+        let mut block = Self(Vec::with_capacity(room));
         for (name, value) in &request.headers {
+            block.0.extend(name.encode_utf16());
+            block.0.extend(": ".encode_utf16());
             // A line break in a value would start a new header.
-            let value: String = value.chars().filter(|c| !matches!(c, '\r' | '\n')).collect();
-            block.extend(name.encode_utf16());
-            block.extend(": ".encode_utf16());
-            block.extend(value.encode_utf16());
-            block.extend("\r\n".encode_utf16());
+            block.0.extend(value.chars().filter(|c| !matches!(c, '\r' | '\n')).flat_map(|c| {
+                let mut units = [0u16; 2];
+                let n = c.encode_utf16(&mut units).len();
+                units.into_iter().take(n)
+            }));
+            block.0.extend("\r\n".encode_utf16());
         }
-        Self(block)
+        block
     }
 }
 
@@ -190,10 +197,11 @@ impl Fetch for WinHttp {
         unsafe {
             WinHttpSendRequest(handle.0, (!headers.0.is_empty()).then_some(headers.0.as_slice()), optional, len, len, 0)
         }
-        .map_err(|e| failure(&request.url, &e))?;
+        .map_err(|e| failure("sending the request", &e))?;
         drop(headers);
         // SAFETY: valid request handle.
-        unsafe { WinHttpReceiveResponse(handle.0, std::ptr::null_mut()) }.map_err(|e| failure(&request.url, &e))?;
+        unsafe { WinHttpReceiveResponse(handle.0, std::ptr::null_mut()) }
+            .map_err(|e| failure("receiving the answer", &e))?;
         let mut status = 0u32;
         let mut size = std::mem::size_of::<u32>() as u32;
         let mut index = 0u32;
@@ -208,31 +216,34 @@ impl Fetch for WinHttp {
                 &raw mut index,
             )
         }
-        .map_err(|e| failure(&request.url, &e))?;
-        let body = read_body(&handle, &request.url)?;
+        .map_err(|e| failure("reading the status", &e))?;
+        let body = read_body(&handle)?;
         Ok(HttpResponse { status: u16::try_from(status).unwrap_or(0), body })
     }
 }
 
-fn read_body(request: &Handle, url: &str) -> Result<Vec<u8>, FetchError> {
+/// The answer, at most [`MAX_BODY`] bytes. Errors name the step, never the address (the caller
+/// adds the path of the request).
+fn read_body(request: &Handle) -> Result<Vec<u8>, FetchError> {
     let mut body = Vec::new();
     loop {
         let mut available = 0u32;
         // SAFETY: valid request handle and out pointer.
-        unsafe { WinHttpQueryDataAvailable(request.0, &raw mut available) }.map_err(|e| failure(url, &e))?;
+        unsafe { WinHttpQueryDataAvailable(request.0, &raw mut available) }
+            .map_err(|e| failure("reading the answer", &e))?;
         if available == 0 {
             return Ok(body);
         }
         let start = body.len();
         let len = usize::try_from(available).unwrap_or(usize::MAX);
         if start.saturating_add(len) > MAX_BODY {
-            return Err(FetchError::Other(format!("{url}: the answer is larger than {} MiB", MAX_BODY >> 20)));
+            return Err(FetchError::Other(format!("the answer is larger than {} MiB", MAX_BODY >> 20)));
         }
         body.resize(start + len, 0);
         let mut read = 0u32;
         // SAFETY: `body[start..]` has room for `available` bytes.
         unsafe { WinHttpReadData(request.0, body[start..].as_mut_ptr().cast(), available, &raw mut read) }
-            .map_err(|e| failure(url, &e))?;
+            .map_err(|e| failure("reading the answer", &e))?;
         body.truncate(start + usize::try_from(read).unwrap_or(0));
         if read == 0 {
             return Ok(body);
@@ -267,15 +278,19 @@ fn read_credential(name: &str) -> Result<String, String> {
         return Err(format!("no generic credential '{name}' in the Credential Manager ({})", e.message()));
     }
     // SAFETY: `CredReadW` succeeded, so `credential` is valid until `CredFree`; the blob has
-    // `CredentialBlobSize` bytes (or is null when empty).
+    // `CredentialBlobSize` bytes (or is null when empty) in memory allocated for this call, which
+    // is wiped before it is freed.
     let text = unsafe {
         let c = &*credential;
         let blob = if c.CredentialBlob.is_null() || c.CredentialBlobSize == 0 {
-            &[][..]
+            &mut [][..]
         } else {
-            std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize)
+            std::slice::from_raw_parts_mut(c.CredentialBlob, c.CredentialBlobSize as usize)
         };
         let text = decode_credential(blob);
+        for b in blob.iter_mut() {
+            std::ptr::write_volatile(b, 0);
+        }
         CredFree(credential.cast_const().cast());
         text
     };

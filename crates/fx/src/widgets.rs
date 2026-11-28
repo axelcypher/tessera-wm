@@ -577,7 +577,12 @@ impl Widgets {
                 problem: if r.is_lyrics() {
                     self.text_problem.clone()
                 } else if r.is_tile() {
-                    self.tile_problem.clone()
+                    if tessera_homelab::TileQuery::of(&r.plan.widget).is_none() {
+                        // Not drawn and never fetched; the configuration check says why.
+                        Some("the tile has no usable url".to_owned())
+                    } else {
+                        self.tile_problem.clone()
+                    }
                 } else {
                     None
                 },
@@ -620,6 +625,50 @@ mod tests {
         let (mut capsules, mut draws) = (Vec::new(), Vec::new());
         widgets.draw(&mut capsules, &mut draws);
         (capsules, draws)
+    }
+
+    /// A failing tile reports why in `source_error` (the path and the reason, never the
+    /// address); a tile without a usable url reports that as its problem.
+    #[test]
+    fn tiles_report_their_source() {
+        use tessera_homelab::fetch::{FetchError, HttpRequest, HttpResponse};
+        use tessera_homelab::{Fetch, Secrets, TileQuery, TileResult, fetch_tile};
+
+        struct Down;
+        impl Fetch for Down {
+            fn fetch(&self, request: &HttpRequest) -> Result<HttpResponse, FetchError> {
+                Err(FetchError::Unreachable(format!("{}: the operation timed out", request.url)))
+            }
+        }
+        struct NoSecrets;
+        impl Secrets for NoSecrets {
+            fn read(&self, _: &tessera_config::secret::SecretRef) -> Result<String, String> {
+                Err("none".into())
+            }
+        }
+        let area = [0.0, 0.0, 1920.0, 1080.0];
+        let gatus = plan(0, 0, area, |w| {
+            w.kind = WidgetKind::Gatus;
+            w.url = "https://gatus.example.internal".into();
+        });
+        let broken = plan(1, 0, area, |w| {
+            w.kind = WidgetKind::Gatus;
+            w.url = "https://gatus.example.internal:99999".into();
+        });
+        let q = TileQuery::of(&gatus.widget).unwrap();
+        let e = fetch_tile(&q, &Down, &NoSecrets).unwrap_err();
+        let mut results = TileResults::new();
+        let now = chrono::Utc::now();
+        results.insert(q, TileResult { data: Err(e), at: now, failing_since: Some(now) });
+        let mut widgets = Widgets::default();
+        widgets.sync(&[gatus, broken]);
+        widgets.set_tiles(&results);
+        let t = widgets.telemetry();
+        let source_error = t[0].source_error.clone().unwrap();
+        assert!(!source_error.contains("example.internal"), "{source_error}");
+        assert!(source_error.starts_with("/api/v1/endpoints/statuses") && source_error.contains("timed out"));
+        assert_eq!((t[0].problem.as_deref(), t[1].source_error.as_deref()), (None, None));
+        assert_eq!(t[1].problem.as_deref(), Some("the tile has no usable url"));
     }
 
     #[test]

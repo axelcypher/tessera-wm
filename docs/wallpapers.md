@@ -1303,7 +1303,7 @@ browser.
 # The cluster: CPU, memory and Longhorn storage, nodes that are not ready.
 [[wallpaper.widgets]]
 kind = "kubernetes"
-name = "k3s"                                    # the title of the tile (default: the kind)
+name = "k3s"                                    # the title of the tile (default: see below)
 url = "https://k3s.example.internal:6443"       # the API server
 token = "credman:tessera/k3s"                   # a service account that may read nodes and metrics
 monitors = ["primary"]
@@ -1341,6 +1341,7 @@ The other keys and their defaults:
 
 | Key | Default | Meaning |
 |---|---|---|
+| `name` | Crontab, Backups, Gatus, Argo CD, Komodo; `kubernetes`, `glances`: the first part of the host of `url` (`vm-docker-01`) | The title of the tile. |
 | `link` | the `url` (`kubernetes`, `glances`: none) | The page a click opens; `""` opens nothing. |
 | `refresh` | `15` | Seconds between two requests (5–3600). |
 | `warn_at`, `critical_at` | `85`, `95` | From this load in percent on, bars and values turn yellow or red (`kubernetes`, `glances`, `backup-ui`). |
@@ -1352,14 +1353,18 @@ The other keys and their defaults:
 
 **Credentials.** The configuration never holds a secret, only where it is kept:
 `"credman:<name>"` is a generic credential of the Windows Credential Manager, `"env:<NAME>"` an
-environment variable. Create a credential once in a terminal; `cmdkey` asks for the secret, so
-it does not land in the command history:
+environment variable. Tessera only reads the credentials, at every request. On the author's
+machine, Castellan writes them from Vault into the Credential Manager of the user (generic
+credentials `tessera/k3s`, `tessera/argocd`, `tessera/komodo-key`, `tessera/komodo-secret` and,
+when needed, `tessera/backup-ui`, `tessera/gatus`, `tessera/crontab-ui`, user `tessera`, the
+secret as the password). Without Castellan, create a credential once in a terminal; `cmdkey` asks
+for the secret, so it does not land in the command history:
 
 ```text
 cmdkey /generic:tessera/argocd /user:tessera /pass
 ```
 
-and write `token = "credman:tessera/argocd"`. An address with a user and password in it
+Either way, write `token = "credman:tessera/argocd"`. An address with a user and password in it
 (`https://user:pw@…`) is refused, for `url` and for `link`. Tessera never logs a secret and
 never shows it in an error or in `tesserac fx status`; a request never follows a redirect, so a
 token cannot reach another server.
@@ -1370,8 +1375,12 @@ token cannot reach another server.
 |---|---|---|
 | `kubernetes` | `/api/v1/nodes`, `/apis/metrics.k8s.io/v1beta1/nodes`, the Longhorn nodes | CPU and memory of all nodes, free memory, nodes not ready, free Longhorn space |
 | `glances` | `/api/4/cpu`, `/api/4/mem`, `/api/4/fs` | CPU, memory, the disks |
-| `crontab-ui` | `/api/upcoming` | the next three jobs with their time, red when one failed or was missed |
+| `crontab-ui` | `/api/upcoming?limit=50` | three jobs with their time: those that failed or were missed first (in red, however late they run next), then the next ones, sorted by time |
 | `backup-ui` | `/api/summary` | jobs on schedule of all (like backup-ui: red with an overdue job, yellow with a warning or a job without data), the last success or the overdue jobs, the fullest target, undocumented sources |
+
+backup-ui names the last success as a relative German text (*vor 1 Stunde*). The tile shows it
+as it is with German labels and in English with the same rounding (*1 hour ago*); a time of day
+only when backup-ui sends a real time, never one worked out from the rounded text.
 | `gatus` | `/api/v1/endpoints/statuses` | endpoints up, the names of those down, else the mean response time |
 | `argocd` | `/api/v1/applications` (names, sync and health only) | applications synced and healthy, the names of the others |
 | `komodo` | `POST /read` with `GetStacksSummary` | stacks running, unhealthy and stopped |
@@ -1388,32 +1397,47 @@ Until then the tile says *certificate refused*.
 **What a tile shows when it has no figures.** *loading* until the first answer; when a request
 fails, the reason (*no answer*, *certificate refused*, *access denied*, *HTTP 503*, *unreadable
 answer*, *credential missing*) and since when. The last figures are not kept on the tile while
-the system does not answer, so a stale figure never looks current.
+the system does not answer, so a stale figure never looks current. A tile whose `url` cannot be
+used (no host, a port outside 1–65535, another scheme) is refused by the configuration check and,
+should it reach the service anyway, is neither asked nor drawn.
+
+Colours follow the figure the tile shows: with the default levels a load shown as *85 %* is
+yellow and one shown as *95 %* red, even when the exact value is a little lower.
 
 **Clicks.** The wallpaper lies behind the desktop icons and gets no mouse input of its own, so
 the wallpaper service watches the mouse buttons (Windows raw input) while a tile with a link is
 visible, and only then. A click (pressed and released within 0.6 s, moved at most 4 pixels)
-opens the tile's link when the desktop itself is under the pointer: a window over the tile and
-a desktop icon over the tile keep the click (the icon check asks Explorer through UI
-Automation; nothing runs in Explorer). A double click opens the page once. The page opens in the
-default browser.
+opens the tile's link when the desktop itself is under the pointer both when the button goes
+down and when it comes up: a window over the tile, a menu or a close button that disappears with
+the click, and a desktop icon over the tile keep the click (the icon check asks Explorer through
+UI Automation; nothing runs in Explorer). A double click opens the page once. The page opens in
+the default browser. A tile with `opacity = 0` counts as hidden: it is not drawn and takes no
+clicks.
 
 **Resource use.**
 
 * One source runs in the wallpaper service while at least one enabled tile with a usable `url`
   is planned. It asks every distinct system once per `refresh`, even when several tiles on
   several monitors show it, and pauses with the tiles' monitors (fullscreen, lock screen,
-  battery, covered, `tesserac fx pause`). Requests have a timeout of 10 seconds and answers are
-  read up to 4 MiB.
+  battery, covered, `tesserac fx pause`). Each step of a request (finding the host, connecting,
+  sending, receiving) has a timeout of 10 seconds of its own, so one request can take longer than
+  10 seconds, and `kubernetes` and `glances` ask three times one after the other. Answers are read
+  up to 4 MiB.
 * A tile is laid out and rasterized with Direct2D only when what it shows changes (a new
   answer, a setting, the time it names: once a minute at most) and drawn from its texture
   otherwise; a still wallpaper draws one new frame for a change and nothing in between.
-* While no tile with a link is visible, the mouse is not watched at all.
+* While no tile with a link is visible, the mouse is not watched at all. Only tiles on monitors
+  that are not paused count: a fullscreen game on the tile's monitor stops the watching. A
+  fullscreen game on another monitor does not; then every mouse movement reaches the service as
+  a small message that it reads and drops (no request, no drawing).
 
 **Problems.** `tesserac fx status` lists a tile with its `kind`, `state` = `idle` (no answer
 yet), `drawing`, `paused` or `unavailable` (`problem` says why, for example a missing text
-shader), and `source_error` while its system does not answer (the reason in words, without
-addresses or secrets).
+shader; `the tile has no usable url` for a tile that is neither asked nor drawn), and
+`source_error` while its system does not answer: the path that failed and the reason in words,
+for example `/api/v1/endpoints/statuses?page=1&pageSize=1: receiving the answer: The operation
+timed out`, never the address of the
+system or a secret (the full address is in the service log at debug level).
 
 ## Commands and configuration
 

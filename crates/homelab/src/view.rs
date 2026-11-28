@@ -6,7 +6,7 @@
 //! bottom. Bars and percent values turn yellow from `warn_at` and red from `critical_at` on;
 //! counts of things that are not fine (overdue, down, unhealthy) are yellow or red themselves.
 
-use chrono::{DateTime, Datelike, Local, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, Utc};
 
 use crate::data::{Apps, Backups, Cluster, Endpoints, Host, Job, Stacks, Storage, TileData};
 
@@ -114,9 +114,11 @@ impl Default for Levels {
 }
 
 impl Levels {
-    /// The tone of a load in percent.
+    /// The tone of a load in percent, rounded to whole percent like the tile shows it (84.6 %
+    /// reads "85 %" and is yellow from `warn_at = 85` on).
     #[must_use]
     pub fn tone(&self, percent: f64) -> Tone {
+        let percent = percent.round();
         if percent >= self.critical_at {
             Tone::Critical
         } else if percent >= self.warn_at {
@@ -259,6 +261,26 @@ pub fn when(at: DateTime<Utc>, now: DateTime<Utc>, lang: Lang) -> String {
     }
 }
 
+/// How long ago, in English and in the unit it was given in (`3 hours ago`, `2 days ago`).
+fn ago_en(d: Duration) -> String {
+    const UNITS: [(&str, i64); 7] = [
+        ("year", 365 * 86_400),
+        ("month", 30 * 86_400),
+        ("week", 7 * 86_400),
+        ("day", 86_400),
+        ("hour", 3_600),
+        ("minute", 60),
+        ("second", 1),
+    ];
+    let s = d.num_seconds().max(0);
+    if s == 0 {
+        return "just now".to_owned();
+    }
+    let (unit, len) = UNITS.iter().find(|(_, len)| s % len == 0).copied().unwrap_or(("second", 1));
+    let n = s / len;
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
 /// `x/y`.
 fn of(x: u32, y: u32) -> String {
     format!("{x}/{y}")
@@ -347,7 +369,10 @@ fn backups_view(
         left.push(Metric::new(b.overdue.to_string(), w.overdue, Tone::Critical).same_tone());
     } else if let Some(t) = b.last_success {
         left.push(Metric::new(when(t, now, lang), w.last_ok, Tone::Normal));
+    } else if let (Some(d), Lang::En) = (b.last_success_ago, lang) {
+        left.push(Metric::new(ago_en(d), w.last_ok, Tone::Normal));
     } else if let Some(text) = &b.last_success_text {
+        // backup-ui's own words ("vor 3 Stunden"), as precise as it gives them.
         left.push(Metric::new(text.clone(), w.last_ok, Tone::Normal));
     }
     let mut right = Vec::new();
@@ -508,9 +533,27 @@ mod tests {
     }
 
     #[test]
+    fn the_last_backup_is_named_as_backup_ui_names_it() {
+        let b = crate::data::backups("{\"ok\":3,\"lastSuccess\":\"vor 2 Tagen\"}".as_bytes()).unwrap();
+        let now = Utc::now();
+        let shown = |lang| {
+            let (_, columns) = backups_view(&b, now, Levels::default(), lang);
+            columns[0][1].value.clone()
+        };
+        assert_eq!(shown(Lang::De), "vor 2 Tagen", "no clock time made up from it");
+        assert_eq!(shown(Lang::En), "2 days ago");
+        assert_eq!(ago_en(Duration::hours(1)), "1 hour ago");
+        assert_eq!(ago_en(Duration::minutes(90)), "90 minutes ago");
+        assert_eq!(ago_en(Duration::zero()), "just now");
+    }
+
+    #[test]
     fn levels_colour_bars() {
         let l = Levels::default();
-        assert_eq!((l.tone(84.9), l.tone(85.0), l.tone(95.0)), (Tone::Normal, Tone::Warn, Tone::Critical));
+        assert_eq!((l.tone(84.4), l.tone(85.0), l.tone(95.0)), (Tone::Normal, Tone::Warn, Tone::Critical));
+        // As shown: 84.6 % reads "85 %" and is yellow, 94.5 % reads "95 %" and is red.
+        assert_eq!((percent(84.6, Lang::De).as_str(), l.tone(84.6)), ("85 %", Tone::Warn));
+        assert_eq!((percent(94.5, Lang::De).as_str(), l.tone(94.5)), ("95 %", Tone::Critical));
         let h = Host {
             cpu_percent: Some(97.0),
             mem_percent: Some(86.0),

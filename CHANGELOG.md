@@ -25,6 +25,8 @@ such as `-rc.1`.
   `anchor`, `scale`, `language`, `longhorn` and `mounts`. Secrets are only referenced
   (`"credman:<name>"`, `"env:<NAME>"`). Going back to 0.5.0 with a tile in the user file: 0.5.0
   does not know the kind and runs without the user file.
+* `[[wallpaper.widgets]]`: at most 32 widgets instead of 16. Going back to 0.5.0 with more than
+  16: 0.5.0 refuses the list and runs without the user file.
 
 ### Added
 

@@ -832,7 +832,7 @@ impl WallpaperWidget {
             None if self.kind.links_to_url() => self.url.trim(),
             None => "",
         };
-        (is_web_address(link) && !has_userinfo(link)).then(|| link.to_owned())
+        WebTarget::of(link).is_some().then(|| link.to_owned())
     }
 
     /// `position`, or the default of the kind.
@@ -942,6 +942,68 @@ pub fn url_host(url: &str) -> &str {
 pub fn has_userinfo(url: &str) -> bool {
     let rest = url.trim().split_once("://").map_or(url, |(_, r)| r);
     rest.split(['/', '?', '#']).next().is_some_and(|authority| authority.contains('@'))
+}
+
+/// Where a request to an `http://` or `https://` address goes: the address split for the
+/// transport of the status tiles. The configuration check and the transport use the same split,
+/// so an address the check accepts is one the tile can ask.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebTarget {
+    /// `https`.
+    pub secure: bool,
+    /// The host name or IP address (an IPv6 address without its brackets).
+    pub host: String,
+    /// The port (the scheme's default if the address has none).
+    pub port: u16,
+    /// Path and query, starting with `/`.
+    pub object: String,
+}
+
+impl WebTarget {
+    /// Splits an `http://` or `https://` address; `None` for another scheme, no host, a port
+    /// that is not 1–65535, credentials in the address (`user:password@`), a bare IPv6 address
+    /// or white space.
+    #[must_use]
+    pub fn of(url: &str) -> Option<Self> {
+        let url = url.trim();
+        if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return None;
+        }
+        let (scheme, rest) = url.split_once("://")?;
+        let secure = match scheme.to_ascii_lowercase().as_str() {
+            "https" => true,
+            "http" => false,
+            _ => return None,
+        };
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, tail) = rest.split_at(end);
+        if authority.contains('@') {
+            return None;
+        }
+        let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+            let (host, after) = v6.split_once(']')?;
+            if !after.is_empty() && !after.starts_with(':') {
+                return None;
+            }
+            (host, after.strip_prefix(':'))
+        } else {
+            match authority.rsplit_once(':') {
+                Some((h, p)) => (h, Some(p)),
+                None => (authority, None),
+            }
+        };
+        let port = match port {
+            Some(p) => p.parse().ok().filter(|&p| p != 0)?,
+            None if secure => 443,
+            None => 80,
+        };
+        if host.is_empty() || host.contains(':') && !authority.starts_with('[') {
+            return None;
+        }
+        let tail = tail.split('#').next().unwrap_or_default();
+        let object = if tail.starts_with('/') { tail.to_owned() } else { format!("/{tail}") };
+        Some(Self { secure, host: host.to_owned(), port, object })
+    }
 }
 
 /// Whether `text` is an `http://` or `https://` address with a host.

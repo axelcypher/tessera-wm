@@ -82,6 +82,7 @@ pub fn sample(kind: WidgetKind, now: DateTime<Utc>) -> Option<TileData> {
             overdue: 0,
             nodata: 0,
             last_success: Some(now - Duration::hours(3)),
+            last_success_ago: None,
             last_success_text: None,
             fullest_percent: Some(72.0),
             fullest_name: Some("NAS".to_owned()),

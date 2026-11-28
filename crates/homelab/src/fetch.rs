@@ -9,7 +9,7 @@
 use std::fmt;
 
 use tessera_config::secret::SecretRef;
-use tessera_config::widget::{WallpaperWidget, WidgetKind, is_web_address};
+use tessera_config::widget::{WallpaperWidget, WidgetKind};
 
 use crate::data::{self, ParseError, TileData};
 use crate::view::Lang;
@@ -44,7 +44,7 @@ impl TileQuery {
     #[must_use]
     pub fn of(w: &WallpaperWidget) -> Option<Self> {
         // An address with credentials in it (`user:pw@`) is refused: it would reach logs.
-        if !w.is_tile() || !is_web_address(&w.url) || Target::of(&w.url).is_none() {
+        if !w.is_tile() || Target::of(&w.url).is_none() {
             return None;
         }
         let (lo, hi) = tessera_config::widget::REFRESH_RANGE;
@@ -69,58 +69,9 @@ impl TileQuery {
     }
 }
 
-/// Where a request goes: an address split for the transport.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Target {
-    /// `https`.
-    pub secure: bool,
-    /// The host name or IP address (an IPv6 address without its brackets).
-    pub host: String,
-    /// The port (the scheme's default if the address has none).
-    pub port: u16,
-    /// Path and query, starting with `/`.
-    pub object: String,
-}
-
-impl Target {
-    /// Splits an `http://` or `https://` address; `None` for another scheme, no host, a bad port
-    /// or credentials in the address.
-    #[must_use]
-    pub fn of(url: &str) -> Option<Self> {
-        let url = url.trim();
-        let (scheme, rest) = url.split_once("://")?;
-        let secure = match scheme.to_ascii_lowercase().as_str() {
-            "https" => true,
-            "http" => false,
-            _ => return None,
-        };
-        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        let (authority, tail) = rest.split_at(end);
-        if authority.contains('@') {
-            return None;
-        }
-        let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
-            let (host, after) = v6.split_once(']')?;
-            (host, after.strip_prefix(':'))
-        } else {
-            match authority.rsplit_once(':') {
-                Some((h, p)) => (h, Some(p)),
-                None => (authority, None),
-            }
-        };
-        let port = match port {
-            Some(p) => p.parse().ok().filter(|&p| p != 0)?,
-            None if secure => 443,
-            None => 80,
-        };
-        if host.is_empty() || host.contains(':') && !authority.starts_with('[') {
-            return None;
-        }
-        let tail = tail.split('#').next().unwrap_or_default();
-        let object = if tail.starts_with('/') { tail.to_owned() } else { format!("/{tail}") };
-        Some(Self { secure, host: host.to_owned(), port, object })
-    }
-}
+/// Where a request goes: an address split for the transport (the same split as the
+/// configuration check, [`tessera_config::widget::WebTarget`]).
+pub use tessera_config::widget::WebTarget as Target;
 
 /// The HTTP method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +93,59 @@ pub struct HttpRequest {
     pub headers: Vec<(&'static str, String)>,
     /// The body of a `POST` (JSON).
     pub body: Option<String>,
+}
+
+// Header values may be secrets: they are wiped with the request.
+impl Drop for HttpRequest {
+    fn drop(&mut self) {
+        for (_, value) in &mut self.headers {
+            wipe(value);
+        }
+    }
+}
+
+/// Overwrites the bytes of `s` with zeros and empties it, so that a secret leaves no copy in
+/// the memory it gives back.
+pub(crate) fn wipe(s: &mut String) {
+    // SAFETY: zero bytes are valid UTF-8, so the string stays valid; the writes are volatile so
+    // that they are not left out as dead stores.
+    unsafe {
+        for b in s.as_bytes_mut() {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
+    s.clear();
+}
+
+/// A secret read for a request, wiped when dropped.
+struct SecretText(String);
+
+impl Drop for SecretText {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+
+/// The headers of a tile's requests, wiped when dropped (also on an early return).
+struct Headers(Vec<(&'static str, String)>);
+
+impl Headers {
+    /// Adds a header whose value is `parts` joined, built without reallocating (no stray copy).
+    fn push(&mut self, name: &'static str, parts: &[&str]) {
+        let mut value = String::with_capacity(parts.iter().map(|p| p.len()).sum());
+        for p in parts {
+            value.push_str(p);
+        }
+        self.0.push((name, value));
+    }
+}
+
+impl Drop for Headers {
+    fn drop(&mut self) {
+        for (_, value) in &mut self.0 {
+            wipe(value);
+        }
+    }
 }
 
 // Header values may be secrets: only their names are shown.
@@ -201,11 +205,16 @@ pub trait Secrets: Send + Sync {
 #[must_use]
 pub fn decode_credential(blob: &[u8]) -> Option<String> {
     let utf16 = |blob: &[u8]| {
-        let units: Vec<u16> = blob.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        String::from_utf16(&units).ok()
+        let mut units: Vec<u16> = blob.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let text = String::from_utf16(&units).ok();
+        for unit in &mut units {
+            // SAFETY: a valid, aligned element of the vector; volatile so the wipe stays.
+            unsafe { std::ptr::write_volatile(unit, 0) };
+        }
+        text
     };
     let even = blob.len().is_multiple_of(2);
-    let text = if even && !blob.is_empty() && blob.iter().skip(1).step_by(2).all(|&b| b == 0) {
+    let mut text = if even && !blob.is_empty() && blob.iter().skip(1).step_by(2).all(|&b| b == 0) {
         utf16(blob)
     } else if let Ok(text) = std::str::from_utf8(blob) {
         Some(text.to_owned())
@@ -214,7 +223,8 @@ pub fn decode_credential(blob: &[u8]) -> Option<String> {
     } else {
         None
     }?;
-    Some(text.trim_end_matches('\0').to_owned())
+    text.truncate(text.trim_end_matches('\0').len());
+    Some(text)
 }
 
 /// What went wrong with a tile.
@@ -294,29 +304,32 @@ pub fn base64(input: &[u8]) -> String {
     out
 }
 
-fn secret(secrets: &dyn Secrets, r: &SecretRef, key: &str) -> Result<String, TileError> {
-    secrets.read(r).map_err(|e| TileError::new(ErrorKind::Credential, format!("{key}: {e}")))
+fn secret(secrets: &dyn Secrets, r: &SecretRef, key: &str) -> Result<SecretText, TileError> {
+    secrets.read(r).map(SecretText).map_err(|e| TileError::new(ErrorKind::Credential, format!("{key}: {e}")))
 }
 
 /// The headers that authenticate requests to this system.
-fn auth_headers(q: &TileQuery, secrets: &dyn Secrets) -> Result<Vec<(&'static str, String)>, TileError> {
-    let mut headers = vec![("Accept", "application/json".to_owned())];
+fn auth_headers(q: &TileQuery, secrets: &dyn Secrets) -> Result<Headers, TileError> {
+    let mut headers = Headers(Vec::new());
+    headers.push("Accept", &["application/json"]);
     if let Some(token) = &q.token {
         let t = secret(secrets, token, "token")?;
-        headers.push(("Authorization", format!("Bearer {}", t.trim())));
+        headers.push("Authorization", &["Bearer ", t.0.trim()]);
     } else if let Some(password) = &q.password
         && !q.username.is_empty()
     {
         let p = secret(secrets, password, "password")?;
-        headers.push(("Authorization", format!("Basic {}", base64(format!("{}:{p}", q.username).as_bytes()))));
+        let pair = SecretText([q.username.as_str(), ":", &p.0].concat());
+        let encoded = SecretText(base64(pair.0.as_bytes()));
+        headers.push("Authorization", &["Basic ", &encoded.0]);
     }
     if q.kind == WidgetKind::Komodo {
         let missing = || TileError::new(ErrorKind::Credential, "komodo needs api_key and api_secret");
         let key = secret(secrets, q.api_key.as_ref().ok_or_else(missing)?, "api_key")?;
         let value = secret(secrets, q.api_secret.as_ref().ok_or_else(missing)?, "api_secret")?;
-        headers.push(("X-Api-Key", key.trim().to_owned()));
-        headers.push(("X-Api-Secret", value.trim().to_owned()));
-        headers.push(("Content-Type", "application/json".to_owned()));
+        headers.push("X-Api-Key", &[key.0.trim()]);
+        headers.push("X-Api-Secret", &[value.0.trim()]);
+        headers.push("Content-Type", &["application/json"]);
     }
     Ok(headers)
 }
@@ -333,7 +346,9 @@ pub fn paths(q: &TileQuery) -> Vec<(&'static str, bool)> {
             p
         }
         WidgetKind::Glances => vec![("/api/4/cpu", true), ("/api/4/mem", true), ("/api/4/fs", true)],
-        WidgetKind::CrontabUi => vec![("/api/upcoming", true)],
+        // Every planned job (crontab-ui's limit), so that one that failed is found even when
+        // three others run before it.
+        WidgetKind::CrontabUi => vec![("/api/upcoming?limit=50", true)],
         WidgetKind::BackupUi => vec![("/api/summary", true)],
         // One result per endpoint is enough (the last one).
         WidgetKind::Gatus => vec![("/api/v1/endpoints/statuses?page=1&pageSize=1", true)],
@@ -364,16 +379,31 @@ fn send(
         headers: headers.to_vec(),
         body: komodo.then(|| KOMODO_BODY.to_owned()),
     };
-    let response = fetch.fetch(&request).map_err(|e| match e {
-        FetchError::Unreachable(d) => TileError::new(ErrorKind::Unreachable, d),
-        FetchError::Certificate(d) => TileError::new(ErrorKind::Certificate, d),
-        FetchError::Other(d) => TileError::new(ErrorKind::Unreachable, d),
+    let response = fetch.fetch(&request).map_err(|e| {
+        let (kind, detail) = match e {
+            FetchError::Unreachable(d) | FetchError::Other(d) => (ErrorKind::Unreachable, d),
+            FetchError::Certificate(d) => (ErrorKind::Certificate, d),
+        };
+        tracing::debug!(url = %request.url, "request failed: {detail}");
+        TileError::new(kind, format!("{path}: {}", without_address(&detail, &request.url, &q.url)))
     })?;
     match response.status {
         200..=299 => Ok(response.body),
         code @ (401 | 403) => Err(TileError::new(ErrorKind::Refused, format!("{path}: HTTP {code}"))),
         code => Err(TileError::new(ErrorKind::Http(code), format!("{path}: HTTP {code}"))),
     }
+}
+
+/// `detail` without the address of the system: the status shows the path of the request and the
+/// reason, never the host (internal names) or the query of the configured address.
+fn without_address(detail: &str, request_url: &str, url: &str) -> String {
+    let mut d = detail.replace(request_url, "").replace(url.trim(), "");
+    if let Some(t) = Target::of(url)
+        && !t.host.is_empty()
+    {
+        d = d.replace(&t.host, "the server");
+    }
+    d.trim_start_matches([':', ' ']).trim().to_owned()
 }
 
 /// Fetches and reads the figures of a tile.
@@ -385,7 +415,7 @@ pub fn fetch_tile(q: &TileQuery, fetch: &dyn Fetch, secrets: &dyn Secrets) -> Re
     let headers = auth_headers(q, secrets)?;
     let mut bodies: Vec<Option<Vec<u8>>> = Vec::new();
     for (path, required) in paths(q) {
-        match send(q, fetch, &headers, path) {
+        match send(q, fetch, &headers.0, path) {
             Ok(body) => bodies.push(Some(body)),
             Err(e) if required => return Err(e),
             Err(e) => {
@@ -464,6 +494,32 @@ pub(crate) mod tests {
         TileQuery::of(&w).unwrap()
     }
 
+    /// A transport that fails naming the address, as WinHTTP's messages may.
+    struct Down;
+
+    impl Fetch for Down {
+        fn fetch(&self, request: &HttpRequest) -> Result<HttpResponse, FetchError> {
+            Err(FetchError::Unreachable(format!("{}: timeout talking to sys.example.internal", request.url)))
+        }
+    }
+
+    #[test]
+    fn errors_name_the_path_never_the_address() {
+        let q = query(WidgetKind::Gatus, |w| w.url = "https://sys.example.internal:8443/gatus".into());
+        let e = fetch_tile(&q, &Down, &FakeSecrets).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Unreachable);
+        assert!(!e.detail.contains("example.internal") && !e.detail.contains("8443"), "{}", e.detail);
+        assert!(e.detail.starts_with("/api/v1/endpoints/statuses"), "the path of the request: {}", e.detail);
+        assert!(e.detail.contains("timeout"), "the reason: {}", e.detail);
+        // HTTP errors name the path too.
+        let q = query(WidgetKind::Komodo, |w| {
+            w.api_key = Some(SecretRef::CredMan("k".into()));
+            w.api_secret = Some(SecretRef::CredMan("s".into()));
+        });
+        let fetch = FakeFetch::with(&[("https://sys.example.internal/read", 401, "")]);
+        assert_eq!(fetch_tile(&q, &fetch, &FakeSecrets).unwrap_err().detail, "/read: HTTP 401");
+    }
+
     #[test]
     fn addresses_are_split() {
         let t = Target::of("https://k3s.example.internal:6443/api/v1/nodes?x=1#f").unwrap();
@@ -481,9 +537,18 @@ pub(crate) mod tests {
         let t = Target::of("https://[fd00::1]:8443/x").unwrap();
         assert_eq!((t.host.as_str(), t.port, t.object.as_str()), ("fd00::1", 8443, "/x"));
         assert_eq!(Target::of("https://h.example.internal").unwrap().port, 443);
-        for bad in
-            ["ftp://h", "https://", "https://h:0/", "https://h:99999/", "https://u:p@h/", "https://a:b:c/", "h/x"]
-        {
+        for bad in [
+            "ftp://h",
+            "https://",
+            "https://h:0/",
+            "https://h:99999/",
+            "https://h:abc/",
+            "https://u:p@h/",
+            "https://a:b:c/",
+        ] {
+            assert!(Target::of(bad).is_none(), "{bad}");
+        }
+        for bad in ["h/x", "https://[fd00::1]x/", "https://h.example.internal/a b"] {
             assert!(Target::of(bad).is_none(), "{bad}");
         }
         // Credentials in the address: no query, so they never reach a log.

@@ -389,9 +389,12 @@ The description of the subpage names them.
 * **Settings of a status tile** in two groups. *Tile*: position, anchor, size (on top of the
   monitor's scaling), colour of the card, opacity, language of the labels and, for the cluster,
   the host and the backups, the levels for yellow and red. *Source*: the address, the page a
-  click opens (empty: the address, or nothing for the cluster and the host), the interval, and
-  the credentials as references (`credman:<name>` or `env:<NAME>`, with a help on `cmdkey`): the
-  token, or user and password, and for Komodo the API key and secret; then **Longhorn** for the
+  click opens (empty: the address, or nothing for the cluster and the host; **Open nothing** for
+  no page), the interval, and
+  the credentials as references (`credman:<name>` or `env:<NAME>`; the help names Castellan,
+  which writes them from Vault, and `cmdkey` without it): the
+  token, or user and password, and for Komodo the API key and secret (an emptied field removes
+  its key); then **Longhorn** for the
   cluster and the disks (`mounts`) for the host.
 * **Settings of a lyrics widget** in two groups. *Text*: the position (x and y like the dot of a
   trace; unset they show the default, the lower centre), the alignment (the lines start at the

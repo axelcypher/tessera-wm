@@ -61,14 +61,16 @@ pub struct TileRequest {
 }
 
 impl TileRequest {
-    /// The tile of `plan` for the latest results (`None`: not a tile, or disabled).
+    /// The tile of `plan` for the latest results (`None`: not a tile, disabled, fully
+    /// transparent, or without a usable `url`, so that nothing would ever be fetched for it).
     #[must_use]
     pub fn of(plan: &WidgetPlan, results: &TileResults, now: DateTime<Utc>) -> Option<Self> {
         let w = &plan.widget;
-        if !w.enabled || !w.is_tile() {
+        // An opacity that is not a number counts as 1 (see `look_of`).
+        if !w.enabled || !w.is_tile() || (w.opacity.is_finite() && w.opacity <= 0.0) {
             return None;
         }
-        let result = TileQuery::of(w).and_then(|q| results.get(&q));
+        let result = results.get(&TileQuery::of(w)?);
         let layout = tile_layout(w, result, plan.scale, now);
         let at = place(plan.area, w.position(), w.anchor.fraction(), layout.size);
         Some(Self { layout, at, link: w.tile_link() })
@@ -80,7 +82,7 @@ impl TileRequest {
         [self.at[0], self.at[1], self.layout.size[0], self.layout.size[1]]
     }
 
-    /// Whether anything of it is visible (a fully transparent tile is not drawn).
+    /// Whether it has an area (a fully transparent tile has no request at all, see [`Self::of`]).
     #[must_use]
     pub fn visible(&self) -> bool {
         self.layout.size[0] >= 1.0 && self.layout.size[1] >= 1.0
@@ -235,5 +237,15 @@ mod tests {
         let lyrics = plan(|w| w.kind = WidgetKind::Lyrics);
         let off = plan(|w| w.enabled = false);
         assert!(tile_requests(&[lyrics, off], &results, now).is_empty());
+        // Nothing is drawn (nor clicked) for a fully transparent tile, or for one without a
+        // usable address: it would say "loading" for ever.
+        for p in [
+            plan(|w| w.opacity = 0.0),
+            plan(|w| w.url = "https://gatus.example.internal:99999".into()),
+            plan(|w| w.url = "gatus".into()),
+        ] {
+            assert!(TileRequest::of(&p, &results, now).is_none(), "{:?}", p.widget);
+        }
+        assert!(TileRequest::of(&plan(|w| w.opacity = f32::NAN), &results, now).is_some(), "NaN counts as 1");
     }
 }

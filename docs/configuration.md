@@ -1505,7 +1505,7 @@ Each `[[wallpaper.scenes.<name>.layers]]` entry:
 
 ### [[wallpaper.widgets]]
 
-Widgets drawn over the wallpaper (at most 16). `kind` says what a widget shows; the keys marked
+Widgets drawn over the wallpaper (at most 32). `kind` says what a widget shows; the keys marked
 *audio-trace*, *lyrics* or *tile* belong to that kind (the configuration check warns about keys of
 another kind). See [wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monitor) for
 how the trace behaves, [wallpapers.md](wallpapers.md#widgets-lyrics) for the lyrics and
@@ -1529,7 +1529,7 @@ font_size = 32
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `kind` | `"audio-trace"`, `"lyrics"` or a tile kind | `"audio-trace"` | What the widget shows: `audio-trace`, a dot that draws a line jumping with the music; `lyrics`, the current line of the playing song, word by word as it is sung; `kubernetes`, `glances`, `crontab-ui`, `backup-ui`, `gatus`, `argocd` or `komodo`, a status tile of that system. |
-| `name` | string | `""` | A name for the status and the settings app. |
+| `name` | string | `""` | A name for the status and the settings app; *tile*: the title of the tile (empty: Crontab, Backups, Gatus, Argo CD or Komodo, for `kubernetes` and `glances` the first part of the host of `url`). |
 | `enabled` | bool | `true` | Show the widget. |
 | `monitors` | list of index, `"primary"` or name | `[]` | The monitors that show it, matched like `bar.monitors`; empty = every monitor. |
 | `position` | `[x, y]` | per kind | Where the widget sits, as fractions of the monitor (each −0.5–1.5). *audio-trace*: the dot (default `[0.75, 0.5]`); *lyrics*: the anchor of the text (default `[0.5, 0.82]`, see `align`); *tile*: the point named by `anchor` (default `[0.02, 0.05]`). |

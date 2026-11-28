@@ -33,8 +33,9 @@ const LANGUAGE_CHOICES: [(&str, &str); 3] =
 
 /// The help on secret references.
 const REFERENCE_HELP: &str = "A reference, never the secret itself: credman:<name> for a generic credential of \
-     the Windows Credential Manager (for credman:tessera/gatus, create it with `cmdkey /generic:tessera/gatus \
-     /user:tessera /pass`, which asks for the secret), or env:<NAME> for an environment variable.";
+     the Windows Credential Manager, or env:<NAME> for an environment variable. Castellan writes the tessera/… \
+     credentials from Vault; without it, create one with `cmdkey /generic:tessera/gatus /user:tessera /pass`, \
+     which asks for the secret. An empty field removes the key.";
 
 /// An address to show as the example of a kind.
 const fn example_url(kind: WidgetKind) -> &'static str {
@@ -186,8 +187,30 @@ fn secret_row(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, key: &str, label: 
     let p = path.key(key);
     let current = ctx.value(&p).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
     widgets::row_with_help(ui, ctx, &p, label, Some(help), Some(REFERENCE_HELP), |ui, ctx| {
-        widgets::edit_string(ui, ctx, &p, &current, hint);
+        edit_optional(ui, ctx, &p, &current, hint);
     });
+}
+
+/// A text field whose key is removed when it is emptied (an empty secret reference or link
+/// would mean something else than "not set").
+fn edit_optional(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, current: &str, hint: &str) {
+    let mut v = current.to_owned();
+    let unset = widgets::is_unset(ctx, p);
+    let mut edit = widgets::field(&mut v).hint_text(widgets::unset_text(hint)).desired_width(260.0);
+    if unset {
+        edit = edit.text_color(crate::ui::theme::palette().unset);
+    }
+    let resp = ui.add(edit);
+    if resp.changed() {
+        if v.trim().is_empty() {
+            ctx.reset(p);
+        } else {
+            ctx.set(p, toml::Value::String(v));
+        }
+    }
+    if resp.lost_focus() {
+        ctx.doc.end_edit();
+    }
 }
 
 /// The settings of a status tile: where and how it shows, and where its figures come from.
@@ -267,15 +290,40 @@ pub(super) fn tile_settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &
                 |ui, ctx| widgets::edit_string(ui, ctx, &p, &w.url, example_url(kind)),
             );
             let p = path.key("link");
-            let default = if kind.links_to_url() { "empty: opens the address" } else { "empty: opens nothing" };
+            let never = w.link.as_deref().is_some_and(|l| l.trim().is_empty());
+            let default = if never {
+                "nothing"
+            } else if kind.links_to_url() {
+                "empty: the address"
+            } else {
+                "empty: nothing"
+            };
             widgets::row_with_help(
                 ui,
                 ctx,
                 &p,
                 "Opens",
                 Some("The page a click on the tile opens."),
-                Some("Unset: the address for systems with a web interface. \"\" opens nothing."),
-                |ui, ctx| widgets::edit_string(ui, ctx, &p, w.link.as_deref().unwrap_or_default(), default),
+                Some(
+                    "Empty: the address for systems with a web interface, nothing for the others. Open nothing \
+                      writes link = \"\".",
+                ),
+                |ui, ctx| {
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(!never, |ui| {
+                            edit_optional(ui, ctx, &p, w.link.as_deref().unwrap_or_default(), default);
+                        });
+                        let mut off = never;
+                        if widgets::checkbox(ui, &mut off, "Open nothing").changed() {
+                            if off {
+                                ctx.set(&p, toml::Value::String(String::new()));
+                            } else {
+                                ctx.reset(&p);
+                            }
+                            ctx.doc.end_edit();
+                        }
+                    });
+                },
             );
             let p = path.key("refresh");
             widgets::row(ui, ctx, &p, "Every", Some("Seconds between two requests."), |ui, ctx| {
@@ -356,7 +404,7 @@ mod tests {
     use super::super::editor;
     use super::*;
     use crate::ui::test_support::{doc, render, shows};
-    use crate::ui::widgets::{Live, UiState};
+    use crate::ui::widgets::{Ctx, Live, UiState};
 
     /// The editor of a status tile shows its preview with example figures and the settings of
     /// its kind; a secret is shown as the reference the file holds.
@@ -385,6 +433,73 @@ mod tests {
             assert!(shows(&texts, text), "{text}: {texts:?}");
         }
         assert!(!shows(&texts, "API key"), "{texts:?}");
+    }
+
+    /// Emptying a secret reference removes the key: `token = ""` would read as a secret written
+    /// into the file. "Open nothing" writes `link = ""`.
+    #[test]
+    fn emptied_fields_remove_their_key() {
+        let mut d = doc("[[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"https://gatus.example.internal\"\n\
+                         token = \"credman:tessera/gatus\"\n");
+        let token = KeyPath::parse("wallpaper.widgets[0].token");
+        let mut state = UiState::default();
+        state.widget_editor.selected = Some(0);
+        let c = egui::Context::default();
+        crate::ui::theme::install(&c);
+        let frame =
+            |c: &egui::Context, events: Vec<egui::Event>, d: &mut crate::document::Document, state: &mut UiState| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 4000.0))),
+                    events,
+                    ..egui::RawInput::default()
+                };
+                let live = Live::default();
+                let out = c.run(input, |c| {
+                    egui::CentralPanel::default().show(c, |ui| {
+                        let mut ctx = Ctx { doc: &mut *d, state: &mut *state, live: &live };
+                        editor(ui, &mut ctx);
+                    });
+                });
+                crate::ui::test_support::drawn_texts(&out).into_iter().map(|(t, _, r)| (t, r)).collect::<Vec<_>>()
+            };
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = frame(&c, Vec::new(), &mut d, &mut state);
+        }
+        let at = |texts: &[(String, egui::Rect)], text: &str| {
+            texts
+                .iter()
+                .find(|(t, _)| t == text)
+                .map(|(_, r)| r.center())
+                .unwrap_or_else(|| panic!("{text}: {texts:?}"))
+        };
+        // Select the reference and delete it.
+        for events in crate::ui::test_support::click(at(&texts, "credman:tessera/gatus")) {
+            frame(&c, events, &mut d, &mut state);
+        }
+        let select_all = egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        let delete = egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&c, vec![select_all, delete], &mut d, &mut state);
+        texts = frame(&c, Vec::new(), &mut d, &mut state);
+        assert_eq!(d.user_value(&token), None, "the key is removed, not set to \"\"");
+        // Open nothing.
+        for events in crate::ui::test_support::click(at(&texts, "Open nothing")) {
+            frame(&c, events, &mut d, &mut state);
+        }
+        let link = d.user_value(&KeyPath::parse("wallpaper.widgets[0].link")).cloned();
+        assert_eq!(link, Some(toml::Value::String(String::new())));
     }
 
     #[test]

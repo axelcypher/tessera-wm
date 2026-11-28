@@ -3,18 +3,22 @@
 //! The wallpaper windows lie behind the desktop icons and never receive mouse input, so the UI
 //! thread watches the mouse buttons with raw input (`RIDEV_INPUTSINK`: also while another window
 //! has the focus), but only while a tile with a link is drawn ([`TileHits`], published by the
-//! render thread, only from surfaces that are not paused, so a fullscreen game is not watched).
+//! render thread, only from surfaces that are not paused: a fullscreen game on the tile's monitor
+//! pauses it and stops the watch; one on another monitor does not, and its mouse movements then
+//! reach the UI thread as well).
 //! A press and release of the primary button within [`crate::homelab::CLICK_TIME`] and
 //! [`crate::homelab::CLICK_SLOP`] pixels is a click. It opens the link of the tile under the pointer when
 //!
-//! * the window under the pointer belongs to the desktop (`Progman` or `WorkerW`): a window
-//!   over the tile takes the click itself, and
+//! * the window under the pointer belongs to the desktop (`Progman` or `WorkerW`) when the
+//!   button goes down and when it goes up: a window over the tile takes the click itself, also
+//!   one that the click closes (a close button, a menu entry, a flyout), and
 //! * no desktop icon is under the pointer (UI Automation: not a list item), so a click on an
 //!   icon over a tile stays a click on the icon, and
 //! * the same link was not opened within [`REOPEN_AFTER`] (a double click opens it once).
 //!
-//! Raw input brings every movement of the mouse as well; each costs the UI thread a few
-//! microseconds, and none arrives while no tile with a link is visible.
+//! Raw input brings every movement of the mouse as well; each costs the UI thread one
+//! `GetRawInputData` (a movement without a button needs nothing more), and none arrives while no
+//! tile with a link is visible.
 //!
 //! The icon check and `ShellExecuteW` run on a short-lived thread (`fx-tile-click`): both talk to
 //! Explorer and may take a moment, and the UI thread must never block. Nothing is injected into
@@ -97,6 +101,10 @@ pub(crate) fn primary_button(lparam: LPARAM) -> Option<Button> {
     }
     // SAFETY: the header says this is mouse input, so `mouse` is the valid field.
     let flags = u32::from(unsafe { input.data.mouse.Anonymous.Anonymous.usButtonFlags });
+    if flags == 0 {
+        // A movement: the common case, answered without another call.
+        return None;
+    }
     // SAFETY: plain query.
     let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
     let (down, up) = if swapped {
@@ -149,7 +157,11 @@ impl ClickWatch {
     pub(crate) fn button(&mut self, button: Button, hits: &TileHits) {
         let now = Instant::now();
         match button {
-            Button::Down => self.down = cursor().map(|p| (p, now)),
+            // Only a press on a tile, on the desktop, can start a click: a window that the click
+            // closes is gone when the button goes up.
+            Button::Down => {
+                self.down = cursor().filter(|&p| hits.link_at(p).is_some() && desktop_at(p)).map(|p| (p, now));
+            }
             Button::Up => {
                 let Some((down, at)) = self.down.take() else { return };
                 let Some(up) = cursor() else { return };

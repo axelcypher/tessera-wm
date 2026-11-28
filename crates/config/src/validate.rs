@@ -1414,10 +1414,14 @@ fn wallpaper_widgets(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
     }
 }
 
-/// Whether an address carries `user:password@` before its host.
+/// The message for a status tile address with a bad port or host.
+const NOT_USABLE: &str = "is not a usable address: it needs a host and, if it names a port, one from 1 to 65535";
+
 /// The keys of a status tile (`kubernetes`, `glances`, …) in `[[wallpaper.widgets]]`.
 fn status_tile(c: &mut Checker, base: &str, x: &crate::widget::WallpaperWidget) {
-    use crate::widget::{LEVEL_RANGE, REFRESH_RANGE, TILE_SCALE_RANGE, WidgetKind, has_userinfo, is_web_address};
+    use crate::widget::{
+        LEVEL_RANGE, REFRESH_RANGE, TILE_SCALE_RANGE, WebTarget, WidgetKind, has_userinfo, is_web_address,
+    };
     let f = |v: f32| f64::from(v);
     let kind = x.kind.as_str();
     if x.url.trim().is_empty() {
@@ -1427,6 +1431,8 @@ fn status_tile(c: &mut Checker, base: &str, x: &crate::widget::WallpaperWidget) 
     } else if has_userinfo(&x.url) {
         // The address shows up in the status and the log.
         c.error(format!("{base}.url"), "put credentials into username and password (or token), not into the address");
+    } else if WebTarget::of(&x.url).is_none() {
+        c.error(format!("{base}.url"), NOT_USABLE);
     }
     if let Some(link) = &x.link
         && !link.trim().is_empty()
@@ -1435,6 +1441,8 @@ fn status_tile(c: &mut Checker, base: &str, x: &crate::widget::WallpaperWidget) 
             c.error(format!("{base}.link"), "must be an http:// or https:// address (or \"\" for none)");
         } else if has_userinfo(link) {
             c.error(format!("{base}.link"), "must not carry credentials (user:password@)");
+        } else if WebTarget::of(link).is_none() {
+            c.error(format!("{base}.link"), NOT_USABLE);
         }
     }
     let secrets =
@@ -2408,7 +2416,9 @@ icon_size = 64"
         let bad = "[[wallpaper.widgets]]\nkind = \"komodo\"\napi_key = \"s3cr3t-value\"\nlink = \"ftp://x\"\n\
                    url = \"https://user:pw@komodo.example.internal\"\nrefresh = 1\nwarn_at = 0\nscale = 9\nmounts = [\" \"]\n\
                    [[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"gatus.example.internal\"\n\
-                   link = \"https://u:p@gatus.example.internal\"\n";
+                   link = \"https://u:p@gatus.example.internal\"\n\
+                   [[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"https://gatus.example.internal:99999\"\n\
+                   link = \"https://gatus.example.internal:abc/\"\n";
         let e = errors(bad);
         for key in [
             "[0].link: must be",
@@ -2421,10 +2431,13 @@ icon_size = 64"
             "[0].mounts[0]: must name",
             "[1].url: must be an http",
             "[1].link: must not carry credentials",
+            // The check splits an address like the transport: a port it cannot use is an error.
+            "[2].url: is not a usable address",
+            "[2].link: is not a usable address",
         ] {
             assert!(e.iter().any(|x| x.contains(&format!("wallpaper.widgets{key}"))), "{key}: {e:?}");
         }
-        assert_eq!(e.len(), 10, "{e:?}");
+        assert_eq!(e.len(), 12, "{e:?}");
         assert!(!e.iter().any(|x| x.contains("s3cr3t")), "the secret is never quoted: {e:?}");
         let w = warnings(
             "[[wallpaper.widgets]]\nkind = \"kubernetes\"\nurl = \"http://k.example.internal\"\nusername = \"u\"\n\

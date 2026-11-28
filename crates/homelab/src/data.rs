@@ -109,10 +109,13 @@ pub struct Backups {
     pub overdue: u32,
     /// Jobs without data.
     pub nodata: u32,
-    /// The last successful backup.
+    /// The last successful backup, when the answer gives its time.
     pub last_success: Option<DateTime<Utc>>,
-    /// The last successful backup as backup-ui words it, when it gives no time that can be read
-    /// (shown as it is).
+    /// How long before the answer the last success was, read from backup-ui's relative text
+    /// ("vor 3 Stunden": 3 hours), in the unit of the text.
+    pub last_success_ago: Option<Duration>,
+    /// The last successful backup as backup-ui words it ("vor 3 Stunden"), when the answer gives
+    /// no time; shown as it is in German.
     pub last_success_text: Option<String>,
     /// How full the fullest target is, percent.
     pub fullest_percent: Option<f64>,
@@ -459,8 +462,10 @@ pub fn host(cpu: &[u8], mem: &[u8], fs: &[u8], mounts: &[String]) -> Result<Host
     Ok(Host { cpu_percent: number(cpu.get("total")), mem_percent, mem_free: free, disks })
 }
 
-/// The next jobs from crontab-ui `/api/upcoming` (`{"jobs": [...]}` or the list itself), the
-/// soonest first, at most `max`.
+/// The jobs a crontab-ui tile lists from `/api/upcoming` (`{"jobs": [...]}` or the list itself),
+/// at most `max`, the soonest first: every job that failed or was missed (`health` `failed` or
+/// `missed`) comes before the others, so that it shows red even when other jobs run sooner;
+/// the remaining places go to the next jobs.
 ///
 /// # Errors
 ///
@@ -487,8 +492,12 @@ pub fn jobs(body: &[u8], max: usize) -> Result<Vec<Job>, ParseError> {
         })
         .collect();
     // Keep the order of the answer among jobs without a time.
-    jobs.sort_by_key(|j| j.at.map_or(i64::MAX, |t| t.timestamp_millis()));
+    let soonest = |j: &Job| j.at.map_or(i64::MAX, |t| t.timestamp_millis());
+    jobs.sort_by_key(soonest);
+    // Jobs with a problem first (stable: by time among them), then the next ones; shown by time.
+    jobs.sort_by_key(|j| !j.problem);
     jobs.truncate(max);
+    jobs.sort_by_key(soonest);
     Ok(jobs)
 }
 
@@ -561,8 +570,8 @@ fn fullest(v: Option<&Value>) -> (Option<f64>, Option<String>) {
 }
 
 /// The summary of backup-ui `/api/summary`. `lastSuccess` is a German relative time
-/// ("vor 3 Stunden"), turned into a time with `generatedAt`; a time it gives directly is taken
-/// as well.
+/// ("vor 3 Stunden"), kept as text and as a duration in its own unit (no clock time is made up
+/// from it); a time it gives directly is taken as such.
 ///
 /// # Errors
 ///
@@ -572,10 +581,9 @@ pub fn backups(body: &[u8]) -> Result<Backups, ParseError> {
     if !v.is_object() {
         return Err(ParseError("backup-ui: the answer is not an object".to_owned()));
     }
-    let generated = time(v.get("generatedAt"));
     let last = v.get("lastSuccess");
-    let last_text = last.and_then(Value::as_str).filter(|t| !is_blank(t));
-    let last_success = time(last).or_else(|| Some(generated? - ago(last_text?)?));
+    let last_success = time(last);
+    let last_text = last.and_then(Value::as_str).filter(|t| !is_blank(t) && last_success.is_none());
     let (fullest_percent, fullest_name) = fullest(v.get("storageFullest"));
     Ok(Backups {
         ok: count(v.get("ok")),
@@ -583,7 +591,8 @@ pub fn backups(body: &[u8]) -> Result<Backups, ParseError> {
         overdue: count(v.get("overdue")),
         nodata: count(v.get("nodata").or_else(|| v.get("noData"))),
         last_success,
-        last_success_text: if last_success.is_none() { last_text.map(|t| t.trim().to_owned()) } else { None },
+        last_success_ago: last_text.and_then(ago),
+        last_success_text: last_text.map(|t| t.trim().to_owned()),
         fullest_percent,
         fullest_name,
         undocumented: count(v.get("undocumented")),
@@ -735,6 +744,19 @@ mod tests {
         assert_eq!(j[0].at.unwrap().to_rfc3339(), "2026-11-28T15:30:00+00:00");
         assert_eq!(jobs(br#"[{"name":"x","at":1796000000000}]"#, 3).unwrap()[0].at.unwrap().timestamp(), 1_796_000_000);
         assert!(jobs(br#"{"x":1}"#, 3).is_err());
+        // A failed nightly job after three hourly ones still shows, in its place by time.
+        let body = br#"{"jobs":[
+            {"name":"hourly-a","at":"2026-11-28T16:00:00Z","health":"ok"},
+            {"name":"hourly-b","at":"2026-11-28T16:05:00Z","health":"ok"},
+            {"name":"hourly-c","at":"2026-11-28T16:10:00Z","health":"running"},
+            {"name":"nightly-backup","at":"2026-11-29T03:00:00Z","health":"failed"},
+            {"name":"weekly","at":"2026-11-30T03:00:00Z","health":"missed"}]}"#;
+        let names: Vec<_> = jobs(body, 3).unwrap().into_iter().map(|j| (j.name, j.problem)).collect();
+        assert_eq!(
+            names,
+            [("hourly-a".into(), false), ("nightly-backup".into(), true), ("weekly".into(), true)],
+            "problems first, then the next job; shown by time"
+        );
     }
 
     #[test]
@@ -748,16 +770,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!((b.on_schedule(), b.total(), b.undocumented), (50, 79, 3), "im Plan 50/79");
-        assert_eq!(b.last_success.unwrap().to_rfc3339(), "2026-11-28T14:30:00+00:00");
+        // The relative text stays what it is: no clock time is made up from generatedAt.
+        assert_eq!(b.last_success, None);
         assert_eq!(
-            (b.fullest_percent, b.fullest_name.as_deref(), b.last_success_text),
-            (Some(93.0), Some("NAS ds218j"), None)
+            (b.last_success_ago, b.last_success_text.as_deref()),
+            (Some(Duration::hours(1)), Some("vor 1 Stunde"))
         );
+        assert_eq!((b.fullest_percent, b.fullest_name.as_deref()), (Some(93.0), Some("NAS ds218j")));
         // Never, and no time to count from.
         let b = backups("{\"lastSuccess\":\"–\",\"storageFullest\":\"–\"}".as_bytes()).unwrap();
         assert_eq!((b.last_success, b.last_success_text, b.fullest_percent, b.fullest_name), (None, None, None, None));
-        let b = backups("{\"lastSuccess\":\"vor 2 Tagen\"}".as_bytes()).unwrap();
-        assert_eq!((b.last_success, b.last_success_text.as_deref()), (None, Some("vor 2 Tagen")));
+        assert_eq!(b.last_success_ago, None);
+        let b = backups("{\"lastSuccess\":\"irgendwann\"}".as_bytes()).unwrap();
+        assert_eq!((b.last_success_ago, b.last_success_text.as_deref()), (None, Some("irgendwann")));
         // Other shapes.
         let b = backups(
             br#"{"ok":12,"warning":["a","b"],"overdue":1,"nodata":0,"lastSuccess":"2026-11-28T03:12:00Z",

@@ -109,6 +109,7 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v9-N1 bis N5) | 10 | 9.2 | **bestanden** | [phase-9-attempt-10.md](phase-9-attempt-10.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: letztes Wort bricht ab) | 11 | 8.9 | **bestanden** | [phase-9-attempt-11.md](phase-9-attempt-11.md) |
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v11-N1 bis N3) | 12 | 9.1 | **bestanden** | [phase-9-attempt-12.md](phase-9-attempt-12.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: Homelab-Statuskacheln) | 13 | 8.4 | nicht bestanden | [phase-9-attempt-13.md](phase-9-attempt-13.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
@@ -139,8 +140,21 @@ abgelegt und begründet die vergebene Note.
 | 15 – App-Regeln (Nachprüfung: P15v4-M1, P15v4-N1) | 5 | 9.35 | **bestanden** | [phase-15-attempt-5.md](phase-15-attempt-5.md) |
 | 15 – App-Regeln (Nachtrag: App-Gruppen) | 6 | 9.1 | **bestanden** | [phase-15-attempt-6.md](phase-15-attempt-6.md) |
 
-## Offene Punkte (Stand 15.11.2026)
+## Offene Punkte (Stand 28.11.2026)
 
+- **Phase 9, Nachtrag Homelab-Statuskacheln (Versuch 13):** Sieben Kacheln (`kubernetes`,
+  `glances`, `crontab-ui`, `backup-ui`, `gatus`, `argocd`, `komodo`) als freie Wallpaper-Widgets,
+  mit 8.4 nicht bestanden. Danach behoben: P9v13-N1 (mittel: `source_error` nannte die Adresse;
+  jetzt Pfad und Grund), P9v13-N2 (mittel: eine fehlgeschlagene Aufgabe nach den nächsten drei war
+  unsichtbar; jetzt stehen Probleme vorn), P9v13-N3 (eine Adresse, die der Transport nicht
+  zerlegen kann, ist ein Fehler der Prüfung; die Kachel wird nicht gezeichnet), N4 (Farbe nach dem
+  gerundeten Wert), N5 (backup-ui-Zeit als Text statt erfundener Uhrzeit), N6 (ein geleertes Feld
+  entfernt den Schlüssel; „Open nothing“ für keinen Link), N7 (Doku: 32 Widgets, Standardtitel,
+  Zeitlimit je Schritt), N8 (Desktop-Prüfung auch beim Drücken), N9 (Header und Secret werden
+  gelöscht), N10 (Kommentar und Doku zu Vollbild auf einem anderen Monitor), N11 (`opacity = 0`
+  zählt als unsichtbar). Die Review-Tests sind als `crates/fx/src/review_p9a13.rs` übernommen und
+  prüfen jetzt die Korrekturen. Nachprüfung in Versuch 14 steht aus. Am echten Bildschirm und
+  gegen die echten Systeme nicht geprüft.
 - **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
   (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
   8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in

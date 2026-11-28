@@ -199,7 +199,8 @@ waren dort noch nicht installiert.
   - [ ] ein lokal gebautes MSI über einem CI-Build derselben Version (Dateiversionsregeln).
 
   Bis das geprüft ist, Tessera vor dem Upgrade stoppen.
-- [ ] **Homelab-Statuskacheln:** je Kachel `url` und Zugang eintragen (`cmdkey /generic:tessera/…
+- [ ] **Homelab-Statuskacheln:** je Kachel `url` eintragen; die Zugänge `tessera/…` legt Castellan
+  aus Vault in der Anmeldeinformationsverwaltung ab (ohne Castellan: `cmdkey /generic:tessera/…
   /user:tessera /pass`), k3s-CA in „Vertrauenswürdige Stammzertifizierungsstellen“ des Benutzers.
   Zeigen alle sieben Kacheln Werte (alle 15 s neu), gelb ab 85 %, rot ab 95 %? Öffnet ein Klick
   die App, aber nicht bei einem Fenster oder Desktop-Icon über der Kachel, und bei Doppelklick
