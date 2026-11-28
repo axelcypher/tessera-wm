@@ -30,9 +30,13 @@ use crate::document::Document;
 use crate::keypath::KeyPath;
 use crate::raw_text::RawText;
 use crate::schema::Schema;
-use crate::session_end::{SessionEnd, restart_arguments};
+use crate::session_end::SessionEnd;
+#[cfg(windows)]
+use crate::session_end::restart_arguments;
 use crate::storage::{DiskState, Fingerprint};
-use tessera_common::end_session::{EndSession, restart_command_line};
+use tessera_common::end_session::EndSession;
+#[cfg(windows)]
+use tessera_common::end_session::restart_command_line;
 
 fn doc(text: &str) -> Document {
     let disk = DiskState {
