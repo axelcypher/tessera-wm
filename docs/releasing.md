@@ -62,6 +62,15 @@ check.
 The build number comes from the environment variable `TESSERA_BUILD_NUMBER`
 (`crates/build` for the file version, `tessera-common` for the text); local builds have 0.
 
+### Test builds
+
+Every test build that is handed out gets a version of its own: before building it, raise the
+patch version in `Cargo.toml` (`0.6.0` → `0.6.1` → `0.6.2` …, then `cargo check --workspace`
+for `Cargo.lock`) and commit that on the branch the build comes from. A version that was built
+and handed out once is never built again, so the tray, the settings app and the installer always
+show which build runs. The changelog keeps collecting under *Unreleased*; a release takes the
+version `Cargo.toml` has then (or raises it once more).
+
 ## Code signing
 
 The release is **not signed** yet. `packaging/sign.ps1` signs the executables (before they go

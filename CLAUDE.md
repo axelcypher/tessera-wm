@@ -29,6 +29,10 @@ brauchen keine Abnahme.
   frühere Branch `claude/windows-window-manager-multimonitor-c4z0gh` wird nicht mehr genutzt).
   Releases entstehen durch ein Versions-Tag auf `main`.
 - **Entwicklung:** auf dem Branch `dev`. Nichts direkt in den Release-Kanal pushen.
+- **Testbuilds:** Jeder Testbuild bekommt eine eigene, sichtbare Version. Vor dem Bauen wird die
+  Patch-Version in `Cargo.toml` angehoben (0.6.1, 0.6.2 …) und auf dem Branch des Builds
+  committet; eine schon gebaute Version wird nie erneut gebaut (Vorgabe vom 28.11.2026, siehe
+  `docs/releasing.md`).
 - **Übernahme:** Erst wenn der Review bestanden ist, wird ein Pull Request von `dev` in den
   Release-Kanal geöffnet. Gemergt wird er vom Auftraggeber.
 - **Links auf Dateien im Repository** nutzen `HEAD` statt eines Branch-Namens, z. B.

@@ -3170,7 +3170,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-bar"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -3190,11 +3190,11 @@ dependencies = [
 
 [[package]]
 name = "tessera-build"
-version = "0.6.0"
+version = "0.6.1"
 
 [[package]]
 name = "tessera-cli"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3210,7 +3210,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-common"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
  "tessera-config",
@@ -3224,7 +3224,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-config"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "notify",
@@ -3244,7 +3244,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "proptest",
  "regex",
@@ -3259,7 +3259,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-daemon"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "clap",
  "crossbeam-channel",
@@ -3282,7 +3282,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-fx"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -3307,7 +3307,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-homelab"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -3319,7 +3319,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-ipc"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3333,7 +3333,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-lyrics"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "crossbeam-channel",
  "serde_json",
@@ -3346,7 +3346,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-rgb"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3359,7 +3359,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-settings"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "ab_glyph",
  "chrono",
