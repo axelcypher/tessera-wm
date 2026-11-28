@@ -111,8 +111,9 @@ fn drawn<'a>(plan: &'a WidgetPlan, results: &'a TileResults) -> Option<(&'a Wall
 }
 
 /// The tiles of a surface's widgets. Like the tiles of the homepage's info bar they are all as
-/// tall as the tallest one: each centres its figures in the tallest body, so that every rule on
-/// the surface has the same length and the names line up.
+/// tall as the tallest one: each centres its figures in the tallest body (shared at 100 %, each
+/// tile scales it), so that at the same `scale` every rule on the surface has the same length and
+/// the names line up.
 #[must_use]
 pub fn tile_requests(plans: &[WidgetPlan], results: &TileResults, now: DateTime<Utc>) -> Vec<TileRequest> {
     let body =

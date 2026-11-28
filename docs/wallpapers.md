@@ -1301,15 +1301,16 @@ browser.
 
 **Look.** A tile looks like a group of the info bar, straight on the wallpaper with no card
 behind it: the icon of the system on the left, the figures in columns of two to four rows (a
-value, a grey tag at the right such as the mount or *synced*, and a thin bar under figures with a
-share), and the name centred below. Columns are 104 pixels wide; between two columns of a tile
+value, a grey tag at the right such as the mount or *synced*, and a thin bar under figures with
+a share), and the name centred below. Columns are 104 pixels wide; between two columns of a tile
 runs a thin line as high as the figures. As on the homepage, the tiles of a monitor (of all
 monitors when one wallpaper spans them) are all as tall as the tallest one (a host with three
-disks: three rows) and centre their figures in that height, so every line on the monitor has the same length and the names line up; with two rows a
-tile is 78 pixels tall at 1.0. The preview in the settings app shows a tile on its own, at its
-own height. `crontab-ui` lists its jobs in one wider column (time, then name). Without an answer
-from Longhorn, `kubernetes` says *no data* in yellow there. Bars and values turn yellow or red at `warn_at` and `critical_at`; names of
-what is down or failed are red.
+disks: three rows) and centre their figures in that height, so every line on the monitor has the
+same length (at the same `scale`) and the names line up; with two rows a tile is 78 pixels tall
+at 1.0. The preview in the settings app shows a tile on its own, at its own height. `crontab-ui`
+lists its jobs in one wider column (time, then name). Without an answer from Longhorn,
+`kubernetes` says *no data* in yellow there. Bars and values turn yellow or red at `warn_at` and
+`critical_at`; names of what is down or failed are red.
 
 ```toml
 # The cluster: CPU, memory and Longhorn storage, nodes that are not ready.

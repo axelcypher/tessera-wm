@@ -112,6 +112,7 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Nachtrag: Homelab-Statuskacheln) | 13 | 8.4 | nicht bestanden | [phase-9-attempt-13.md](phase-9-attempt-13.md) |
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v13-N1 bis N11) | 14 | 8.9 | **bestanden** | [phase-9-attempt-14.md](phase-9-attempt-14.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: Kacheln wie die Info-Leiste der Homepage, ohne Karte) | 15 | 8.9 | **bestanden** | [phase-9-attempt-15.md](phase-9-attempt-15.md) |
+| 9 – Wallpaper-Widgets (Nachprüfung P9v15-N1 bis N5; Nachtrag: Striche so hoch wie der Inhalt, Kacheln eines Monitors gleich hoch) | 16 | 9.0 | **bestanden** | [phase-9-attempt-16.md](phase-9-attempt-16.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
@@ -169,8 +170,14 @@ abgelegt und begründet die vergebene Note.
   wegfallen; Trennstrich nicht auf ganzen Pixeln; Vorschau mit dunkler Schrift kaum sichtbar;
   englische Wochentage zu breit für die Zeitspalte; Doku „two or three rows“ und Höhe der
   Crontab-Liste) danach behoben, nicht nachgeprüft; die Tests sind als
-  `crates/fx/src/review_p9a15.rs` übernommen und prüfen die Korrekturen. Der Direct2D-Renderer
-  ist nur gebaut, nicht am echten Bildschirm geprüft.
+  `crates/fx/src/review_p9a15.rs` übernommen und prüfen die Korrekturen. In Versuch 16 mit 9.0
+  nachgeprüft, alle Befunde behoben. Versuch 16 prüft auch den Nachtrag nach Homelabs Änderung
+  der Info-Leiste (gitops-homelab #129): jeder Strich so hoch wie der Körper, die Kacheln einer
+  Oberfläche teilen die Körperhöhe der höchsten. P9v16-N1 und N2 (niedrig: Doku „gleich lang“
+  ohne „bei gleicher `scale`“; veraltete Kommentare zu `BODY` und `MAX_BODY`, zwei lange
+  Doku-Zeilen) danach behoben, nicht nachgeprüft; die Tests sind als
+  `crates/fx/src/review_p9a16.rs` übernommen. Der Direct2D-Renderer ist nur gebaut, nicht am
+  echten Bildschirm geprüft.
 - **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
   (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
   8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in

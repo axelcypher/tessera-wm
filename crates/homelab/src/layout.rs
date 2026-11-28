@@ -7,8 +7,8 @@
 //! A second column is set off by a thin rule as high as the body. As on the homepage (whose tiles
 //! all stretch to the tallest one), the tiles of one surface share the height of their body
 //! ([`body_of`], [`layout_in`]): the tallest content (three disks: three rows) sets it, the others
-//! centre their figures in it. So every rule on a monitor has the same length and the names line
-//! up. The body is at least two rows high. Rules lie on whole pixels.
+//! centre their figures in it. So every rule on a monitor has the same length (at the same
+//! `scale`) and the names line up. The body is at least two rows high. Rules lie on whole pixels.
 //!
 //! Sizes are given at 100 % and multiplied by `scale` (the monitor's DPI scale times the widget's
 //! `scale`). Colours come from the widget's `color` (the text; default `#e2e8f0`, the info bar's
@@ -50,7 +50,7 @@ const TAG_GAP: f32 = 8.0;
 const MINI: f32 = 12.0;
 /// Space between the body and the name.
 const NAME_GAP: f32 = 4.0;
-/// The body is at least two rows high; the rules between columns are that high.
+/// The body is at least two rows high.
 const BODY: f32 = 2.0 * ROW + ROW_GAP;
 /// The highest body a shared height can ask for (ten rows).
 const MAX_BODY: f32 = 10.0 * ROW + 9.0 * ROW_GAP;
@@ -274,7 +274,7 @@ pub fn layout_in(view: &TileView, look: &Look, body: f32) -> TileLayout {
     let o = if look.opacity.is_finite() { look.opacity.clamp(0.0, 1.0) } else { 1.0 };
     let pal = Palette::of(look.color, o);
     let full = if view.list { LIST } else { COLUMN };
-    // At most a screen's height, so that a wrong value cannot make a huge texture.
+    // At most ten rows, so that a wrong value cannot make a huge texture.
     let body = if body.is_finite() { body.clamp(0.0, MAX_BODY) } else { 0.0 }.max(body_of(view));
     let width = ICON + view.columns.len().max(1) as f32 * (GAP + full);
     let height = PAD_Y + body + NAME_GAP + LINE + PAD_Y;
