@@ -31,6 +31,15 @@ such as `-rc.1`.
 
 * Settings: more space between the window's edges and the page, the page tabs, the icon of the
   title bar and the status line (20 px instead of 14 px).
+* Releases and test builds: every push to `dev` builds a test build (zip, MSI and checksums with
+  the build number in their names, e.g. `Tessera-0.6.0.712-windows-x64.msi`; on helen copied
+  to the build folder), and a push to `main` builds, tags and publishes the release of a new
+  version by itself; a tag pushed by hand and the dry run still work. The build number, the
+  fourth field of the file and MSI version, is now the number of commits (a release has the
+  number of the test build of the same code) instead of the run number of the workflow. A pull
+  request into `main` gets a release check (from `dev`, version greater than every tag and not
+  tagged yet, changelog section present). The rule for when and with which version a release
+  is made is in [docs/releasing.md](docs/releasing.md#when-to-release).
 
 ### Fixed
 

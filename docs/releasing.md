@@ -5,40 +5,144 @@ them in [installation.md](installation.md).
 
 ## Branches
 
-* **`main`** is the default branch and the release channel. Every release is a tag `v<version>`
-  on a commit of `main`. Nothing is pushed to `main` directly.
-* **`dev`** is the development branch. It reaches `main` through a pull request `dev` → `main`
-  once the changes passed their review; the owner of the repository merges it.
-* Dependabot opens its update pull requests against `dev` (`.github/dependabot.yml`).
+* **`main`** is the default branch and the release channel. Every commit of `main` is a release
+  with the tag `v<version>`. `main` takes changes only through the release pull request from
+  `dev`, merged as a **merge commit** (never squash or rebase, or the histories of the two
+  branches drift apart). Nothing is pushed to `main` directly.
+* **`dev`** is the development branch. Every feature, fix and Dependabot pull request goes to
+  `dev` (`.github/dependabot.yml`); nothing is pushed to `dev` directly either.
+* Pull requests are merged once their review has a passing grade and CI is green (automerge:
+  the session that made the change merges it, or GitHub's auto-merge once it is enabled for the
+  repository). This includes the release pull request `dev` → `main`: Claude opens and merges
+  it by the [release rule](#when-to-release); the owner of the repository no longer merges it.
 
-The CI workflow (`.github/workflows/ci.yml`) runs on every push to `main` and `dev` and on
-every pull request, also on one from a branch of this repository: the pull request `dev` →
-`main` is checked as merged into `main`, with all jobs.
+The CI workflow (`.github/workflows/ci.yml`) runs on every push to `main` and `dev`, on every
+pull request, also on one from a branch of this repository (the pull request `dev` → `main` is
+checked as merged into `main`, with all jobs), and when started by hand. For a pull request into
+`main` its job *Release check* also checks the release: the pull request comes from `dev`, the
+version in `Cargo.toml` is valid and followed by `Cargo.lock`, it is greater than the greatest
+tag `v*` (semantic versioning, prereleases included) and not tagged yet, and `CHANGELOG.md` has
+its section `## [<version>]`. For every other run the job is skipped.
+
+## Build numbers
+
+`dev` carries the version of the last release or of the last test builds; test builds do not
+change it, and a release always raises it ([below](#which-version)). Builds of one version
+differ in the build number N, the fourth field of the file version and the MSI version (see
+[Version numbers](#version-numbers)):
+
+* N is the number of commits, `git rev-list --count <commit>` (the workflows check out the whole
+  history, `fetch-depth: 0`).
+* For a test build, `<commit>` is `HEAD`.
+* For a release on `main`, `<commit>` is `HEAD^2` when `HEAD` is a merge commit (the commit of
+  `dev` the release was merged from), otherwise `HEAD`. A release therefore has the number of
+  the test build of the same code, and later test builds have greater numbers. The same holds
+  for a tag pushed by hand and a dry run on `main`.
+* Local builds without `TESSERA_BUILD_NUMBER` have 0. A script that builds test builds locally
+  uses the same count (`git rev-list --count HEAD`), not a counter of its own.
+* N has to fit the fourth field of a file version (at most 65535); the workflows stop otherwise.
+
+`.github/scripts/release.sh` computes version and build number for the workflows and holds the
+release checks of CI and of the release workflow.
+
+The updater compares versions only (`X.Y.Z[-rc.N]`), never build numbers: a test build
+`0.6.0` with any build number is not offered the release `0.6.0` (the same version), but it is
+offered the next one. Test builds themselves are never offered by the updater.
+
+## Test builds
+
+Every push to `dev` builds a test build (`.github/workflows/testbuild.yml`), and the workflow
+*Testbuild* can be started by hand on any branch (*Actions → Testbuild → Run workflow*). It
+builds the programs with the build number, checks their version resources and packs the same
+files as a release (`.github/workflows/package.yml`, shared with the release workflow), with
+the version and the build number in their names, so that they can lie side by side in one flat
+folder:
+
+* `Tessera-<version>.<N>-windows-x64.zip`, e.g. `Tessera-0.6.0.712-windows-x64.zip`
+* `Tessera-<version>.<N>-windows-x64.msi`
+* `Tessera-<version>.<N>-SHA256SUMS.txt`
+
+They are kept as an artifact of the run for 14 days. When the job runs on helen (a self-hosted
+runner, `vars.CI_RUNNER` = `helen`), it also copies them into the build folder, the repository
+variable `TESTBUILD_DIR` (default `F:\Repositories\Builds`); if that folder does not exist, the
+run only notes it. The tests are not run again (CI tests the same commit), and nothing built is
+started. Test builds are never published.
+
+## When to release
+
+Claude decides by this rule, without asking the owner of the repository.
+
+**Prerequisites** (all of them):
+
+* CI on `dev` is green, and every change since the last release has its review with a grade.
+* A test build of the current state of `dev` is in the build folder, and the owner has no open
+  objection to it.
+* No half-finished feature is on `dev` (otherwise wait, or make it switchable).
+
+**Occasion** (at least one):
+
+* A bug reported by the owner is fixed and confirmed in the test build: patch release at once.
+* A security vulnerability is fixed: patch release at once.
+* A feature is complete on `dev` and confirmed in the test build.
+* Unreleased changes have been on `dev` for at least 7 days (collective release).
+
+"Confirmed" means: the owner explicitly approved the test build, or 48 hours have passed since
+the notice of the test build without an objection.
+
+### Which version
+
+* Patch (`X.Y.Z+1`): bug fixes, small improvements without new settings, dependency updates.
+* Minor (`X.Y+1.0`): new features, new settings or configuration keys, changed behaviour.
+* Major: only by decision of the owner.
+* Prerelease `X.Y.Z-rc.N` before a risky release (updater, installer, data migration): it is
+  offered only on the update channel `prerelease`; the final `X.Y.Z` follows after confirmation.
+* A release always raises the version. A version that was released already, or that test builds
+  carried before the version pull request, is never released again (`0.6.0`, for example, was
+  carried by test builds: the next release is greater).
 
 ## Making a release
 
-1. On `dev`: set the version in `Cargo.toml` (`[workspace.package] version`, e.g. `0.2.0` or
-   `0.2.0-rc.1`), run `cargo check --workspace` so that `Cargo.lock` follows, and turn the
-   *Unreleased* section of `CHANGELOG.md` into the section of the version.
-2. Optional dry run: start the workflow *Release* manually on `dev` (*Actions → Release → Run
-   workflow*). It builds and tests everything and keeps the zip, the MSI and the checksums as an
-   artifact of the run, without publishing anything.
-3. Open the pull request `dev` → `main`; once CI passed and it is merged, tag the merge commit
-   on `main` and push the tag:
+1. Pull request `release/vX.Y.Z` → `dev`: set the version in `Cargo.toml`
+   (`[workspace.package] version`, e.g. `0.7.0` or `0.7.0-rc.1`), run `cargo check --workspace`
+   so that `Cargo.lock` follows, and turn the *Unreleased* section of `CHANGELOG.md` into the
+   section `## [X.Y.Z] — <date>`. Review with a grade, CI green, merge.
+2. Pull request `dev` → `main` titled "Release X.Y.Z": once CI including the release check is
+   green, merge it as a merge commit.
+3. The push to `main` runs `.github/workflows/release.yml`, which builds, tags and publishes
+   (below); the updater of the installations finds the release there.
 
-   ```powershell
-   git fetch origin
-   git tag -a v0.2.0 -m "Tessera 0.2.0" origin/main
-   git push origin v0.2.0
-   ```
+Nothing else is merged into `dev` between steps 1 and 2. Hotfixes take the same way (fix pull
+request → `dev` → release).
 
-4. The pushed tag runs `.github/workflows/release.yml`. It checks that the tag is on `main` and
-   matches the version in `Cargo.toml`, runs the tests, builds the programs, checks their
-   version resources, generates `THIRD-PARTY-NOTICES.html`, packs the zip and the MSI, writes
-   `SHA256SUMS.txt` and publishes a GitHub release (a prerelease when the version has a suffix
-   such as `-rc.1`) with notes generated from the merged pull requests. For a public
-   repository it also attests the build provenance of the zip and the MSI
-   ([below](#build-provenance)).
+The release workflow runs on every push to `main`. It reads the version from `Cargo.toml`; if
+the tag `v<version>` exists already, the run ends with a notice. Otherwise it checks once more
+that the version is greater than every tag and has its changelog section, runs the tests, builds
+the programs with the build number, checks their version resources, generates
+`THIRD-PARTY-NOTICES.html`, packs the zip and the MSI and writes `SHA256SUMS.txt`
+(`.github/workflows/package.yml`), then sets the annotated tag `v<version>` on the pushed commit
+and publishes a GitHub release (a prerelease when the version has a suffix such as `-rc.1`)
+with notes generated from the merged pull requests. For a public repository it also attests the
+build provenance of the zip and the MSI ([below](#build-provenance)). A tag set with the
+workflow's `GITHUB_TOKEN` starts no further workflow, so this run publishes by itself.
+
+Two manual ways remain:
+
+* **Tag pushed by hand:** a tag `v<version>` pushed to a commit of `main` runs the same build
+  and release. The workflow checks that the tag is on `main` and matches the version in
+  `Cargo.toml`; if that release exists already, it publishes nothing.
+
+  ```powershell
+  git fetch origin
+  git tag -a v0.7.0 -m "Tessera 0.7.0" origin/main
+  git push origin v0.7.0
+  ```
+
+* **Dry run:** the workflow *Release* started by hand on any branch or tag (*Actions → Release →
+  Run workflow*) builds and tests everything and keeps the zip, the MSI and `SHA256SUMS.txt`
+  with the release names as an artifact of the run, without publishing anything.
+
+Runs that may publish wait for each other (one concurrency group), so a version is published
+once even when the push to `main` and a tag pushed by hand meet.
 
 Tessera's updater (`[update]`, see [configuration.md](configuration.md#update)) reads the
 private repository with a token with read access from the user's credential manager
@@ -83,7 +187,7 @@ An official signed release therefore needs one of these services. What each take
 
 Whichever service is used, the workflow has to keep the order it has now — sign the
 executables, build the MSI from them, sign the MSI, compute the checksums last — and should run
-the signing only for a pushed tag on `main`, with the credentials in a GitHub *environment*
+the signing only for a release run on `main`, with the credentials in a GitHub *environment*
 that requires an approval. `packaging/sign.ps1` would get a second mode for the service (the
 `.pfx` mode stays for internal certificates); the documentation then has to name the publisher
 in [installation.md](installation.md#verifying-a-download).
@@ -93,26 +197,29 @@ in [installation.md](installation.md#verifying-a-download).
 Independent of a certificate, the release workflow attests the build provenance of the zip and
 the MSI (job `attest`, `actions/attest-build-provenance`, since its version 4 a wrapper around
 `actions/attest`): a statement, signed through Sigstore with the OpenID Connect token of the
-workflow run, that names the repository, the workflow, the tag and the commit the file was
+workflow run, that names the repository, the workflow, the ref and the commit the file was
 built from. Anyone can check a downloaded file with the GitHub CLI:
 
 ```powershell
 gh attestation verify Tessera-0.2.0-windows-x64.msi --repo axelcypher/windowmanager `
     --signer-workflow axelcypher/windowmanager/.github/workflows/release.yml `
-    --source-ref refs/tags/v0.2.0
+    --source-ref refs/heads/main
 ```
 
-`--signer-workflow` and `--source-ref` make the command check the workflow and the tag; with
+A release published by the run of the push to `main` names `refs/heads/main`; one from a tag
+pushed by hand names the tag (`--source-ref refs/tags/v0.2.0`).
+
+`--signer-workflow` and `--source-ref` make the command check the workflow and the ref; with
 `--repo` alone it only checks that a workflow of this repository made the attestation (any
 workflow with `id-token: write` and `attestations: write`, also on a branch, could). Unlike
 the checksums, which come from the same release page as the files, this detects a file that
-was not built by this repository's release workflow from that tag. Windows does not evaluate it:
+was not built by this repository's release workflow from that ref. Windows does not evaluate it:
 SmartScreen, AppLocker and WDAC still see an unsigned file.
 
 * **Only for public repositories:** GitHub offers attestations for private repositories only
   with GitHub Enterprise Cloud. While the repository is private, the job is skipped
   (`github.event.repository.private == false`), and releases have no attestation; once it is
-  public, every pushed release tag gets one, with nothing to configure.
+  public, every published release gets one, with nothing to configure.
 * **The release does not depend on it:** the job runs next to `publish` (both after `package`),
   with its own permissions (`id-token: write`, `attestations: write`; no other job has them). If
   it fails, the release is published anyway and the run shows the failed job; rerun that job.

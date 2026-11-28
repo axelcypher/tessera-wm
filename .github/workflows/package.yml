@@ -1,0 +1,212 @@
+name: Package
+
+# Builds the Windows artifacts: a portable zip, an MSI installer and SHA-256 checksums. Called by
+# testbuild.yml (channel `test`) and release.yml (channel `release`); it publishes nothing.
+#
+# * channel `test`: file names with the build number (Tessera-0.6.0.712-windows-x64.msi,
+#   Tessera-0.6.0.712-SHA256SUMS.txt), an artifact kept for 14 days, and on helen a copy in the
+#   build folder (vars.TESTBUILD_DIR, default F:\Repositories\Builds). No tests: CI tests the
+#   same commit.
+# * channel `release`: runs the tests first; the file names the updater looks for
+#   (Tessera-<version>-windows-x64.msi, SHA256SUMS.txt).
+#
+# Version and build number: .github/scripts/release.sh (docs/releasing.md, "Build numbers").
+#
+# Code signing is optional: with the repository secrets WINDOWS_CERT_PFX (the .pfx file,
+# base64 encoded) and WINDOWS_CERT_PASSWORD the executables and the MSI are signed with
+# Authenticode (packaging/sign.ps1); without them the artifacts are built unsigned. A .pfx only
+# works for certificates of an internal CA: publicly trusted code signing certificates keep
+# their key in hardware or a signing service (docs/releasing.md, "Code signing"). The callers
+# pass the secrets with `secrets: inherit`.
+#
+# Actions are pinned to commit SHAs (the comment names the release); Dependabot updates them.
+
+on:
+  workflow_call:
+    inputs:
+      channel:
+        description: "`test` or `release`"
+        required: true
+        type: string
+    outputs:
+      version:
+        description: The version of Cargo.toml
+        value: ${{ jobs.package.outputs.version }}
+      build:
+        description: The build number
+        value: ${{ jobs.package.outputs.build }}
+      prerelease:
+        description: Whether the version has a prerelease suffix
+        value: ${{ jobs.package.outputs.prerelease }}
+      artifact:
+        description: The name of the uploaded artifact
+        value: ${{ jobs.package.outputs.artifact }}
+
+permissions:
+  contents: read
+
+env:
+  # The toolchain the code is verified with; new compiler lints are adopted deliberately.
+  RUST_TOOLCHAIN: "1.97.0"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # cargo-about generates THIRD-PARTY-NOTICES.html (about.toml); the archive is checked against
+  # this SHA-256 (the one published with the release).
+  CARGO_ABOUT_VERSION: "0.9.2"
+  CARGO_ABOUT_SHA256: "1c03e5890238562497c2d89a3b75b02560af349c1fc3e713d3284f532a5cd748"
+
+jobs:
+  package:
+    name: Build and package (Windows x64)
+    runs-on: ${{ fromJSON(vars.CI_RUNNER == 'helen' && '["self-hosted","windows","helen"]' || '"windows-latest"') }}
+    timeout-minutes: 120
+    env:
+      SIGNING: ${{ secrets.WINDOWS_CERT_PFX != '' && secrets.WINDOWS_CERT_PASSWORD != '' }}
+    outputs:
+      version: ${{ steps.info.outputs.version }}
+      build: ${{ steps.info.outputs.build }}
+      prerelease: ${{ steps.info.outputs.prerelease }}
+      artifact: ${{ steps.info.outputs.name }}
+    steps:
+      - name: Check the channel
+        if: inputs.channel != 'test' && inputs.channel != 'release'
+        shell: bash
+        run: |
+          echo "::error::unknown channel '${{ inputs.channel }}'"
+          exit 1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The whole history: the build number counts the commits.
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1 (master, 2026-10)
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      # No build cache: release builds and test builds start from a clean state.
+
+      - name: Determine the version and the build number
+        id: info
+        shell: bash
+        # Also sets TESSERA_BUILD_NUMBER, the fourth field of the file version of the
+        # executables (crates/build) and of the MSI version. A prerelease (0.2.0-rc.1) and its
+        # release (0.2.0) share major.minor.patch; the MSI lets such builds replace each other
+        # (AllowSameVersionUpgrades in Tessera.wxs).
+        run: ./.github/scripts/release.sh info '${{ inputs.channel }}'
+
+      - name: Test
+        if: inputs.channel == 'release'
+        run: cargo test --workspace --locked
+
+      - name: Build
+        run: cargo build --workspace --release --locked
+
+      - name: Check the version resources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($exe in 'tessera', 'tesserac', 'tessera-bar', 'tessera-fx', 'tessera-settings') {
+            $info = (Get-Item "target/release/$exe.exe").VersionInfo
+            "{0}: {1} {2}, file version {3}, {4}" -f $exe, $info.ProductName, $info.ProductVersion, $info.FileVersion, $info.FileDescription
+            if ($info.ProductName -ne 'Tessera' -or $info.ProductVersion -ne '${{ steps.info.outputs.version }}' -or $info.FileVersion -ne '${{ steps.info.outputs.msi }}') {
+              throw "$exe.exe has no or a wrong version resource"
+            }
+          }
+
+      - name: Sign the executables
+        if: env.SIGNING == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: >-
+          ./packaging/sign.ps1 target/release/tessera.exe target/release/tesserac.exe
+          target/release/tessera-bar.exe target/release/tessera-fx.exe target/release/tessera-settings.exe
+
+      - name: Note unsigned build
+        if: env.SIGNING != 'true'
+        shell: pwsh
+        run: Write-Output "::notice::No signing certificate configured (WINDOWS_CERT_PFX, WINDOWS_CERT_PASSWORD); the artifacts are not signed."
+
+      - name: Third-party notices
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "cargo-about-$env:CARGO_ABOUT_VERSION-x86_64-pc-windows-msvc"
+          $archive = Join-Path $env:RUNNER_TEMP "$name.tar.gz"
+          Invoke-WebRequest "https://github.com/EmbarkStudios/cargo-about/releases/download/$env:CARGO_ABOUT_VERSION/$name.tar.gz" -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:CARGO_ABOUT_SHA256) { throw "$name.tar.gz does not match its pinned SHA-256" }
+          & "$env:SystemRoot\System32\tar.exe" -xzf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw "cannot extract $name.tar.gz" }
+          & (Join-Path $env:RUNNER_TEMP "$name\cargo-about.exe") generate --locked --fail packaging/licenses/about.hbs -o target/THIRD-PARTY-NOTICES.html
+          if ($LASTEXITCODE -ne 0) { throw "cargo about failed" }
+
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = '${{ steps.info.outputs.name }}'
+          $stage = "dist/$name"
+          New-Item -ItemType Directory -Force -Path $stage, "$stage/docs", "$stage/firmware/qmk" | Out-Null
+          foreach ($exe in 'tessera', 'tesserac', 'tessera-bar', 'tessera-fx', 'tessera-settings') {
+            Copy-Item "target/release/$exe.exe" $stage
+          }
+          Copy-Item LICENSE, README.md, CHANGELOG.md, SECURITY.md, target/THIRD-PARTY-NOTICES.html "$stage/"
+          Copy-Item schema/tessera.schema.json "$stage/"
+          Copy-Item docs/*.md "$stage/docs/"
+          # docs/rgb.md links ../firmware/qmk/tessera_rgb.c and .h.
+          Copy-Item firmware/qmk/tessera_rgb.c, firmware/qmk/tessera_rgb.h "$stage/firmware/qmk/"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$name.zip"
+          Remove-Item -Recurse -Force $stage
+
+      - name: MSI installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { throw "cannot install wix" }
+          wix build packaging/wix/Tessera.wxs -arch x64 `
+            -d Version=${{ steps.info.outputs.msi }} -d FullVersion=${{ steps.info.outputs.version }} `
+            -d BinDir=target\release -d RootDir=. -d NoticesFile=target\THIRD-PARTY-NOTICES.html `
+            -o "dist/${{ steps.info.outputs.name }}.msi"
+          if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
+
+      - name: Sign the installer
+        if: env.SIGNING == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: ./packaging/sign.ps1 "dist/${{ steps.info.outputs.name }}.msi"
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sums = 'dist/${{ steps.info.outputs.sums }}'
+          $lines = Get-ChildItem dist -File | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          }
+          $lines | Set-Content -Encoding ascii $sums
+          Get-Content $sums
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.info.outputs.name }}
+          path: dist/*
+          if-no-files-found: error
+          # Test builds are kept for 14 days; a release keeps the repository's default.
+          retention-days: ${{ inputs.channel == 'test' && 14 || 0 }}
+
+      - name: Copy to the build folder
+        # Only on a self-hosted runner (helen), whatever vars.CI_RUNNER says by now: a job queued
+        # for helen stays there even if the variable was removed in the meantime.
+        if: inputs.channel == 'test' && runner.environment == 'self-hosted'
+        shell: pwsh
+        env:
+          TESTBUILD_DIR: ${{ vars.TESTBUILD_DIR || 'F:\Repositories\Builds' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path -LiteralPath $env:TESTBUILD_DIR -PathType Container)) {
+            Write-Output "::notice::Build folder $env:TESTBUILD_DIR does not exist; the test build is only kept as an artifact."
+            exit 0
+          }
+          Get-ChildItem dist -File | Copy-Item -Destination $env:TESTBUILD_DIR -Force -PassThru | ForEach-Object { $_.FullName }
