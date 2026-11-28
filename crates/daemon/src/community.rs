@@ -57,7 +57,7 @@ const MAX_SLEEP: Duration = Duration::from_secs(15 * 60);
 const CLOCK_SKEW_SECS: u64 = 24 * 3600;
 
 /// A GET request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HttpRequest {
     /// The `https://` address.
     pub url: String,
@@ -67,6 +67,96 @@ pub struct HttpRequest {
     pub last_modified: Option<String>,
     /// Larger bodies are an error.
     pub max_size: usize,
+    /// `Accept` (`None`: the client's default).
+    pub accept: Option<&'static str>,
+    /// A GitHub token, sent as `Authorization: Bearer …` (the updater, see
+    /// [`crate::updater`]). Only sent to `https://api.github.com` (the client refuses other hosts),
+    /// and a request with a token never follows a redirect: the next host must not get it.
+    pub token: Option<Token>,
+    /// Do not follow redirects: a 3xx is the answer, with its [`HttpResponse::location`].
+    pub no_redirects: bool,
+}
+
+/// A GitHub token (from the credential manager, see [`crate::updater::System::token`]). Its
+/// `Debug` does not show it, and it holds only visible ASCII characters (it goes into a header).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Token(String);
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Token(…)")
+    }
+}
+
+/// Longest token accepted (GitHub's tokens have 40 to 93 characters).
+const MAX_TOKEN_LEN: usize = 1024;
+
+impl Token {
+    /// The token in `text` (surrounding white space is removed), or `None` if it is empty, too
+    /// long or holds anything but visible ASCII characters (no line breaks: it goes into a
+    /// header).
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let t = text.trim();
+        (!t.is_empty() && t.len() <= MAX_TOKEN_LEN && t.bytes().all(|b| b.is_ascii_graphic()))
+            .then(|| Self(t.to_owned()))
+    }
+
+    /// The token in the password of a credential: UTF-16LE (as `cmdkey` and Windows store it) or
+    /// UTF-8.
+    #[must_use]
+    pub fn from_credential_blob(blob: &[u8]) -> Option<Self> {
+        if blob.len().is_multiple_of(2) {
+            let units: Vec<u16> = blob.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            if let Some(token) = String::from_utf16(&units).ok().and_then(|t| Self::parse(&t)) {
+                return Some(token);
+            }
+        }
+        std::str::from_utf8(blob).ok().and_then(Self::parse)
+    }
+
+    /// The token itself (for the `Authorization` header only).
+    #[must_use]
+    pub fn secret(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The only host a token is sent to (GitHub's API).
+pub const TOKEN_HOST: &str = "api.github.com";
+
+/// The request headers of `req` for the client (CRLF-terminated lines; `host` is the request's
+/// host). A token is refused unless the host is [`TOKEN_HOST`] and redirects are not followed.
+pub fn request_headers(req: &HttpRequest, host: &str) -> Result<String, String> {
+    let mut headers = String::new();
+    let mut add = |name: &str, value: &str| {
+        // A value with a control character (a line break) would start another header: an ETag
+        // or date the server sent must not add one.
+        if value.chars().any(char::is_control) {
+            return Err(format!("invalid value of the request header {name}"));
+        }
+        headers.push_str(&format!("{name}: {value}\r\n"));
+        Ok(())
+    };
+    if let Some(etag) = &req.etag {
+        add("If-None-Match", etag)?;
+    }
+    if let Some(date) = &req.last_modified {
+        add("If-Modified-Since", date)?;
+    }
+    if let Some(accept) = req.accept {
+        add("Accept", accept)?;
+    }
+    if host == TOKEN_HOST {
+        add("X-GitHub-Api-Version", "2022-11-28")?;
+    }
+    if let Some(token) = &req.token {
+        if host != TOKEN_HOST || !req.no_redirects {
+            return Err(format!("a token is only sent to {TOKEN_HOST}, without following redirects"));
+        }
+        add("Authorization", &format!("Bearer {}", token.secret()))?;
+    }
+    Ok(headers)
 }
 
 /// An answer.
@@ -78,7 +168,9 @@ pub struct HttpResponse {
     pub etag: Option<String>,
     /// The `Last-Modified` header.
     pub last_modified: Option<String>,
-    /// The body (empty for a 304).
+    /// The `Location` header of a redirect (requests with [`HttpRequest::no_redirects`]).
+    pub location: Option<String>,
+    /// The body (empty for a 304 and a redirect).
     pub body: Vec<u8>,
 }
 
@@ -434,7 +526,13 @@ impl<H: Http> Updater<H> {
         }
         let (etag, last_modified) =
             self.usable_cache().map(|c| (c.etag.clone(), c.last_modified.clone())).unwrap_or_default();
-        let request = HttpRequest { url: url.clone(), etag, last_modified, max_size: MAX_DOWNLOAD_SIZE };
+        let request = HttpRequest {
+            url: url.clone(),
+            etag,
+            last_modified,
+            max_size: MAX_DOWNLOAD_SIZE,
+            ..HttpRequest::default()
+        };
         let response = match self.http.get(&request) {
             Ok(r) => r,
             Err(e) => return Checked::Failed(e),

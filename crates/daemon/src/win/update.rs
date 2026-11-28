@@ -1,16 +1,19 @@
 //! The Windows parts of the updater ([`crate::updater`]): whether this copy was installed with the
-//! installer, the dialog that asks before an update is installed, and `msiexec`.
+//! installer, the dialog that asks before an update is installed, `msiexec`, and the token for
+//! the private repository from the credential manager.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use tessera_config::update::ReleaseInfo;
+use tessera_config::update::{CREDENTIAL, ReleaseInfo};
+use windows::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW};
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::WindowsAndMessaging::{
     IDYES, MB_ICONINFORMATION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
 };
 use windows::core::{PCWSTR, w};
 
+use crate::community::Token;
 use crate::updater::{Choice, System};
 
 /// Release notes longer than this are cut in the dialog (a message box does not scroll).
@@ -99,6 +102,36 @@ fn verified_open(path: &Path, sha256: &str) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+/// The password of the user's generic credential `target` as a token (`None`: there is no such
+/// credential, or its password is not a token).
+fn credential_token(target: &str) -> Option<Token> {
+    let name = wide(target);
+    let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
+    // SAFETY: NUL-terminated name; on success Windows allocates the credential, freed below.
+    unsafe { CredReadW(PCWSTR(name.as_ptr()), CRED_TYPE_GENERIC, None, &raw mut credential) }.ok()?;
+    if credential.is_null() {
+        return None;
+    }
+    // SAFETY: `credential` points to the credential CredReadW returned; its blob has
+    // `CredentialBlobSize` bytes (or is null). The bytes are copied before CredFree.
+    let blob = unsafe {
+        let c = &*credential;
+        let size = c.CredentialBlobSize as usize;
+        let data = if c.CredentialBlob.is_null() || size == 0 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(c.CredentialBlob, size).to_vec()
+        };
+        CredFree(credential.cast_const().cast());
+        data
+    };
+    let token = Token::from_credential_blob(&blob);
+    if token.is_none() {
+        tracing::warn!(credential = target, "the password of the credential is not a token");
+    }
+    token
+}
+
 /// The text of the dialog.
 fn dialog_text(release: &ReleaseInfo, current: &str, installable: bool) -> String {
     let mut text = format!("{} is available. Installed is Tessera {current}.", release.name);
@@ -164,6 +197,10 @@ impl System for WinUpdateSystem {
         if let Err(e) = std::process::Command::new("explorer.exe").arg(url).spawn() {
             tracing::warn!(url, error = %e, "cannot open the release page");
         }
+    }
+
+    fn token(&self) -> Option<Token> {
+        credential_token(CREDENTIAL)
     }
 
     fn folders(&self, downloads: &Path) -> Result<(PathBuf, PathBuf), String> {

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tessera_config::update::{DOWNLOAD_PREFIX, installer_name};
+use tessera_config::update::{ASSET_API_PREFIX, DOWNLOAD_PREFIX, installer_name};
 
 use super::*;
 use crate::community::HttpResponse;
@@ -19,7 +19,12 @@ struct FakeHttp(Arc<Mutex<Net>>);
 
 impl FakeHttp {
     fn answer(&self, url: &str, status: u16, body: &[u8], etag: Option<&str>) {
-        let response = HttpResponse { status, etag: etag.map(str::to_owned), last_modified: None, body: body.to_vec() };
+        let response =
+            HttpResponse { status, etag: etag.map(str::to_owned), body: body.to_vec(), ..HttpResponse::default() };
+        self.0.lock().unwrap().responses.insert(url.to_owned(), Ok(response));
+    }
+    fn redirect(&self, url: &str, location: &str) {
+        let response = HttpResponse { status: 302, location: Some(location.to_owned()), ..HttpResponse::default() };
         self.0.lock().unwrap().responses.insert(url.to_owned(), Ok(response));
     }
     fn fail(&self, url: &str, error: &str) {
@@ -74,6 +79,8 @@ struct Os {
     exit_code: i32,
     /// What `folders` answers (`None`: the user's download folder for both).
     folders: Option<Result<(PathBuf, PathBuf), String>>,
+    /// The token in the credential manager.
+    token: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -96,6 +103,9 @@ impl System for FakeSystem {
             Some(f) => f.clone(),
             None => Ok((downloads.to_path_buf(), downloads.to_path_buf())),
         }
+    }
+    fn token(&self) -> Option<Token> {
+        self.0.lock().unwrap().token.as_deref().and_then(Token::parse)
     }
     fn install(&mut self, msi: &Path, log: &Path, sha256: &str) -> Result<i32, String> {
         assert_eq!(hex(&Sha256::digest(std::fs::read(msi).unwrap())), sha256, "the checksum checked");
@@ -157,7 +167,8 @@ impl Env {
     }
 
     /// Serves a release list with the given versions (`(tag, prerelease)`), each with an
-    /// installer `data` and a checksum file that matches it.
+    /// installer `data` and a checksum file that matches it: their API addresses redirect to
+    /// GitHub's storage ([`storage`]), which has the files.
     fn serve(&self, releases: &[(&str, bool)], data: &[u8]) {
         let list: Vec<serde_json::Value> = releases
             .iter()
@@ -165,15 +176,20 @@ impl Env {
                 let version = tag.trim_start_matches('v');
                 let base = format!("{DOWNLOAD_PREFIX}{tag}/");
                 let msi = installer_name(version);
-                self.http.answer(&format!("{base}{msi}"), 200, data, None);
+                let (msi_id, sums_id) = asset_ids(tag);
+                self.http.redirect(&format!("{ASSET_API_PREFIX}{msi_id}"), &storage(&msi_id));
+                self.http.answer(&storage(&msi_id), 200, data, None);
                 let sums = format!("{}  {msi}\n", hex(&Sha256::digest(data)));
-                self.http.answer(&format!("{base}SHA256SUMS.txt"), 200, sums.as_bytes(), None);
+                self.http.redirect(&format!("{ASSET_API_PREFIX}{sums_id}"), &storage(&sums_id));
+                self.http.answer(&storage(&sums_id), 200, sums.as_bytes(), None);
                 serde_json::json!({
                     "tag_name": tag, "name": format!("Tessera {version}"), "body": "What changed",
                     "prerelease": prerelease, "html_url": format!("https://github.com/axelcypher/tessera-wm/releases/tag/{tag}"),
                     "assets": [
-                        {"name": msi, "browser_download_url": format!("{base}{msi}"), "size": data.len()},
-                        {"name": "SHA256SUMS.txt", "browser_download_url": format!("{base}SHA256SUMS.txt"), "size": 1},
+                        {"name": msi, "browser_download_url": format!("{base}{msi}"),
+                         "url": format!("{ASSET_API_PREFIX}{msi_id}"), "size": data.len()},
+                        {"name": "SHA256SUMS.txt", "browser_download_url": format!("{base}SHA256SUMS.txt"),
+                         "url": format!("{ASSET_API_PREFIX}{sums_id}"), "size": 1},
                     ],
                 })
             })
@@ -186,6 +202,17 @@ impl Drop for Env {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// The numbers of the installer and the checksum file of the release `tag` in [`Env::serve`].
+fn asset_ids(tag: &str) -> (String, String) {
+    let digits: String = tag.chars().filter(char::is_ascii_digit).collect();
+    (format!("1{digits}"), format!("2{digits}"))
+}
+
+/// Where GitHub's storage serves the file with the number `id` (a signed address).
+fn storage(id: &str) -> String {
+    format!("https://release-assets.githubusercontent.com/github-production-release-asset/{id}?sp=r&sig=x")
 }
 
 fn notice(version: Option<&str>, announce: bool) -> UpdateNotice {
@@ -353,7 +380,7 @@ fn a_copy_without_the_installer_gets_the_release_page() {
 fn a_damaged_download_is_not_installed() {
     let env = Env::new("damaged");
     env.serve(&[("v0.2.1", false)], b"the installer");
-    let url = format!("{DOWNLOAD_PREFIX}v0.2.1/Tessera-0.2.1-windows-x64.msi");
+    let url = storage(&asset_ids("v0.2.1").0);
     env.http.answer(&url, 200, b"the inst4ller", None);
     let mut u = env.updater("0.2.0");
     u.check();
@@ -365,7 +392,7 @@ fn a_damaged_download_is_not_installed() {
     env.http.answer(&url, 200, b"short", None);
     u.install(Some("0.2.1".into()));
     assert!(lock(&u.shared).install_error.as_deref().is_some_and(|e| e.contains("bytes instead of")));
-    env.http.answer(&format!("{DOWNLOAD_PREFIX}v0.2.1/SHA256SUMS.txt"), 200, b"", None);
+    env.http.answer(&storage(&asset_ids("v0.2.1").1), 200, b"", None);
     u.install(Some("0.2.1".into()));
     assert!(lock(&u.shared).install_error.as_deref().is_some_and(|e| e.contains("lists no checksum")));
     assert!(env.system.0.lock().unwrap().installs.is_empty());
@@ -447,10 +474,10 @@ fn the_handle_checks_requests_before_sending_them() {
 const P14_REAL_RELEASES: &str = r#"[{"tag_name":"v0.1.0","name":"Tessera 0.1.0","body":"First release","draft":false,
 "prerelease":false,"html_url":"https://github.com/axelcypher/tessera-wm/releases/tag/v0.1.0",
 "published_at":"2026-11-04T12:00:00Z","assets":[
-{"name":"SHA256SUMS.txt","size":294,"browser_download_url":"https://github.com/axelcypher/tessera-wm/releases/download/v0.1.0/SHA256SUMS.txt"},
-{"name":"Tessera-0.1.0-windows-x64.msi","size":17240064,"browser_download_url":"https://github.com/axelcypher/tessera-wm/releases/download/v0.1.0/Tessera-0.1.0-windows-x64.msi"},
-{"name":"Tessera-0.1.0-windows-x64.wixpdb","size":14594,"browser_download_url":"https://github.com/axelcypher/tessera-wm/releases/download/v0.1.0/Tessera-0.1.0-windows-x64.wixpdb"},
-{"name":"Tessera-0.1.0-windows-x64.zip","size":21273513,"browser_download_url":"https://github.com/axelcypher/tessera-wm/releases/download/v0.1.0/Tessera-0.1.0-windows-x64.zip"}]}]"#;
+{"url":"https://api.github.com/repos/axelcypher/tessera-wm/releases/assets/707715587","name":"SHA256SUMS.txt","size":294,"browser_download_url":"https://github.com/axelcypher/tessera-wm/releases/download/v0.1.0/SHA256SUMS.txt"},
+{"url":"https://api.github.com/repos/axelcypher/tessera-wm/releases/assets/707715575","name":"Tessera-0.1.0-windows-x64.msi","size":17240064,"browser_download_url":"https://github.com/axelcypher/tessera-wm/releases/download/v0.1.0/Tessera-0.1.0-windows-x64.msi"},
+{"url":"https://api.github.com/repos/axelcypher/tessera-wm/releases/assets/707715554","name":"Tessera-0.1.0-windows-x64.wixpdb","size":14594,"browser_download_url":"https://github.com/axelcypher/tessera-wm/releases/download/v0.1.0/Tessera-0.1.0-windows-x64.wixpdb"},
+{"url":"https://api.github.com/repos/axelcypher/tessera-wm/releases/assets/707715567","name":"Tessera-0.1.0-windows-x64.zip","size":21273513,"browser_download_url":"https://github.com/axelcypher/tessera-wm/releases/download/v0.1.0/Tessera-0.1.0-windows-x64.zip"}]}]"#;
 
 const P14_REAL_SUMS: &str = "08d0097d339416dadbbd60963ba1964eb9848d0d2aa531009393a4137eb38160  Tessera-0.1.0-windows-x64.msi\r\n\
 ee8826a48f9311c8289fe167e00eaf1d8029d935ea7b2691e52397ad9bdf7116  Tessera-0.1.0-windows-x64.wixpdb\r\n\
@@ -467,6 +494,8 @@ fn p14_the_real_release_and_checksum_file_are_understood() {
     assert_eq!(info.installer_size, 17_240_064);
     assert!(info.installer_url.ends_with("/v0.1.0/Tessera-0.1.0-windows-x64.msi"));
     assert!(info.checksums_url.ends_with("/v0.1.0/SHA256SUMS.txt"));
+    assert_eq!(info.installer_asset, format!("{ASSET_API_PREFIX}707715575"));
+    assert_eq!(info.checksums_asset, format!("{ASSET_API_PREFIX}707715587"));
     assert_eq!(
         expected_sha256(P14_REAL_SUMS, &info.installer).as_deref(),
         Some("08d0097d339416dadbbd60963ba1964eb9848d0d2aa531009393a4137eb38160")
@@ -550,7 +579,7 @@ fn p14_a_saved_release_is_checked_again() {
         .requests()
         .into_iter()
         .map(|r| r.url)
-        .filter(|url| !url.starts_with(tessera_config::update::DOWNLOAD_PREFIX))
+        .filter(|url| !url.starts_with(DOWNLOAD_PREFIX) && !url.starts_with(ASSET_API_PREFIX))
         .collect();
     let installs: Vec<PathBuf> = env.system.0.lock().unwrap().installs.iter().map(|(p, _, _)| p.clone()).collect();
     assert!(
@@ -621,7 +650,121 @@ fn a_missing_repository_is_explained() {
     let mut u = env.updater("0.2.0");
     u.check();
     let error = lock(&u.shared).last_error.clone().unwrap_or_default();
-    assert!(error.contains("404") && error.contains("not public"), "{error}");
+    assert!(error.contains("404") && error.contains("private") && error.contains(CREDENTIAL), "{error}");
+    assert!(!lock(&u.shared).token);
+}
+
+/// With a token in the credential manager, the release list and the files are asked for with
+/// it, at GitHub's API only and without following redirects; the redirect to GitHub's storage is
+/// followed without it.
+#[test]
+fn the_token_is_sent_to_githubs_api_only() {
+    let env = Env::new("token");
+    env.system.0.lock().unwrap().token = Some("github_pat_11SECRET".into());
+    env.serve(&[("v0.2.1", false)], b"the installer");
+    let mut u = env.updater("0.2.0");
+    u.check();
+    assert!(lock(&u.shared).token, "the status says that a token is used");
+    u.install(Some("0.2.1".into()));
+    assert_eq!(env.system.0.lock().unwrap().installs.len(), 1);
+    let requests = env.http.requests();
+    let urls: Vec<&str> = requests.iter().map(|r| r.url.as_str()).collect();
+    let (msi, sums) = asset_ids("v0.2.1");
+    assert_eq!(
+        urls,
+        [
+            RELEASES_API_URL.to_owned(),
+            format!("{ASSET_API_PREFIX}{sums}"),
+            storage(&sums),
+            format!("{ASSET_API_PREFIX}{msi}"),
+            storage(&msi),
+        ]
+    );
+    for r in &requests {
+        let api = r.url.starts_with("https://api.github.com/");
+        assert_eq!(r.token.is_some(), api, "token only to the API: {}", r.url);
+        assert!(r.no_redirects, "redirects are followed by the updater: {}", r.url);
+    }
+    assert_eq!(requests[0].accept, Some("application/vnd.github+json"));
+    assert_eq!(requests[1].accept, Some("application/octet-stream"));
+    assert_eq!(requests[2].accept, None);
+    // The token is neither saved nor shown.
+    let saved = std::fs::read_to_string(env.dir.join("update.json")).unwrap();
+    assert!(!saved.contains("SECRET") && !format!("{:?}", lock(&u.shared)).contains("SECRET"));
+}
+
+/// Without a token, the same requests go out without one (a public repository).
+#[test]
+fn without_a_token_github_is_asked_anonymously() {
+    let env = Env::new("anonymous");
+    env.serve(&[("v0.2.1", false)], b"the installer");
+    let mut u = env.updater("0.2.0");
+    u.check();
+    u.install(Some("0.2.1".into()));
+    assert_eq!(env.system.0.lock().unwrap().installs.len(), 1);
+    assert!(env.http.requests().iter().all(|r| r.token.is_none()));
+    assert!(!lock(&u.shared).token);
+}
+
+/// A redirect away from GitHub's storage is not followed, and nothing is installed.
+#[test]
+fn downloads_are_not_redirected_elsewhere() {
+    let env = Env::new("redirect");
+    env.system.0.lock().unwrap().token = Some("ghp_token".into());
+    env.serve(&[("v0.2.1", false)], b"the installer");
+    let (msi, _) = asset_ids("v0.2.1");
+    env.http.redirect(&format!("{ASSET_API_PREFIX}{msi}"), "https://evil.example/Tessera-0.2.1-windows-x64.msi");
+    env.http.answer("https://evil.example/Tessera-0.2.1-windows-x64.msi", 200, b"the installer", None);
+    let mut u = env.updater("0.2.0");
+    u.check();
+    u.install(Some("0.2.1".into()));
+    assert!(env.system.0.lock().unwrap().installs.is_empty());
+    let error = lock(&u.shared).install_error.clone().unwrap_or_default();
+    assert!(error.contains("evil.example") && error.contains("not GitHub's storage"), "{error}");
+    assert!(!env.http.requests().iter().any(|r| r.url.contains("evil.example")));
+    // A redirect without a target is refused as well.
+    env.http.answer(&format!("{ASSET_API_PREFIX}{msi}"), 302, b"", None);
+    u.install(Some("0.2.1".into()));
+    assert!(lock(&u.shared).install_error.as_deref().is_some_and(|e| e.contains("not GitHub's storage")));
+    assert!(env.system.0.lock().unwrap().installs.is_empty());
+}
+
+/// GitHub's answers to a token are explained: refused (401), no access (404).
+#[test]
+fn a_refused_token_is_explained() {
+    let env = Env::new("token-refused");
+    env.system.0.lock().unwrap().token = Some("ghp_expired".into());
+    env.http.answer(RELEASES_API_URL, 401, b"{\"message\":\"Bad credentials\"}", None);
+    let mut u = env.updater("0.2.0");
+    u.check();
+    let error = lock(&u.shared).last_error.clone().unwrap_or_default();
+    assert!(error.contains("401") && error.contains("invalid or expired") && error.contains(CREDENTIAL), "{error}");
+    env.http.answer(RELEASES_API_URL, 404, b"{\"message\":\"Not Found\"}", None);
+    u.check();
+    let error = lock(&u.shared).last_error.clone().unwrap_or_default();
+    assert!(error.contains("404") && error.contains("no access"), "{error}");
+    assert!(lock(&u.shared).token);
+}
+
+/// A saved release of a version before the API addresses is dropped together with the ETag: the
+/// next check gets the whole list instead of a "304 Not Modified" that would offer nothing.
+#[test]
+fn a_saved_release_without_api_addresses_is_asked_for_again() {
+    let env = Env::new("old-state");
+    env.serve(&[("v0.2.1", false)], b"msi");
+    let mut u = env.updater("0.2.0");
+    u.check();
+    drop(u);
+    let _ = env.notices();
+    let path = env.dir.join("update.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["release"]["installer_asset"] = "".into();
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let mut u = env.updater("0.2.0");
+    assert_eq!(lock(&u.shared).available, None);
+    u.check();
+    assert_eq!(env.http.requests().last().map(|r| r.etag.clone()), Some(None), "asked without the ETag");
+    assert_eq!(lock(&u.shared).available.as_ref().map(|r| r.version.as_str()), Some("0.2.1"));
 }
 
 /// P14v2-M1: an elevated Tessera keeps the installer in the folder the system names (only
@@ -726,4 +869,228 @@ fn p14v2_a_queued_installation_blocks_other_requests() {
     if let Err(e) = &ask {
         assert!(e.contains("being installed") || e.contains("no update"), "{e}");
     }
+}
+
+// Tests of the review of phase 14, attempt 4 (`review-tests/phase-14-attempt-4.rs`), with the
+// two tests of P14v4-N1 and N2 changed to the behaviour after the fix.
+
+/// GitHub's documentation: clients of "Get a release asset" must handle a 200 as well as a 302.
+/// The file itself, answered by the API, is installed, and no storage address is asked for.
+#[test]
+fn p14v4_ok_the_api_may_answer_with_the_file_itself() {
+    let env = Env::new("p14v4-direct");
+    env.system.0.lock().unwrap().token = Some("ghp_review".into());
+    let data = b"the installer";
+    env.serve(&[("v0.2.1", false)], data);
+    let (msi, sums) = asset_ids("v0.2.1");
+    env.http.answer(&format!("{ASSET_API_PREFIX}{msi}"), 200, data, None);
+    let list = format!("{}  {}\n", hex(&Sha256::digest(data)), installer_name("0.2.1"));
+    env.http.answer(&format!("{ASSET_API_PREFIX}{sums}"), 200, list.as_bytes(), None);
+    let mut u = env.updater("0.2.0");
+    u.check();
+    u.install(Some("0.2.1".into()));
+    assert_eq!(env.system.0.lock().unwrap().installs.len(), 1, "{:?}", lock(&u.shared).install_error);
+    assert!(!env.http.requests().iter().any(|r| r.url.contains("githubusercontent")));
+}
+
+/// The storage address must answer with the file: a second redirect is not followed.
+#[test]
+fn p14v4_ok_a_second_redirect_is_not_followed() {
+    let env = Env::new("p14v4-second");
+    env.system.0.lock().unwrap().token = Some("ghp_review".into());
+    env.serve(&[("v0.2.1", false)], b"the installer");
+    let (msi, _) = asset_ids("v0.2.1");
+    env.http.redirect(&storage(&msi), "https://evil.example/Tessera-0.2.1-windows-x64.msi");
+    env.http.answer("https://evil.example/Tessera-0.2.1-windows-x64.msi", 200, b"the installer", None);
+    let mut u = env.updater("0.2.0");
+    u.check();
+    u.install(Some("0.2.1".into()));
+    assert!(env.system.0.lock().unwrap().installs.is_empty());
+    let error = lock(&u.shared).install_error.clone().unwrap_or_default();
+    assert!(error.contains("status 302"), "{error}");
+    assert!(!env.http.requests().iter().any(|r| r.url.contains("evil.example")));
+}
+
+/// The asset numbers are not tied to the tag. A state file that every process of the user can
+/// write names the installer of an older release for the newest version: the checksum file of the
+/// newest release does not match it, nothing is installed.
+#[test]
+fn p14v4_ok_a_swapped_installer_number_is_not_installed() {
+    let env = Env::new("p14v4-swap-msi");
+    env.serve(&[("v0.2.1", false), ("v0.3.0", false)], b"the new installer");
+    let (old_msi, _) = asset_ids("v0.2.1");
+    env.http.answer(&storage(&old_msi), 200, b"the old installer", None);
+    let mut u = env.updater("0.2.0");
+    u.check();
+    assert_eq!(lock(&u.shared).available.as_ref().map(|r| r.version.clone()).as_deref(), Some("0.3.0"));
+    drop(u);
+    let path = env.dir.join("update.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["release"]["installer_asset"] = format!("{ASSET_API_PREFIX}{old_msi}").into();
+    state["release"]["installer_size"] = 0.into();
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let mut u = env.updater("0.2.0");
+    assert!(lock(&u.shared).available.is_some(), "the edited release still counts as genuine");
+    u.install(Some("0.3.0".into()));
+    assert!(env.system.0.lock().unwrap().installs.is_empty());
+    let error = lock(&u.shared).install_error.clone().unwrap_or_default();
+    assert!(error.contains("does not match its checksum"), "{error}");
+}
+
+/// The same with the checksum file of an older release: it lists no checksum for the installer
+/// name of the newer version.
+#[test]
+fn p14v4_ok_a_swapped_checksum_number_is_not_used() {
+    let env = Env::new("p14v4-swap-sums");
+    env.serve(&[("v0.2.1", false), ("v0.3.0", false)], b"the installer");
+    let (_, old_sums) = asset_ids("v0.2.1");
+    let mut u = env.updater("0.2.0");
+    u.check();
+    drop(u);
+    let path = env.dir.join("update.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["release"]["checksums_asset"] = format!("{ASSET_API_PREFIX}{old_sums}").into();
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let mut u = env.updater("0.2.0");
+    u.install(Some("0.3.0".into()));
+    assert!(env.system.0.lock().unwrap().installs.is_empty());
+    let error = lock(&u.shared).install_error.clone().unwrap_or_default();
+    assert!(error.contains("lists no checksum for Tessera-0.3.0-windows-x64.msi"), "{error}");
+}
+
+/// The token does not show in the `Debug` of a request, the status or the state file.
+#[test]
+fn p14v4_ok_requests_do_not_show_the_token() {
+    let r = HttpRequest { token: Token::parse("ghp_REVIEWSECRET"), ..HttpRequest::default() };
+    assert!(!format!("{r:?}").contains("REVIEWSECRET"));
+    // A host in other letter case gets no token (fail closed).
+    let r = HttpRequest { token: Token::parse("ghp_x"), no_redirects: true, ..HttpRequest::default() };
+    assert!(crate::community::request_headers(&r, "API.github.com").is_err());
+}
+
+/// Odd `Location` values are refused.
+#[test]
+fn p14v4_ok_odd_locations_are_refused() {
+    use tessera_config::update::is_storage_redirect;
+    for bad in [
+        "https://objects.githubusercontent.com\\@evil.example/x",
+        "https://objects.githubusercontent.com?@evil.example",
+        "https://objects.githubusercontent.com?x",
+        "https://objects.githubusercontent.com./x",
+        "https://OBJECTS.GITHUBUSERCONTENT.COM/x",
+        "https://objects.githubusercontent.com:443@evil.example/",
+        "https://objects.githubusercontent.com/x\r\nX-Injected: 1",
+        "https://objects.githubusercontent.com:0/x",
+        "//objects.githubusercontent.com/x",
+    ] {
+        assert!(!is_storage_redirect(bad), "{bad}");
+    }
+    // Harmless: the IPv6 brackets around a host name give the same host.
+    assert!(is_storage_redirect("https://[objects.githubusercontent.com]/x"));
+}
+
+/// P14v4-N1: a refused download of a file explains the token like a refused check does.
+#[test]
+fn p14v4_a_refused_file_download_explains_the_token() {
+    let env = Env::new("p14v4-asset-401");
+    env.system.0.lock().unwrap().token = Some("ghp_review".into());
+    env.serve(&[("v0.2.1", false)], b"the installer");
+    let (_, sums) = asset_ids("v0.2.1");
+    env.http.answer(&format!("{ASSET_API_PREFIX}{sums}"), 401, b"{\"message\":\"Bad credentials\"}", None);
+    let mut u = env.updater("0.2.0");
+    u.check();
+    u.install(Some("0.2.1".into()));
+    let error = lock(&u.shared).install_error.clone().unwrap_or_default();
+    assert!(
+        error.contains("status 401") && error.contains(CREDENTIAL) && error.contains("invalid or expired"),
+        "{error}"
+    );
+    assert!(env.system.0.lock().unwrap().installs.is_empty());
+}
+
+/// P14v4-N1: a file the token cannot read (404) names the file, the repository and the
+/// credential; without a token the message says how to store one.
+#[test]
+fn p14v4_a_file_the_token_cannot_read_is_explained() {
+    for (token, expected) in [(Some("ghp_review"), "has no access to"), (None, "store a token")] {
+        let env = Env::new("p14v4-asset-404");
+        env.system.0.lock().unwrap().token = token.map(Into::into);
+        env.serve(&[("v0.2.1", false)], b"the installer");
+        let (msi, _) = asset_ids("v0.2.1");
+        env.http.answer(&format!("{ASSET_API_PREFIX}{msi}"), 404, b"{\"message\":\"Not Found\"}", None);
+        let mut u = env.updater("0.2.0");
+        u.check();
+        u.install(Some("0.2.1".into()));
+        let error = lock(&u.shared).install_error.clone().unwrap_or_default();
+        assert!(error.contains(&installer_name("0.2.1")) && error.contains("status 404"), "{error}");
+        assert!(error.contains(CREDENTIAL) && error.contains(expected), "{token:?}: {error}");
+        assert!(env.system.0.lock().unwrap().installs.is_empty());
+    }
+}
+
+/// P14v4-N2: GitHub answers the API of a renamed or transferred repository with a redirect to
+/// the new address. It is not followed (the releases there would not pass the checks); the
+/// check says that the repository moved and where to download by hand.
+#[test]
+fn p14v4_a_moved_repository_is_explained() {
+    for status in [301, 302, 307, 308] {
+        let env = Env::new("p14v4-moved");
+        env.system.0.lock().unwrap().token = Some("ghp_review".into());
+        let response = HttpResponse {
+            status,
+            location: Some("https://api.github.com/repositories/1/releases".into()),
+            ..HttpResponse::default()
+        };
+        env.http.0.lock().unwrap().responses.insert(RELEASES_API_URL.to_owned(), Ok(response));
+        let mut u = env.updater("0.2.0");
+        u.check();
+        let error = lock(&u.shared).last_error.clone().unwrap_or_default();
+        assert!(error.contains("renamed or moved") && error.contains(RELEASES_PAGE), "{error}");
+        assert_eq!(env.http.requests().len(), 1, "the redirect was followed");
+    }
+}
+
+/// P14v4-N2: a file whose API address is redirected within the API (the repository moved after
+/// the check) is not downloaded, and the error says that the repository moved.
+#[test]
+fn p14v4_a_file_redirected_within_the_api_is_not_followed() {
+    let env = Env::new("p14v4-moved-file");
+    env.system.0.lock().unwrap().token = Some("ghp_review".into());
+    env.serve(&[("v0.2.1", false)], b"the installer");
+    let (_, sums) = asset_ids("v0.2.1");
+    let moved = format!("https://api.github.com/repositories/1/releases/assets/{sums}");
+    env.http.redirect(&format!("{ASSET_API_PREFIX}{sums}"), &moved);
+    env.http.answer(&moved, 200, b"", None);
+    let mut u = env.updater("0.2.0");
+    u.check();
+    u.install(Some("0.2.1".into()));
+    let error = lock(&u.shared).install_error.clone().unwrap_or_default();
+    assert!(error.contains("renamed or moved"), "{error}");
+    assert!(!env.http.requests().iter().any(|r| r.url == moved));
+    assert!(env.system.0.lock().unwrap().installs.is_empty());
+}
+
+// Code review of the pull request (28.11.2026).
+
+/// After a restart the status says that a token is stored before the first check of this run,
+/// instead of telling the user to store one.
+#[test]
+fn the_status_shows_the_token_before_the_first_check() {
+    let env = Env::new("token-at-start");
+    env.system.0.lock().unwrap().token = Some("github_pat_11SECRET".into());
+    let u = env.updater("0.2.0");
+    assert!(lock(&u.shared).token);
+    assert!(env.http.requests().is_empty(), "nothing was asked yet");
+}
+
+/// A 401 without a token asks for one instead of calling a missing token invalid.
+#[test]
+fn a_401_without_a_token_asks_for_one() {
+    let env = Env::new("401-anonymous");
+    env.http.answer(RELEASES_API_URL, 401, b"{\"message\":\"Requires authentication\"}", None);
+    let mut u = env.updater("0.2.0");
+    u.check();
+    let error = lock(&u.shared).last_error.clone().unwrap_or_default();
+    assert!(error.contains("store a token") && error.contains(CREDENTIAL), "{error}");
+    assert!(!error.contains("invalid or expired"), "{error}");
 }
