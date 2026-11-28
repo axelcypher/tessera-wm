@@ -8,7 +8,7 @@
 //! (after the split on older builds). The daemon makes the icons translucent or hides the view
 //! from its own process (nothing is loaded into Explorer): the translucency is the alpha of the
 //! icon view, or on the raised desktop, where the shell already composes the icons on a layered
-//! `SHELLDLL_DefView`, the alpha of that host ([`layered_icon_host`]). This module finds the
+//! `SHELLDLL_DefView`, the alpha of that host (`layered_icon_host`, Windows). This module finds the
 //! windows and gives them back their normal look after a crash (used by the next start and by
 //! `tesserac stop`), undoing only what the recovery list says Tessera changed
 //! ([`IconChanges`]).
@@ -195,7 +195,7 @@ mod imp {
         (ok && flags.contains(LWA_ALPHA) && !flags.contains(LWA_COLORKEY)).then_some(alpha)
     }
 
-    /// Makes the layered host of the icon view (see [`layered_icon_host`]) fully opaque again if
+    /// Makes the layered host of the icon view (see `layered_icon_host`) fully opaque again if
     /// it is translucent: the shell keeps it at full opacity, so a lower alpha is Tessera's.
     /// Sends no message. Returns whether it changed anything.
     #[must_use]

@@ -71,7 +71,7 @@ pub(crate) enum Hit {
 
 /// The state of the maximize button, which egui cannot see itself: the pointer over it is in the
 /// non-client area as far as Windows (and so winit) is concerned.
-#[cfg_attr(not(test), allow(dead_code))] // used by the title bar of the window, integrated in ui/mod.rs
+#[cfg_attr(any(not(test), not(windows)), allow(dead_code))] // used by the title bar of the window, integrated in ui/mod.rs
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct ButtonState {
     /// The pointer is over the button.

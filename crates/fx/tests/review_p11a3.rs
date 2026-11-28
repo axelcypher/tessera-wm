@@ -317,6 +317,7 @@ fn ok_requests_wait_for_a_slow_scan_at_most_two_seconds() {
 
 /// Idle cost of the helpers: with the scanner, the version helper and the loader started, an
 /// idle controller costs no CPU (nothing polls).
+#[cfg(windows)]
 #[test]
 #[ignore = "measures this process's CPU time; run alone"]
 fn info_idle_controller_with_helpers_costs_nothing() {
