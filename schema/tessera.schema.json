@@ -4808,7 +4808,7 @@
           "const": "glances"
         },
         {
-          "description": "Status tile of crontab-ui (`/api/upcoming`): the next three jobs, red when one failed or\nwas missed.",
+          "description": "Status tile of crontab-ui (`/api/upcoming`): three jobs, those that failed or were missed\nfirst (in red), then the next ones.",
           "type": "string",
           "const": "crontab-ui"
         },

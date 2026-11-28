@@ -76,8 +76,8 @@ pub enum WidgetKind {
     Kubernetes,
     /// Status tile of a host running Glances (API v4): CPU, memory and its disks.
     Glances,
-    /// Status tile of crontab-ui (`/api/upcoming`): the next three jobs, red when one failed or
-    /// was missed.
+    /// Status tile of crontab-ui (`/api/upcoming`): three jobs, those that failed or were missed
+    /// first (in red), then the next ones.
     CrontabUi,
     /// Status tile of backup-ui (`/api/summary`): jobs on schedule, overdue jobs or the last
     /// success, the fullest target and warnings.

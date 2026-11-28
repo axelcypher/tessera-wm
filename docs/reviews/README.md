@@ -110,6 +110,7 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Nachtrag: letztes Wort bricht ab) | 11 | 8.9 | **bestanden** | [phase-9-attempt-11.md](phase-9-attempt-11.md) |
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v11-N1 bis N3) | 12 | 9.1 | **bestanden** | [phase-9-attempt-12.md](phase-9-attempt-12.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: Homelab-Statuskacheln) | 13 | 8.4 | nicht bestanden | [phase-9-attempt-13.md](phase-9-attempt-13.md) |
+| 9 – Wallpaper-Widgets (Nachprüfung: P9v13-N1 bis N11) | 14 | 8.9 | **bestanden** | [phase-9-attempt-14.md](phase-9-attempt-14.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
@@ -142,7 +143,7 @@ abgelegt und begründet die vergebene Note.
 
 ## Offene Punkte (Stand 28.11.2026)
 
-- **Phase 9, Nachtrag Homelab-Statuskacheln (Versuch 13):** Sieben Kacheln (`kubernetes`,
+- **Phase 9, Nachtrag Homelab-Statuskacheln (Versuche 13/14):** Sieben Kacheln (`kubernetes`,
   `glances`, `crontab-ui`, `backup-ui`, `gatus`, `argocd`, `komodo`) als freie Wallpaper-Widgets,
   mit 8.4 nicht bestanden. Danach behoben: P9v13-N1 (mittel: `source_error` nannte die Adresse;
   jetzt Pfad und Grund), P9v13-N2 (mittel: eine fehlgeschlagene Aufgabe nach den nächsten drei war
@@ -153,8 +154,12 @@ abgelegt und begründet die vergebene Note.
   Zeitlimit je Schritt), N8 (Desktop-Prüfung auch beim Drücken), N9 (Header und Secret werden
   gelöscht), N10 (Kommentar und Doku zu Vollbild auf einem anderen Monitor), N11 (`opacity = 0`
   zählt als unsichtbar). Die Review-Tests sind als `crates/fx/src/review_p9a13.rs` übernommen und
-  prüfen jetzt die Korrekturen. Nachprüfung in Versuch 14 steht aus. Am echten Bildschirm und
-  gegen die echten Systeme nicht geprüft.
+  prüfen jetzt die Korrekturen. In Versuch 14 mit 8.9 nachgeprüft, alle Befunde behoben.
+  P9v14-N1 bis N5 (alle niedrig: Tabelle der Anfragen durch einen Absatz geteilt; eine Kachel mit
+  `opacity = 0` wurde weiter abgefragt und als `drawing` gemeldet; Schema nannte noch „the next
+  three jobs“; Kommentar zu `ago_en`; Host in Fehlern nur in gleicher Schreibweise entfernt)
+  danach behoben, nicht nachgeprüft; die Tests sind als `crates/fx/src/review_p9a14.rs`
+  übernommen. Am echten Bildschirm und gegen die echten Systeme nicht geprüft.
 - **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
   (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
   8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in

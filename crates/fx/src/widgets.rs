@@ -570,7 +570,7 @@ impl Widgets {
                     (WidgetKind::AudioTrace, _) => r.trace.state(),
                     (WidgetKind::Lyrics, Some(t)) if !t.is_blank() => TraceState::Drawing,
                     (WidgetKind::Lyrics, _) => TraceState::Idle,
-                    _ if r.tile == TileShown::Loading => TraceState::Idle,
+                    _ if r.tile == TileShown::Loading || crate::homelab::hidden(&r.plan.widget) => TraceState::Idle,
                     _ => TraceState::Drawing,
                 },
                 samples: if r.is_trace() { r.trace.len() } else { 0 },
@@ -580,6 +580,8 @@ impl Widgets {
                     if tessera_homelab::TileQuery::of(&r.plan.widget).is_none() {
                         // Not drawn and never fetched; the configuration check says why.
                         Some("the tile has no usable url".to_owned())
+                    } else if crate::homelab::hidden(&r.plan.widget) {
+                        Some("opacity is 0: the tile is hidden and not asked".to_owned())
                     } else {
                         self.tile_problem.clone()
                     }

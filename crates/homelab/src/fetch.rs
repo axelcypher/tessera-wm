@@ -401,9 +401,28 @@ fn without_address(detail: &str, request_url: &str, url: &str) -> String {
     if let Some(t) = Target::of(url)
         && !t.host.is_empty()
     {
-        d = d.replace(&t.host, "the server");
+        d = replace_ignoring_case(&d, &t.host, "the server");
     }
     d.trim_start_matches([':', ' ']).trim().to_owned()
+}
+
+/// `text` with every occurrence of `what` replaced by `with`, ignoring ASCII case (host names are
+/// case-insensitive, and a transport may write them in capitals).
+fn replace_ignoring_case(text: &str, what: &str, with: &str) -> String {
+    let (lower, what) = (text.to_ascii_lowercase(), what.to_ascii_lowercase());
+    let mut out = String::with_capacity(text.len());
+    let mut rest = 0;
+    // ASCII lowercasing keeps every byte offset, so the matches in `lower` are char boundaries
+    // of `text` as well.
+    for (at, _) in lower.match_indices(&what) {
+        if at >= rest {
+            out.push_str(&text[rest..at]);
+            out.push_str(with);
+            rest = at + what.len();
+        }
+    }
+    out.push_str(&text[rest..]);
+    out
 }
 
 /// Fetches and reads the figures of a tile.
@@ -518,6 +537,10 @@ pub(crate) mod tests {
         });
         let fetch = FakeFetch::with(&[("https://sys.example.internal/read", 401, "")]);
         assert_eq!(fetch_tile(&q, &fetch, &FakeSecrets).unwrap_err().detail, "/read: HTTP 401");
+        // A host in capitals is removed as well (P9v14-N5).
+        let d = without_address("SYS.Example.Internal refused", "https://x/y", "https://sys.example.internal");
+        assert_eq!(d, "the server refused");
+        assert_eq!(replace_ignoring_case("ÄbcABC abc", "abc", "_"), "Äbc_ _");
     }
 
     #[test]

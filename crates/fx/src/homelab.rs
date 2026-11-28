@@ -28,14 +28,22 @@ pub struct HomelabRun {
     pub paused: bool,
 }
 
-/// How the tile source runs for these surfaces: `None` (it stops) without an enabled tile with a
-/// usable `url` on any of them, paused while every surface with one is paused.
+/// Whether a tile is fully transparent: it is neither drawn nor asked. An opacity that is not a
+/// number counts as 1 (see `look_of`).
+#[must_use]
+pub fn hidden(w: &tessera_config::widget::WallpaperWidget) -> bool {
+    w.opacity.is_finite() && w.opacity <= 0.0
+}
+
+/// How the tile source runs for these surfaces: `None` (it stops) without an enabled, not fully
+/// transparent tile with a usable `url` on any of them, paused while every surface with one is
+/// paused.
 #[must_use]
 pub fn homelab_run(surfaces: &[SurfacePlan]) -> Option<HomelabRun> {
     let mut queries: Vec<TileQuery> = Vec::new();
     let mut paused = true;
     for s in surfaces {
-        for w in s.widgets.iter().filter(|w| w.widget.enabled && w.widget.is_tile()) {
+        for w in s.widgets.iter().filter(|w| w.widget.enabled && w.widget.is_tile() && !hidden(&w.widget)) {
             let Some(q) = TileQuery::of(&w.widget) else { continue };
             if !queries.contains(&q) {
                 queries.push(q);
@@ -66,8 +74,7 @@ impl TileRequest {
     #[must_use]
     pub fn of(plan: &WidgetPlan, results: &TileResults, now: DateTime<Utc>) -> Option<Self> {
         let w = &plan.widget;
-        // An opacity that is not a number counts as 1 (see `look_of`).
-        if !w.enabled || !w.is_tile() || (w.opacity.is_finite() && w.opacity <= 0.0) {
+        if !w.enabled || !w.is_tile() || hidden(w) {
             return None;
         }
         let result = results.get(&TileQuery::of(w)?);

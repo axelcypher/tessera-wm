@@ -1377,13 +1377,14 @@ token cannot reach another server.
 | `glances` | `/api/4/cpu`, `/api/4/mem`, `/api/4/fs` | CPU, memory, the disks |
 | `crontab-ui` | `/api/upcoming?limit=50` | three jobs with their time: those that failed or were missed first (in red, however late they run next), then the next ones, sorted by time |
 | `backup-ui` | `/api/summary` | jobs on schedule of all (like backup-ui: red with an overdue job, yellow with a warning or a job without data), the last success or the overdue jobs, the fullest target, undocumented sources |
-
-backup-ui names the last success as a relative German text (*vor 1 Stunde*). The tile shows it
-as it is with German labels and in English with the same rounding (*1 hour ago*); a time of day
-only when backup-ui sends a real time, never one worked out from the rounded text.
 | `gatus` | `/api/v1/endpoints/statuses` | endpoints up, the names of those down, else the mean response time |
 | `argocd` | `/api/v1/applications` (names, sync and health only) | applications synced and healthy, the names of the others |
 | `komodo` | `POST /read` with `GetStacksSummary` | stacks running, unhealthy and stopped |
+
+backup-ui names the last success as a relative German text (*vor 1 Stunde*). The tile shows it
+as it is with German labels and in English as the same length of time (*1 hour ago*; *vor 7
+Tagen* reads *1 week ago*); a time of day only when backup-ui sends a real time, never one worked
+out from the rounded text.
 
 For `kubernetes`, the service account needs `get` and `list` on `nodes`, on
 `nodes.metrics.k8s.io` and, with `longhorn`, on `nodes.longhorn.io` in `longhorn-system`.
@@ -1411,8 +1412,8 @@ opens the tile's link when the desktop itself is under the pointer both when the
 down and when it comes up: a window over the tile, a menu or a close button that disappears with
 the click, and a desktop icon over the tile keep the click (the icon check asks Explorer through
 UI Automation; nothing runs in Explorer). A double click opens the page once. The page opens in
-the default browser. A tile with `opacity = 0` counts as hidden: it is not drawn and takes no
-clicks.
+the default browser. A tile with `opacity = 0` counts as hidden: it is not drawn, takes no
+clicks and its system is not asked.
 
 **Resource use.**
 
@@ -1433,7 +1434,8 @@ clicks.
 
 **Problems.** `tesserac fx status` lists a tile with its `kind`, `state` = `idle` (no answer
 yet), `drawing`, `paused` or `unavailable` (`problem` says why, for example a missing text
-shader; `the tile has no usable url` for a tile that is neither asked nor drawn), and
+shader; `the tile has no usable url` for a tile that is neither asked nor drawn, `opacity is 0`
+for a hidden tile), and
 `source_error` while its system does not answer: the path that failed and the reason in words,
 for example `/api/v1/endpoints/statuses?page=1&pageSize=1: receiving the answer: The operation
 timed out`, never the address of the

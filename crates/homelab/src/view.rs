@@ -261,7 +261,8 @@ pub fn when(at: DateTime<Utc>, now: DateTime<Utc>, lang: Lang) -> String {
     }
 }
 
-/// How long ago, in English and in the unit it was given in (`3 hours ago`, `2 days ago`).
+/// How long ago, in English, in whole units of the largest unit that fits (`3 hours ago`; seven
+/// days are `1 week ago`).
 fn ago_en(d: Duration) -> String {
     const UNITS: [(&str, i64); 7] = [
         ("year", 365 * 86_400),
