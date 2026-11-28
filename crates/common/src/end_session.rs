@@ -105,29 +105,31 @@ pub fn restart_line_fits(line: &str) -> bool {
 /// other platforms.
 pub fn register_restart(args: &[String]) {
     let line = restart_command_line(args);
-    if !restart_line_fits(&line) {
+    if restart_line_fits(&line) {
+        #[cfg(windows)]
+        register_restart_line(line);
+    } else {
         tracing::warn!(
             length = line.encode_utf16().count(),
             max = RESTART_MAX_CMD_LINE - 1,
             "the command line is too long to register for a restart by installers; an installer that closes the \
              program will not start it again"
         );
-        return;
     }
-    #[cfg(windows)]
-    {
-        use windows::Win32::System::Recovery::{
-            RESTART_NO_CRASH, RESTART_NO_HANG, RESTART_NO_REBOOT, RegisterApplicationRestart,
-        };
-        use windows::core::HSTRING;
+}
 
-        let line = HSTRING::from(line);
-        // SAFETY: the string is NUL terminated and outlives the call, which copies it.
-        let result =
-            unsafe { RegisterApplicationRestart(&line, RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT) };
-        if let Err(e) = result {
-            tracing::warn!(error = %e, "cannot register for a restart by installers");
-        }
+#[cfg(windows)]
+fn register_restart_line(line: String) {
+    use windows::Win32::System::Recovery::{
+        RESTART_NO_CRASH, RESTART_NO_HANG, RESTART_NO_REBOOT, RegisterApplicationRestart,
+    };
+    use windows::core::HSTRING;
+
+    let line = HSTRING::from(line);
+    // SAFETY: the string is NUL terminated and outlives the call, which copies it.
+    let result = unsafe { RegisterApplicationRestart(&line, RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT) };
+    if let Err(e) = result {
+        tracing::warn!(error = %e, "cannot register for a restart by installers");
     }
 }
 
