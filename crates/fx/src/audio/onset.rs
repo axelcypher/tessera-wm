@@ -290,10 +290,10 @@ impl Part {
 /// before the smoothing and the auto gain) over the higher of their two previous levels. A band
 /// counts only the power it gained beyond what its two neighbours lost (energy that moves to
 /// the next band, a tone with vibrato at a band edge or a gliding bass, is no onset), beyond a
-/// dead zone that grows for narrow bands ([`BAND_NOISE`], so that the jitter of a steady noise
-/// does not count); bands far below the loudest one ([`BAND_RANGE`]) do not count. An onset is
-/// a peak of this flux above its running mean plus [`BAND_DEVIATIONS`] running deviations (and
-/// at least [`BAND_MIN_RISE`]), at most one per [`BAND_MIN_INTERVAL`]; it is reported one hop
+/// dead zone that grows for narrow bands (`BAND_NOISE`, so that the jitter of a steady noise
+/// does not count); bands far below the loudest one (`BAND_RANGE`) do not count. An onset is
+/// a peak of this flux above its running mean plus `BAND_DEVIATIONS` running deviations (and
+/// at least `BAND_MIN_RISE`), at most one per [`BAND_MIN_INTERVAL`]; it is reported one hop
 /// late, at its peak, with its flux relative to the strongest of the part in the last seconds
 /// as strength.
 ///
