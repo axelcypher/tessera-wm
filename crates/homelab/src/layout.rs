@@ -4,11 +4,12 @@
 //! A tile looks like one of the homepage's info bar (`#hl-info`): no card, an icon of 20 pixels
 //! on the left, columns of 104 pixels with rows of 12-pixel text, a value on the left and a grey
 //! tag or a small icon on the right, and a bar of 4 pixels below; the name is centred below.
-//! A second column is set off by a thin rule as high as the body. As on the homepage (whose tiles
-//! all stretch to the tallest one), the tiles of one surface share the height of their body
-//! ([`body_of`], [`layout_in`]): the tallest content (three disks: three rows) sets it, the others
-//! centre their figures in it. So every rule on a monitor has the same length (at the same
-//! `scale`) and the names line up. The body is at least two rows high. Rules lie on whole pixels.
+//! A second column is set off by a short rule: 24 pixels high (half of two rows) and centred on
+//! the body, as on the homepage, so that it reads as a part of the tile and not as the line
+//! between two tiles. As on the homepage (whose tiles all stretch to the tallest one), the tiles
+//! of one surface share the height of their body ([`body_of`], [`layout_in`]): the tallest content
+//! (three disks: three rows) sets it, the others centre their figures in it, so the names line
+//! up. The body is at least two rows high. Rules lie on whole pixels horizontally.
 //!
 //! Sizes are given at 100 % and multiplied by `scale` (the monitor's DPI scale times the widget's
 //! `scale`). Colours come from the widget's `color` (the text; default `#e2e8f0`, the info bar's
@@ -52,6 +53,8 @@ const MINI: f32 = 12.0;
 const NAME_GAP: f32 = 4.0;
 /// The body is at least two rows high.
 const BODY: f32 = 2.0 * ROW + ROW_GAP;
+/// The height of a rule between two columns (1.5rem on the homepage).
+const RULE_HEIGHT: f32 = 24.0;
 /// The highest body a shared height can ask for (ten rows).
 const MAX_BODY: f32 = 10.0 * ROW + 9.0 * ROW_GAP;
 /// Line widths of the icons, in units of their box.
@@ -290,9 +293,14 @@ pub fn layout_in(view: &TileView, look: &Look, body: f32) -> TileLayout {
             (x, full)
         } else {
             shapes.push(Shape::Rule {
-                // As high as the body; on whole pixels, so that every rule is equally sharp at
-                // any scale.
-                rect: [(x * s).round(), PAD_Y * s, (RULE * s).round().max(1.0), body * s],
+                // Short and centred on the body; on whole pixels horizontally, so that every rule
+                // is equally sharp at any scale.
+                rect: [
+                    (x * s).round(),
+                    (PAD_Y + (body - RULE_HEIGHT) / 2.0) * s,
+                    (RULE * s).round().max(1.0),
+                    RULE_HEIGHT * s,
+                ],
                 color: pal.track,
             });
             (x + RULE + GAP, full - RULE - GAP)
@@ -704,11 +712,11 @@ mod tests {
         assert_eq!(one.size, [136.0, 6.0 + 46.0 + 4.0 + 16.0 + 6.0]);
         assert_eq!(two.size, [252.0, one.size[1]], "two rows: equally high, the names line up");
         assert_eq!(three.size[1], one.size[1] + 24.0, "a third row adds a row and a gap");
-        // Rules are as high as the body.
-        assert_eq!(rules(&two), [[148.0, 6.0, 1.0, 46.0]]);
-        assert_eq!(rules(&three), [[148.0, 6.0, 1.0, 70.0]], "three rows: as high as three");
-        // Tiles standing together share the tallest body: the rule of the two-row tile is as long
-        // as that of the three-row one, its figures and icon centred, its name on the same line.
+        // Rules are 24 pixels high and centred on the body, however many rows it has.
+        assert_eq!(rules(&two), [[148.0, 17.0, 1.0, 24.0]]);
+        assert_eq!(rules(&three), [[148.0, 29.0, 1.0, 24.0]], "three rows: as short, centred");
+        // Tiles standing together share the tallest body: the two-row tile is as tall as the
+        // three-row one, its figures, icon and rule centred, its name on the same line.
         let body = body_of(&view(vec![vec![metric(true); 2], vec![metric(true); 3]]));
         assert_eq!(body, 70.0);
         let shared = layout_in(&view(vec![vec![metric(true); 2], vec![metric(true); 2]]), &look(), body);

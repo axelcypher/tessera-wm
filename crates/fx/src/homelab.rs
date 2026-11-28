@@ -112,8 +112,7 @@ fn drawn<'a>(plan: &'a WidgetPlan, results: &'a TileResults) -> Option<(&'a Wall
 
 /// The tiles of a surface's widgets. Like the tiles of the homepage's info bar they are all as
 /// tall as the tallest one: each centres its figures in the tallest body (shared at 100 %, each
-/// tile scales it), so that at the same `scale` every rule on the surface has the same length and
-/// the names line up.
+/// tile scales it), so that at the same `scale` the names line up.
 #[must_use]
 pub fn tile_requests(plans: &[WidgetPlan], results: &TileResults, now: DateTime<Utc>) -> Vec<TileRequest> {
     let body =
@@ -243,7 +242,7 @@ mod tests {
     }
 
     /// Like on the homepage, the tiles of a surface are as tall as the tallest one: a host with
-    /// three disks makes the Gatus tile beside it as tall, and every rule as long.
+    /// three disks makes the Gatus tile beside it as tall; its rule stays short and centred.
     #[test]
     fn the_tiles_of_a_surface_share_the_tallest_body() {
         let now = Utc::now();
@@ -275,8 +274,8 @@ mod tests {
         let rule = |l: &TileLayout| {
             l.shapes.iter().find_map(|s| if let Shape::Rule { rect, .. } = s { Some(rect[3]) } else { None })
         };
-        // 3 rows of 22 and 2 gaps of 2, at 125 %.
-        assert_eq!(rule(&h.layout), Some(70.0 * 1.25));
+        // 24 px at 125 %, centred on the body of 3 rows of 22 and 2 gaps of 2.
+        assert_eq!(rule(&h.layout), Some(24.0 * 1.25));
         assert_eq!(tile_requests(&[gatus], &results, now)[0], alone, "alone: its own height");
     }
 

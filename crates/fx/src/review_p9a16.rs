@@ -1,5 +1,6 @@
-//! Review tests of phase 9, attempt 16 (rules as high as the body, the tiles of a surface share
-//! the tallest body; corrections of P9v15-N1 to N5).
+//! Review tests of phase 9, attempt 16 (the tiles of a surface share the tallest body;
+//! corrections of P9v15-N1 to N5). Since gitops-homelab #144 the rules within a tile are 24 px
+//! high and centred on the body; the checks of the rules follow that.
 //!
 //! Adopted into the regular suite as the reviewer wrote them. Six tests check the target state;
 //! one checks the behaviour that P9v16-N1 asked to document: the height is shared at 100 %, so
@@ -65,8 +66,8 @@ fn name_top(l: &TileLayout) -> f32 {
 }
 
 /// Every kind with its sample and a host with four disks, side by side on one surface: all
-/// tiles are as tall as the host (four rows, 94 px at 100 %), every rule spans that body, on whole
-/// pixels, and every name lies on the same line. At DPI 1.0, 1.25, 1.5 and 1.75.
+/// tiles are as tall as the host (four rows, 94 px at 100 %), every rule is centred on that body,
+/// on whole pixels, and every name lies on the same line. At DPI 1.0, 1.25, 1.5 and 1.75.
 #[test]
 fn every_tile_of_a_surface_shares_the_tallest_body() {
     for dpi in [1.0, 1.25, 1.5, 1.75] {
@@ -89,7 +90,8 @@ fn every_tile_of_a_surface_shares_the_tallest_body() {
             assert!((name_top(&t.layout) - (6.0 + body + 4.0) * dpi).abs() < 1e-3, "names on one line at {dpi}");
             for r in rules(&t.layout) {
                 assert_eq!(r[0].fract(), 0.0, "rule on a whole pixel at {dpi}: {r:?}");
-                assert!((r[1] - 6.0 * dpi).abs() < 1e-3 && (r[3] - body * dpi).abs() < 1e-3, "at {dpi}: {r:?}");
+                let top = (6.0 + (body - 24.0) / 2.0) * dpi;
+                assert!((r[1] - top).abs() < 1e-3 && (r[3] - 24.0 * dpi).abs() < 1e-3, "at {dpi}: {r:?}");
             }
         }
     }
@@ -220,8 +222,8 @@ fn a_taller_tile_changes_every_request_of_the_surface() {
     assert_ne!(before[0], after[0], "Gatus is drawn anew in the taller body");
 }
 
-/// P9v16-N1: the body is shared at 100 % and every tile multiplies it by its own `scale`; a tile
-/// at `scale = 1.5` beside one at 1.0 has rules half again as long, as the docs now say.
+/// P9v16-N1: sizes are given at 100 % and every tile multiplies them by its own `scale`; a tile
+/// at `scale = 1.5` beside one at 1.0 has rules half again as long, as the docs say.
 #[test]
 fn tiles_of_other_scale_have_rules_of_other_length() {
     let mut results = TileResults::new();
@@ -231,5 +233,5 @@ fn tiles_of_other_scale_have_rules_of_other_length() {
     answer(&mut results, &b, host(2));
     let tiles = tile_requests(&[a, b], &results, now());
     let [ra, rb] = [rules(&tiles[0].layout)[0], rules(&tiles[1].layout)[0]];
-    assert_eq!((ra[3], rb[3]), (46.0, 69.0));
+    assert_eq!((ra[3], rb[3]), (24.0, 36.0));
 }
