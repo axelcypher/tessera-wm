@@ -4738,3 +4738,39 @@ fn held_slow_start_window_keeps_its_delay() {
     h.event(Event::Recheck(info));
     assert!(h.wm.is_managed(slow));
 }
+
+#[test]
+fn held_release_places_the_window_where_it_was_dropped_once() {
+    let mut h = Harness::dual();
+    let a = h.spawn(1, "chrome.exe");
+    h.immediate = false;
+    let torn = w(2);
+    event_queued(&mut h, Event::WindowHeld(torn));
+    h.spawn(2, "chrome.exe");
+    h.queue.clear();
+    assert!(!h.wm.is_managed(torn));
+    assert!(h.wm.was_held(torn));
+    // Dropped on the second monitor (it starts at x = 1000).
+    let mut info = h.info(torn);
+    info.rect = Rect::new(1200, 100, 400, 300);
+    h.event(Event::HeldReleased { info: info.clone(), cursor: Point { x: 1300, y: 150 } });
+    assert!(h.wm.is_managed(torn));
+    assert!(!h.wm.was_held(torn));
+    assert_eq!(h.workspace_of(torn).map(|(m, _)| m), Some(1), "where it was dropped");
+    assert_eq!(h.workspace_of(a).map(|(m, _)| m), Some(0));
+    // The late end of the application's move loop is not a second drop.
+    h.event(Event::MoveResizeEnded {
+        window: torn,
+        rect: Rect::new(100, 100, 400, 300),
+        cursor: Point { x: 150, y: 150 },
+    });
+    assert_eq!(h.workspace_of(torn).map(|(m, _)| m), Some(1));
+    // A later real drag is handled as usual.
+    h.event(Event::MoveResizeStarted(torn));
+    h.event(Event::MoveResizeEnded {
+        window: torn,
+        rect: Rect::new(100, 100, 400, 300),
+        cursor: Point { x: 150, y: 150 },
+    });
+    assert_eq!(h.workspace_of(torn).map(|(m, _)| m), Some(0));
+}
