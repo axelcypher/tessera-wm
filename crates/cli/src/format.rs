@@ -181,7 +181,7 @@ pub fn desktop_icons_status(s: &DesktopIconsStatus) -> String {
 #[must_use]
 pub fn update_status(s: &UpdateStatus, now: u64) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "installed:  Tessera {}", s.current);
+    let _ = writeln!(out, "installed:  Tessera {}", s.installed());
     let checks = match (s.enabled, s.locked) {
         (true, _) => format!("on, every {} h ({} channel)", s.interval_hours, s.channel),
         (false, true) => "off (disabled by the machine policy)".to_owned(),
@@ -310,7 +310,10 @@ mod tests {
             ..UpdateStatus::default()
         };
         let text = update_status(&s, 1000);
-        assert!(text.contains("installed:  Tessera 0.2.0"), "{text}");
+        assert!(text.contains("installed:  Tessera 0.2.0\n"), "{text}");
+        s.build = Some(25);
+        assert!(update_status(&s, 1000).contains("installed:  Tessera 0.2.0 (build 25)\n"));
+        s.build = None;
         assert!(text.contains("on, every 6 h (stable channel)"), "{text}");
         assert!(text.contains("unknown (not checked yet)"), "{text}");
         s.last_check = Some(900);

@@ -33,6 +33,7 @@ fn the_status_is_answered_without_an_update_thread() {
     m.start();
     let s = update_status(&mut m);
     assert_eq!(s.current, env!("CARGO_PKG_VERSION"));
+    assert_eq!(s.build, tessera_common::build_number());
     assert!(s.enabled && !s.locked);
     assert_eq!((s.channel, s.interval_hours), (tessera_config::update::UpdateChannel::Prerelease, 12));
     let Response::Error { message } = ipc(&mut m, Request::CheckForUpdate) else { panic!("expected an error") };

@@ -378,6 +378,9 @@ pub enum UpdateActivity {
 pub struct UpdateStatus {
     /// The running version.
     pub current: String,
+    /// The build number of the running version (the fourth field of its file version, which
+    /// tells test builds of one version apart); `None` for a local build.
+    pub build: Option<u16>,
     /// `[update] enabled`.
     pub enabled: bool,
     /// The machine policy sets `[update] enabled`.
@@ -417,9 +420,32 @@ pub struct UpdateStatus {
     pub releases_page: String,
 }
 
+impl UpdateStatus {
+    /// The running version as shown to people: [`current`](Self::current) and, for a numbered
+    /// build, its build number (`0.6.0 (build 25)`).
+    #[must_use]
+    pub fn installed(&self) -> String {
+        match self.build {
+            Some(b) => format!("{} (build {b})", self.current),
+            None => self.current.clone(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_installed_version_names_the_build() {
+        let mut s = UpdateStatus { current: "0.6.0".into(), ..UpdateStatus::default() };
+        assert_eq!(s.installed(), "0.6.0");
+        s.build = Some(25);
+        assert_eq!(s.installed(), "0.6.0 (build 25)");
+        // An older client (or daemon) without the field reads it as none.
+        let old: UpdateStatus = serde_json::from_str(r#"{"current":"0.6.0"}"#).unwrap_or_default();
+        assert_eq!((old.current.as_str(), old.build), ("0.6.0", None));
+    }
 
     fn v(t: &str) -> Version {
         match Version::parse(t) {

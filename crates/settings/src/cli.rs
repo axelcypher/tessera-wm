@@ -8,7 +8,7 @@ use clap::Parser;
 #[derive(Debug, Clone, Parser)]
 #[command(
     name = "tessera-settings",
-    version = env!("CARGO_PKG_VERSION"),
+    version = tessera_common::display_version(),
     about = "Graphical settings of the Tessera tiling window manager",
     long_about = "Graphical settings of the Tessera tiling window manager.\n\nEdits tessera.toml while keeping its \
                   comments and formatting. Only one instance runs per user; starting it again brings the open \
