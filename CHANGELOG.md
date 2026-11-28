@@ -19,8 +19,17 @@ such as `-rc.1`.
 * `[[wallpaper.widgets]]`, kind `lyrics`: new key `last_word` (`"stay"`, the default, or
   `"break-off"`). Going back to 0.5.0 with `last_word` in the user file: 0.5.0 does not know the
   key and runs without the user file.
+* `[[rules]]` and `[[rules.windows]]`: new key `always_on_top` (`true` or `false`). Going back to
+  0.5.0 with `always_on_top` in the user file: 0.5.0 does not know the key and runs without the
+  user file.
 
 ### Added
+
+* Rules: `always_on_top = true` keeps a window above all others, `always_on_top = false` takes
+  that away from a window whose application puts itself on top; without the key nothing changes.
+  Tessera gives the window its own state back when it releases it, when it stops and, after a
+  crash, at the next start. In the settings app: **App rules** → **More options** → **Always on
+  top** ([docs/configuration.md](docs/configuration.md#always-on-top)).
 
 * Lyrics widget on the wallpaper: with `last_word = "break-off"` (in the settings app: **Last
   word**, *breaks off and falls away*) the last word of every line breaks off once it has been

@@ -691,6 +691,7 @@ shown next.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `action` | `"ignore"` \| `"manage"` \| `"tile"` \| `"float"` |  | How a matching window is managed. |
+| `always_on_top` | bool |  | Keep the window above all other windows (`true`), or take that away from it (`false`, also when its application makes it always on top itself), while Tessera manages it. Not set: left to the application. See [Always on top](#always-on-top). |
 | `apps` | list of executables or condition tables |  | An app group: the applications the rule is for, instead of its own conditions; an application's own rule wins over its group. See [App groups](#app-groups). |
 | `border` | bool |  | Draw focus borders for this window. |
 | `class` | matcher |  | Condition on the window class name. |
@@ -721,7 +722,7 @@ A variant has a `title`, `class` and/or `path` condition of its own (at least on
 added to the rule's conditions (`match = "any"`: one of the variant's conditions is enough), and
 any of the keys `action`, `workspace`, `monitor`, `enforce`, `slot`,
 `stack`, `geometry`, `sticky`, `scratchpad`, `follow`, `transparency`, `border`, `titlebar`,
-`options` and `name`. Every key the variant does not set comes from the rule.
+`always_on_top`, `options` and `name`. Every key the variant does not set comes from the rule.
 
 ```toml
 [[rules]]
@@ -907,6 +908,41 @@ appears; `enforce = "always"` also whenever the window is shown again or changes
 `slot = 0` puts the window into the main position of the layout, `follow = true` switches to the
 target workspace when the window opens there.
 
+### Always on top
+
+`always_on_top = true` keeps a window above all other windows, like the "always on top" option
+some applications have; `always_on_top = false` takes it away from a window whose application
+puts itself on top. Without the key the application decides, as before.
+
+```toml
+# A small floating notepad stays above the other windows.
+[[rules]]
+name = "Notes"
+exe = "notepad.exe"
+action = "float"
+geometry = { x = "70%", y = "5%", width = "28%", height = "40%" }
+always_on_top = true
+
+# This application puts itself on top; it should not.
+[[rules]]
+exe = "Overlay.exe"
+always_on_top = false
+```
+
+* The state applies while Tessera manages the window, tiled or floating, also while it is hidden
+  on another workspace. Its dialogs follow it. Like the title bar, it is only set on windows
+  Tessera manages: for a popup or tool window add `action = "manage"`.
+* Tessera reads the window's state whenever the window reports something (it gets the focus,
+  changes its title, is shown, maximized or restored). An application that changes it back is
+  corrected then, at most four times within ten seconds; after that Tessera tries again once the
+  ten seconds are over, so that it does not fight an application that keeps changing it.
+* When Tessera releases the window (`unmanage`, a rule that ignores it now), when no rule sets the
+  key any more and when Tessera stops, the window gets the state it had before. After a crash the
+  next start gives it back (the recovery list records it).
+* Taking the state away places the window above the other windows that are not always on top.
+* A window of an elevated program keeps its state while Tessera does not run elevated (Windows
+  does not let it change the window).
+
 ### Stack groups
 
 `stack` names a group of windows that share one stack (one tile, with the stackbar to switch
@@ -1042,8 +1078,8 @@ layer komorebi's semantics apply (`ignore` wins). Your rules win over it:
   below.
 * A rule of yours that only makes sense for a managed window lifts a community `ignore`: one
   that places the window (`workspace`, `monitor`, `slot`, `follow`), gives it a `geometry`,
-  makes it `sticky`, or sets its `border`, `transparency` or `titlebar`, or the option `layered`
-  or `slow-start`. The window is managed (by the usual heuristics) and placed. A rule with
+  makes it `sticky`, or sets its `border`, `transparency`, `titlebar` or `always_on_top`, or the
+  option `layered` or `slow-start`. The window is managed (by the usual heuristics) and placed. A rule with
   `exe = "Zoom.exe"` and `workspace = "chat"` keeps working although the community file ignores
   `Zoom.exe`. A rule of yours with `action = "manage"`, `"float"` or `"tile"` lifts it too.
 * A community `ignore` gives way only to a rule of yours that **looks at every property it

@@ -356,6 +356,7 @@ impl WindowManager {
         self.unmanaged.remove(&w);
         self.released_minimized.remove(&w);
         self.titlebar_state.remove(&w);
+        self.topmost_state.remove(&w);
         if !self.windows.contains_key(&w) {
             if self.foreground.as_ref().is_some_and(|f| f.id == w) {
                 self.foreground = None;

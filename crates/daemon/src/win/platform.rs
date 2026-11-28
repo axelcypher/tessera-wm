@@ -24,10 +24,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetCursorPos, GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, IsZoomed, PostMessageW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_SHOWMINNOACTIVE, SW_SHOWNA,
-    SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetCursorPos,
-    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE,
+    FindWindowExW, GetCursorPos, GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId, HWND_NOTOPMOST,
+    HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
+    SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
+    WM_CLOSE,
 };
 
 use super::info::{self, InfoCache, frame_rect, hwnd, window_rect};
@@ -94,6 +95,24 @@ pub fn set_window_pos(h: HWND, r: Rect) {
             r.height.max(1),
             SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
         );
+    }
+}
+
+/// Makes a window always on top or takes that away, without moving, showing or activating it.
+/// Never blocks. Its owned windows (dialogs) follow it. Taking it away places the window above
+/// the windows that are not always on top; it does nothing to a window that is not. A window of
+/// an elevated process refuses the change while Tessera does not run elevated: its next report
+/// still shows the old state.
+fn set_topmost(h: HWND, topmost: bool) {
+    let after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    // SAFETY: SetWindowPos accepts any window handle; SWP_ASYNCWINDOWPOS posts the request to
+    // the window's thread instead of waiting for it.
+    unsafe {
+        if let Err(e) =
+            SetWindowPos(h, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)
+        {
+            tracing::debug!(error = %e, topmost, "could not change the always-on-top state of a window");
+        }
     }
 }
 
@@ -756,6 +775,7 @@ impl Platform for WinPlatform {
                 self.styled.insert(window);
                 self.style.send(StyleCmd::Titlebar { hwnd: hwnd(window).0 as isize, visible });
             }
+            Effect::SetTopmost { window, topmost } => set_topmost(hwnd(window), topmost),
             Effect::SetBorder { window, kind } => self.set_border(window, kind),
             Effect::Stackbars(ref bars) => self.ui.send(UiCmd::Stackbars(bars.clone())),
             Effect::Recheck { .. } | Effect::Exec(_) | Effect::StateChanged(_) => {}

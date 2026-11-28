@@ -190,6 +190,11 @@ impl Platform for Desktop {
                     o.info.flags.minimized = true;
                 }
             }
+            Effect::SetTopmost { window, topmost } => {
+                if let Some(o) = self.windows.get_mut(&window) {
+                    o.info.flags.topmost = topmost;
+                }
+            }
             _ => {}
         }
     }
@@ -515,6 +520,70 @@ fn title_bars_removed_by_a_crashed_instance_come_back() {
         m.platform.applied.iter().rev().take(10).any(|e| *e == Effect::SetTitlebar { window: term, visible: true })
     );
     assert!(recovery(&m).captionless.is_empty());
+}
+
+#[test]
+fn always_on_top_set_by_a_crashed_instance_is_given_back() {
+    let env = Env::new("topmost");
+    env.write_config(&format!(
+        "{BASE_CONFIG}[[rules]]\nexe = \"pip.exe\"\nalways_on_top = true\n\
+         [[rules]]\nexe = \"overlay.exe\"\nalways_on_top = false\n"
+    ));
+    let mut d = Desktop::with_monitors(1);
+    let pip = d.add(1, "pip.exe");
+    let overlay = d.add(2, "overlay.exe");
+    d.windows.get_mut(&overlay).unwrap().info.flags.topmost = true;
+    let plain = d.add(3, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert!(m.platform.applied.contains(&Effect::SetTopmost { window: pip, topmost: true }));
+    assert!(m.platform.applied.contains(&Effect::SetTopmost { window: overlay, topmost: false }));
+    assert!(!m.platform.applied.iter().any(|e| matches!(e, Effect::SetTopmost { window, .. } if *window == plain)));
+    let listed: Vec<(WindowId, bool)> = recovery(&m).topmost.iter().map(|t| (t.window.id, t.restore)).collect();
+    assert_eq!(listed, vec![(pip, false), (overlay, true)]);
+
+    // The process dies; the next instance gives the states back first, then sets them again.
+    let Manager { platform: mut desktop, .. } = m;
+    desktop.applied.clear();
+    let mut m = env.manager(desktop);
+    m.start();
+    let pip_changes: Vec<&Effect> = m
+        .platform
+        .applied
+        .iter()
+        .filter(|e| matches!(e, Effect::SetTopmost { window, .. } if *window == pip))
+        .collect();
+    assert_eq!(
+        pip_changes,
+        vec![&Effect::SetTopmost { window: pip, topmost: false }, &Effect::SetTopmost { window: pip, topmost: true }]
+    );
+    assert_eq!(recovery(&m).topmost.len(), 2);
+
+    // A clean stop gives them back and empties the list.
+    m.platform.applied.clear();
+    m.shutdown();
+    assert!(m.platform.applied.contains(&Effect::SetTopmost { window: pip, topmost: false }));
+    assert!(m.platform.applied.contains(&Effect::SetTopmost { window: overlay, topmost: true }));
+    assert!(recovery(&m).topmost.is_empty());
+}
+
+#[test]
+fn always_on_top_of_a_reused_handle_is_left_alone() {
+    let env = Env::new("topmost-reuse");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let foreign = d.add(1, "helper.exe");
+    let old = SessionWindow { id: foreign, exe: "pip.exe".into(), pid: 4242, process_started: 1 };
+    let state = RecoveryState {
+        version: RecoveryState::VERSION,
+        topmost: vec![crate::recovery::TopmostWindow { window: old, restore: true }],
+        ..RecoveryState::default()
+    };
+    store::save_json(&env.dir.join("recovery.json"), &state).unwrap();
+    let mut m = env.manager(d);
+    m.start();
+    assert!(!m.platform.applied.iter().any(|e| matches!(e, Effect::SetTopmost { .. })), "{:?}", m.platform.applied);
+    assert!(recovery(&m).topmost.is_empty(), "the stale entry is dropped");
 }
 
 #[test]

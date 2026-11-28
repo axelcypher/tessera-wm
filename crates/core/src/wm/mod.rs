@@ -97,6 +97,12 @@ const SLOW_START_GRACE_MS: u64 = 2_000;
 const MAX_RESIZE_DELTA: i32 = 2_000;
 /// Resize deltas smaller than this (in pixels) are treated as noise when a drag ends.
 const DRAG_NOISE_PX: i32 = 3;
+/// An application that keeps undoing the always-on-top state of an `always_on_top` rule is
+/// corrected at most this often within [`TOPMOST_BURST_MS`]; then Tessera waits until the period
+/// is over (no endless tug of war with an application that changes it back at once).
+const TOPMOST_BURST_MAX: u8 = 4;
+/// See [`TOPMOST_BURST_MAX`].
+const TOPMOST_BURST_MS: u64 = 10_000;
 
 /// Result of the layout pass of a reconciliation.
 struct DesiredLayout {
@@ -177,6 +183,21 @@ enum MinimizedFrom {
     Sticky,
     /// The scratchpad; `visible`: it was the visible scratchpad window.
     Scratchpad { visible: bool },
+}
+
+/// A window whose always-on-top state Tessera changed (`always_on_top` rules).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TopmostChange {
+    /// The state the window had before Tessera changed it: given back when Tessera releases the
+    /// window, when no rule asks for a state any more and when Tessera stops.
+    original: bool,
+    /// The state Tessera set last.
+    applied: bool,
+    /// When the current period of corrections began (see [`TOPMOST_BURST_MAX`]).
+    burst_start: u64,
+    /// Corrections in the current period; one more than [`TOPMOST_BURST_MAX`] once the limit was
+    /// logged.
+    burst: u8,
 }
 
 /// Progress of the `slow-start` delay of a window.
@@ -323,6 +344,10 @@ pub struct WindowManager {
     /// Windows whose title bar Tessera changed, and whether it is currently removed (a window
     /// in this map is known to have a title bar even while the platform reports none).
     titlebar_state: BTreeMap<WindowId, bool>,
+    /// Windows whose always-on-top state Tessera changed. An entry with something to give back
+    /// stays while the window lives, like a removed title bar (`release`, `on_destroyed` and
+    /// shutdown drop it).
+    topmost_state: BTreeMap<WindowId, TopmostChange>,
     /// Rules added at runtime (`float-rule`, `workspace-rule`, …), evaluated after the
     /// configured rules. They survive configuration reloads but not restarts.
     runtime_rules: Vec<crate::rules::Rule>,
@@ -382,6 +407,7 @@ impl WindowManager {
             float_override: settings.general.float_override,
             remove_titlebars: true,
             titlebar_state: BTreeMap::new(),
+            topmost_state: BTreeMap::new(),
             park_snapshots: BTreeMap::new(),
             parked_maximized: BTreeSet::new(),
             managed_at: BTreeMap::new(),
@@ -667,6 +693,11 @@ impl WindowManager {
                 out.push(Effect::SetTitlebar { window: *w, visible: true });
             }
         }
+        for (w, change) in &self.topmost_state {
+            if change.applied != change.original {
+                out.push(Effect::SetTopmost { window: *w, topmost: change.original });
+            }
+        }
         if !self.stackbars.is_empty() {
             self.stackbars.clear();
             out.push(Effect::Stackbars(Vec::new()));
@@ -676,6 +707,7 @@ impl WindowManager {
         self.alpha_state.clear();
         self.border_state.clear();
         self.titlebar_state.clear();
+        self.topmost_state.clear();
         out
     }
 
@@ -1165,6 +1197,10 @@ impl WindowManager {
         if self.titlebar_state.get(&w) != Some(&true) {
             self.titlebar_state.remove(&w);
         }
+        // Likewise a changed always-on-top state that is to be given back.
+        if self.topmost_state.get(&w).is_some_and(|c| c.applied == c.original) {
+            self.topmost_state.remove(&w);
+        }
         self.pending.remove(&w);
         self.slow_start.remove(&w);
         self.placed_hidden.remove(&w);
@@ -1202,6 +1238,9 @@ impl WindowManager {
         }
         if self.titlebar_state.get(&w) == Some(&true) {
             self.effects.push(Effect::SetTitlebar { window: w, visible: true });
+        }
+        if let Some(change) = self.topmost_state.remove(&w) {
+            self.give_back_topmost(w, change);
         }
         self.forget(w);
         self.titlebar_state.remove(&w);
@@ -1847,6 +1886,74 @@ impl WindowManager {
                     None => self.alpha_state.remove(&w),
                 };
             }
+        }
+        for w in self.windows.keys().copied().collect::<Vec<_>>() {
+            self.apply_topmost(w);
+        }
+    }
+
+    /// Always on top (`always_on_top` rules), for visible and hidden windows alike: sets the state
+    /// the rule asks for when the window does not have it, also after its application changed it
+    /// back (at most [`TOPMOST_BURST_MAX`] times within [`TOPMOST_BURST_MS`]), and gives the
+    /// window its own state back when no rule asks for one any more (the rules changed).
+    ///
+    /// Tessera learns the state from the window's reports (when it gets the focus, changes its
+    /// title, its state or its visibility); a change in between is corrected with the next
+    /// report. The stored information takes the requested state at once, so that nothing asks
+    /// for it again before the next report (which also tells whether the request worked).
+    fn apply_topmost(&mut self, w: WindowId) {
+        let Some(m) = self.windows.get(&w) else { return };
+        let actual = m.info.flags.topmost;
+        let Some(want) = m.rule.always_on_top else {
+            if let Some(change) = self.topmost_state.remove(&w) {
+                self.give_back_topmost(w, change);
+            }
+            return;
+        };
+        if actual == want {
+            return;
+        }
+        let now = self.now_ms;
+        let change = self.topmost_state.entry(w).or_insert(TopmostChange {
+            original: actual,
+            applied: actual,
+            burst_start: now,
+            burst: 0,
+        });
+        if now.saturating_sub(change.burst_start) >= TOPMOST_BURST_MS {
+            change.burst_start = now;
+            change.burst = 0;
+        }
+        if change.burst >= TOPMOST_BURST_MAX {
+            if change.burst == TOPMOST_BURST_MAX {
+                change.burst += 1;
+                let window = m.info.describe();
+                tracing::debug!(%window, want, "the application keeps changing its always-on-top state; trying again later");
+            }
+            return;
+        }
+        change.burst += 1;
+        if change.applied == change.original {
+            // Nothing to give back so far (Tessera's last request, if any, restored the state):
+            // the state the window has now is its own, also if its application changed it since.
+            change.original = actual;
+        }
+        change.applied = want;
+        self.effects.push(Effect::SetTopmost { window: w, topmost: want });
+        if let Some(m) = self.windows.get_mut(&w) {
+            m.info.flags.topmost = want;
+        }
+    }
+
+    /// Gives a window the always-on-top state it had before Tessera changed it (if Tessera's last
+    /// request changed it).
+    fn give_back_topmost(&mut self, w: WindowId, change: TopmostChange) {
+        if change.applied == change.original {
+            return;
+        }
+        self.effects.push(Effect::SetTopmost { window: w, topmost: change.original });
+        if let Some(m) = self.windows.get_mut(&w) {
+            m.info.flags.topmost = change.original;
         }
     }
 

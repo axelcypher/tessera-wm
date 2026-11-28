@@ -1439,8 +1439,8 @@ fn no_effect_box(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, a: Appl
     }
 }
 
-/// "More options" (collapsed; its title says how many are set): title bar, focus border,
-/// transparency, taking skipped windows, compatibility options, the entry's own conditions and
+/// "More options" (collapsed; its title says how many are set): always on top, title bar, focus
+/// border, transparency, taking skipped windows, compatibility options, the entry's own conditions and
 /// which variants apply. Its rows are on a card (`nested`: on the card it is on already).
 #[allow(clippy::too_many_arguments)]
 fn more_options(
@@ -1458,7 +1458,8 @@ fn more_options(
     let windows_match = app.is_none() && (has_variants || t.contains_key(app_rules::WINDOWS_MATCH));
     let mut keys: Vec<&str> = Vec::new();
     if styled {
-        keys.extend(["titlebar", "border", "transparency", "options", "action"]);
+        keys.extend(app_rules::STYLE_KEYS);
+        keys.extend(["options", "action"]);
     }
     keys.extend(conditions);
     if windows_match {
@@ -1500,7 +1501,7 @@ fn more_options_rows(
     windows_match: bool,
 ) {
     if styled {
-        generic::fields(ui, ctx, p, &["titlebar", "border", "transparency"]);
+        generic::fields(ui, ctx, p, &app_rules::STYLE_KEYS);
         take_switch(ui, ctx, p, t, app);
         generic::fields(ui, ctx, p, &["options"]);
     }
@@ -1580,6 +1581,7 @@ fn variant_title(v: &Table) -> String {
         flag("transparency", "transparency on", "no transparency"),
         flag("border", "border on", "no border"),
         flag("titlebar", "title bar on", "no title bar"),
+        flag("always_on_top", "always on top", "not on top"),
         v.get("stack").and_then(Value::as_str).map(str::trim).filter(|g| !g.is_empty()).map(|g| format!("stack {g}")),
         v.get("slot").and_then(Value::as_integer).map(|s| format!("position {s}")),
         v.get("options").and_then(Value::as_array).filter(|o| !o.is_empty()).map(|_| "options".to_owned()),

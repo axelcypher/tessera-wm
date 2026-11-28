@@ -217,7 +217,7 @@ pub fn placed(t: &Table) -> bool {
 }
 
 /// The keys whose effect depends on the behaviour, in the order of the editor.
-pub const BEHAVIOUR_DEPENDENT: [&str; 12] = [
+pub const BEHAVIOUR_DEPENDENT: [&str; 13] = [
     "monitor",
     "workspace",
     "enforce",
@@ -226,11 +226,15 @@ pub const BEHAVIOUR_DEPENDENT: [&str; 12] = [
     "stack",
     "geometry",
     "sticky",
+    "always_on_top",
     "titlebar",
     "border",
     "transparency",
     "options",
 ];
+
+/// The keys of a window's look and stacking under "More options", in the order of the editor.
+pub const STYLE_KEYS: [&str; 4] = ["always_on_top", "titlebar", "border", "transparency"];
 
 /// Why `key` has no effect with `a` (e.g. "no effect with Float"); `None` when it applies.
 #[must_use]
@@ -251,12 +255,12 @@ pub fn no_effect(key: &str, a: Applies) -> Option<String> {
     }
 }
 
-/// How many of the keys under "More options" are set: title bar, focus border, transparency,
-/// compatibility options, taking skipped windows and, for an entry, its own extra conditions and
-/// `windows_match`.
+/// How many of the keys under "More options" are set: always on top, title bar, focus border,
+/// transparency, compatibility options, taking skipped windows and, for an entry, its own extra
+/// conditions and `windows_match`.
 #[must_use]
 pub fn more_options_set(t: &Table, entry: bool) -> usize {
-    let mut n = ["titlebar", "border", "transparency"].iter().filter(|k| t.contains_key(**k)).count();
+    let mut n = STYLE_KEYS.iter().filter(|k| t.contains_key(**k)).count();
     n += usize::from(t.get("options").and_then(Value::as_array).is_some_and(|o| !o.is_empty()));
     n += usize::from(action(t) == Some("manage"));
     if entry {
@@ -689,8 +693,18 @@ pub struct Combined {
 
 const PLACEMENT: [&str; 3] = ["workspace", "monitor", "enforce"];
 const ACTIONISH: [&str; 4] = ["action", "geometry", "sticky", "scratchpad"];
-const FIELDS: [&str; 9] =
-    ["slot", "stack", "geometry", "sticky", "scratchpad", "follow", "transparency", "border", "titlebar"];
+const FIELDS: [&str; 10] = [
+    "slot",
+    "stack",
+    "geometry",
+    "sticky",
+    "scratchpad",
+    "follow",
+    "transparency",
+    "border",
+    "titlebar",
+    "always_on_top",
+];
 
 /// The most entries of one app [`combine`] checks (every combination of their windows).
 const MAX_VARIANTS: usize = 10;
@@ -713,7 +727,7 @@ fn key_groups(t: &Table) -> BTreeSet<&'static str> {
     if PLACEMENT.iter().any(|k| t.contains_key(*k)) {
         out.insert("placement");
     }
-    for k in ["slot", "stack", "follow", "transparency", "border", "titlebar"] {
+    for k in ["slot", "stack", "follow", "transparency", "border", "titlebar", "always_on_top"] {
         if t.contains_key(k) {
             out.insert(k);
         }
@@ -1332,7 +1346,7 @@ mod tests {
         for key in ["monitor", "workspace", "enforce", "follow", "slot", "stack", "sticky"] {
             assert_eq!(no_effect(key, scratch).as_deref(), Some("no effect with Scratchpad"), "{key}");
         }
-        for key in ["geometry", "titlebar", "border", "transparency", "options"] {
+        for key in ["geometry", "always_on_top", "titlebar", "border", "transparency", "options"] {
             assert_eq!(no_effect(key, scratch), None, "{key}");
         }
         let float = a(Behaviour::Float, true, false);
@@ -1344,7 +1358,7 @@ mod tests {
         assert!(no_effect("workspace", sticky).is_some() && no_effect("follow", sticky).is_some());
         assert!(no_effect("monitor", sticky).is_none());
         for b in [Behaviour::Tile, Behaviour::Auto] {
-            for key in ["monitor", "workspace", "enforce", "follow", "slot", "stack", "titlebar"] {
+            for key in ["monitor", "workspace", "enforce", "follow", "slot", "stack", "titlebar", "always_on_top"] {
                 assert_eq!(no_effect(key, a(b, true, false)), None, "{b:?} {key}");
             }
             assert!(
@@ -1361,6 +1375,7 @@ mod tests {
         let v = Applies::of_variant(&app, &t("title = \"x\"\naction = \"tile\"\nsticky = false"));
         assert_eq!(v, a(Behaviour::Tile, true, false));
         assert_eq!(more_options_set(&t("titlebar = false\noptions = [\"layered\"]\naction = \"manage\""), false), 3);
+        assert_eq!(more_options_set(&t("always_on_top = true\ntitlebar = false"), false), 2);
         assert_eq!(more_options_set(&t("class = \"x\"\nwindows_match = \"first\"\noptions = []"), true), 2);
         assert_eq!(more_options_set(&t("class = \"x\""), false), 0);
     }

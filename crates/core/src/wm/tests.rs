@@ -422,6 +422,12 @@ impl Harness {
                     self.queue.push_back(Echo::Recheck(*window));
                 }
             }
+            Effect::SetTopmost { window, topmost } => {
+                // Applied at once (`SetWindowPos`); the window reports it with its next event.
+                if let Some(o) = self.os.get_mut(window) {
+                    o.info.flags.topmost = *topmost;
+                }
+            }
             Effect::SetAlpha { .. }
             | Effect::SetTitlebar { .. }
             | Effect::SetBorder { .. }
@@ -1883,6 +1889,7 @@ fn property_settings(hiding: HidingBehaviour) -> WmSettings {
         Rule {
             exe: Some(Matcher::Equals("app8.exe".into())),
             geometry: Some(Geometry { x: None, y: None, width: Length::Percent(50.0), height: Length::Px(300) }),
+            always_on_top: Some(true),
             ..Rule::default()
         },
         Rule {
@@ -2063,6 +2070,29 @@ fn run_ops(hiding: HidingBehaviour, ops: &[Op]) {
             );
         }
     }
+    assert_always_on_top(&mut h);
+}
+
+/// `always_on_top` (app8 of [`property_settings`]): every managed app8 window is always on top,
+/// no other window is, and once Tessera stops none is any more (all windows start without it).
+fn assert_always_on_top(h: &mut Harness) {
+    for (id, o) in &h.os {
+        let wanted = o.info.exe == "app8.exe" && h.wm.is_managed(*id);
+        if wanted {
+            assert!(o.info.flags.topmost, "managed app8 window {id} is not always on top");
+        } else if o.info.exe != "app8.exe" {
+            assert!(!o.info.flags.topmost, "{id} was made always on top");
+        }
+    }
+    for e in h.wm.shutdown_effects() {
+        if let Effect::SetTopmost { window, topmost } = e
+            && let Some(o) = h.os.get_mut(&window)
+        {
+            o.info.flags.topmost = topmost;
+        }
+    }
+    let left: Vec<WindowId> = h.os.iter().filter(|(_, o)| o.info.flags.topmost).map(|(id, _)| *id).collect();
+    assert!(left.is_empty(), "still always on top after the stop: {left:?}");
 }
 
 proptest! {
@@ -4655,3 +4685,6 @@ include!("tests_p1v13.rs");
 
 // Tests of the phase 1 review, attempt 14 (minimizing keeps stacks).
 include!("tests_p1v14.rs");
+
+// Always on top by rule (`always_on_top`).
+include!("tests_topmost.rs");
