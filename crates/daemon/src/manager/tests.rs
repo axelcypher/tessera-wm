@@ -31,6 +31,8 @@ struct Desktop {
     foreground: Option<WindowId>,
     monitors: Vec<MonitorInfo>,
     cursor: Point,
+    /// The primary mouse button is held down.
+    button_down: bool,
     applied: Vec<Effect>,
     hotkeys: Vec<KeyBinding>,
     passed: Vec<Hotkey>,
@@ -134,6 +136,9 @@ impl Platform for Desktop {
     }
     fn is_window(&mut self, window: WindowId) -> bool {
         self.windows.contains_key(&window)
+    }
+    fn primary_button_down(&mut self) -> bool {
+        self.button_down
     }
     fn is_maximized(&mut self, window: WindowId) -> bool {
         self.windows.get(&window).is_some_and(|o| o.info.flags.maximized)
@@ -714,6 +719,87 @@ fn drag_end_uses_the_cursor_position() {
     raw(&mut m, RawKind::MoveSizeEnd, a);
     let snapshot = m.wm().snapshot();
     assert_eq!(snapshot.monitors[1].workspaces[0].window_count(), 1, "dropped on the second monitor");
+}
+
+/// A tab torn out of a browser: the new window follows the mouse while the button is held and
+/// is arranged only when the user lets go.
+#[test]
+fn window_shown_under_a_pressed_mouse_button_waits_for_the_release() {
+    let env = Env::new("held");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert!(m.wm().is_managed(a));
+    let layout_before = m.wm().snapshot();
+
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    m.platform.foreground = Some(torn);
+    raw(&mut m, RawKind::Foreground, torn);
+    raw(&mut m, RawKind::NameChanged, torn);
+    assert!(!m.wm().is_managed(torn), "not arranged while the button is held");
+    // Still held after a while: still not arranged, the layout stays as it was.
+    advance(&mut m, 1_000);
+    assert!(!m.wm().is_managed(torn));
+    assert_eq!(
+        m.wm().snapshot().monitors[0].workspaces[0].window_count(),
+        layout_before.monitors[0].workspaces[0].window_count()
+    );
+
+    // Dropped as a window of its own: arranged right after the release.
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(torn), "arranged once the button is released");
+}
+
+/// A tab dragged into another window: the temporary window goes away before the button is
+/// released and is never arranged.
+#[test]
+fn window_that_goes_away_while_held_is_never_managed() {
+    let env = Env::new("held-gone");
+    env.write_config(BASE_CONFIG);
+    let mut m = env.manager(Desktop::with_monitors(1));
+    m.start();
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    advance(&mut m, 300);
+    // Attached to another window: hidden first, released, destroyed later.
+    m.platform.windows.get_mut(&torn).unwrap().info.flags.visible = false;
+    raw(&mut m, RawKind::Hidden, torn);
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(!m.wm().is_managed(torn));
+    m.platform.windows.remove(&torn);
+    raw(&mut m, RawKind::Destroyed, torn);
+    assert!(!m.wm().is_managed(torn));
+    assert!(!m.wm().is_held(torn, m.platform.now.get()));
+}
+
+/// Windows that appear without a pressed button are arranged at once, as before; a stuck button
+/// reading does not keep a window out for good.
+#[test]
+fn held_window_is_managed_after_the_time_limit() {
+    let env = Env::new("held-limit");
+    env.write_config(BASE_CONFIG);
+    let mut m = env.manager(Desktop::with_monitors(1));
+    m.start();
+    let plain = m.platform.add(1, "a.exe");
+    raw(&mut m, RawKind::Shown, plain);
+    assert!(m.wm().is_managed(plain));
+
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "b.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    for _ in 0..299 {
+        advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    }
+    assert!(!m.wm().is_managed(torn));
+    advance(&mut m, 2 * tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(torn), "managed after 30 s although the button still reads as pressed");
 }
 
 #[test]

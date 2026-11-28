@@ -46,6 +46,12 @@ pub enum Event {
     MouseEnteredWindow(WindowId),
     /// A scheduled re-check of a window (see [`Effect::Recheck`]).
     Recheck(WindowInfo),
+    /// A window that is not managed appeared, was activated or renamed while the user held the
+    /// primary mouse button: typically a tab torn out of a browser (or another tabbed
+    /// application) that follows the mouse and may be dropped into another window. It is not
+    /// managed until an [`Event::Recheck`], which the platform sends once the button is released
+    /// (see [`crate::wm::WindowManager::is_held`]); after 30 seconds it is managed anyway.
+    WindowHeld(WindowId),
     /// The window's state changed without a show/hide (e.g. it was maximized or restored via
     /// its title bar, or moved by the application).
     WindowStateChanged(WindowInfo),

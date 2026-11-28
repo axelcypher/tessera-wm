@@ -1049,6 +1049,20 @@ impl<P: Platform> Manager<P> {
         // The window the core takes for the foreground window, also an unmanaged one: `manage`
         // acts on it, so the core must hear when it is minimized or hidden.
         let foreground = self.wm.foreground_window() == Some(w);
+        if !managed
+            && matches!(
+                raw.kind,
+                RawKind::Shown | RawKind::Uncloaked | RawKind::MinimizeEnd | RawKind::Foreground | RawKind::NameChanged
+            )
+            && self.platform.primary_button_down()
+        {
+            // Appeared (or activated, renamed) under a pressed mouse button: most likely a tab
+            // the user tears out of a browser or drags between windows. Arranging it now would
+            // reshuffle the layout under the drag, and the window may still be dropped into
+            // another one; the core waits until the button is released.
+            let now = self.now();
+            self.wm.handle_event(Event::WindowHeld(w), now);
+        }
         let event = match raw.kind {
             RawKind::Shown => self.platform.window_info(w).map(Event::WindowShown),
             RawKind::Uncloaked => match self.platform.window_info(w) {
@@ -1325,6 +1339,11 @@ impl<P: Platform> Manager<P> {
         let now = self.now();
         match key {
             TimerKey::Recheck(w) => {
+                if self.wm.is_held(w, now) && self.platform.is_window(w) && self.platform.primary_button_down() {
+                    // Still dragged: look again shortly.
+                    self.timers.schedule(TimerKey::Recheck(w), now + tessera_core::wm::HELD_RECHECK_MS);
+                    return;
+                }
                 let event = self.platform.window_info(w).map_or(Event::WindowDestroyed(w), Event::Recheck);
                 self.wm.handle_event(event, now);
             }

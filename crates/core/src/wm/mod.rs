@@ -93,6 +93,12 @@ const SHORT_LIVED_MS: u64 = 1_500;
 const FOCUS_HISTORY: usize = 64;
 /// Extra time after which a slow-start window is managed even if its recheck was lost.
 const SLOW_START_GRACE_MS: u64 = 2_000;
+/// How often the platform looks again whether the mouse button that holds a window (see
+/// [`Event::WindowHeld`]) is released.
+pub const HELD_RECHECK_MS: u64 = 100;
+/// A window held longer than this is managed anyway, even if the mouse button still reads as
+/// pressed (a stuck reading must not keep new windows out for good).
+const HELD_MAX_MS: u64 = 30_000;
 /// Upper bound of the resize step (the configuration validator enforces the same range).
 const MAX_RESIZE_DELTA: i32 = 2_000;
 /// Resize deltas smaller than this (in pixels) are treated as noise when a drag ends.
@@ -294,6 +300,9 @@ pub struct WindowManager {
     unmanaged: BTreeSet<WindowId>,
     /// Windows of slow starting applications (see [`SlowStart`]).
     slow_start: BTreeMap<WindowId, SlowStart>,
+    /// Windows that appeared while the user held the mouse button (a tab dragged out of a
+    /// browser, see [`Event::WindowHeld`]), with the time after which they are managed anyway.
+    held: BTreeMap<WindowId, u64>,
     /// Newly managed windows that were placed on an inactive workspace and have not been hidden
     /// yet; their activation events are stale.
     placed_hidden: BTreeSet<WindowId>,
@@ -399,6 +408,7 @@ impl WindowManager {
             detached: Vec::new(),
             unmanaged: BTreeSet::new(),
             slow_start: BTreeMap::new(),
+            held: BTreeMap::new(),
             placed_hidden: BTreeSet::new(),
             unmaximizing: BTreeMap::new(),
             self_hidden: BTreeMap::new(),
@@ -458,6 +468,15 @@ impl WindowManager {
     #[must_use]
     pub fn is_managed(&self, w: WindowId) -> bool {
         self.windows.contains_key(&w)
+    }
+
+    /// Whether a window that appeared while the user held the mouse button (see
+    /// [`Event::WindowHeld`]) still waits for the button to be released at `now_ms`. The
+    /// platform keeps looking (every [`HELD_RECHECK_MS`]) while this holds and the button is
+    /// pressed, and sends [`Event::Recheck`] once it is released.
+    #[must_use]
+    pub fn is_held(&self, w: WindowId, now_ms: u64) -> bool {
+        !self.windows.contains_key(&w) && self.held.get(&w).is_some_and(|until| now_ms < *until)
     }
 
     /// All managed windows.
@@ -1167,6 +1186,7 @@ impl WindowManager {
         }
         self.pending.remove(&w);
         self.slow_start.remove(&w);
+        self.held.remove(&w);
         self.placed_hidden.remove(&w);
         self.unmaximizing.remove(&w);
         self.self_hidden.remove(&w);
@@ -1319,6 +1339,16 @@ impl WindowManager {
         }
         if self.monitors.is_empty() || (!forced && self.unmanaged.contains(&w)) {
             return false;
+        }
+        if !forced && let Some(until) = self.held.get(&w).copied() {
+            if self.now_ms < until {
+                // Dragged by the user (a tab torn out of a browser): it may be dropped into
+                // another window or go away; arranged once the mouse button is released.
+                tracing::trace!(window = %info.describe(), "not managing window while the mouse button holds it");
+                return false;
+            }
+            tracing::debug!(window = %info.describe(), "mouse button held for too long; managing the window now");
+            self.held.remove(&w);
         }
         let outcome = self.rules.evaluate(&info);
         let opts = ClassifyOptions {

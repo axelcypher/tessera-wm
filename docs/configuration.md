@@ -885,6 +885,12 @@ clicks through (`WS_EX_TRANSPARENT`, such as overlays), drag images (class `SysD
 window in which Windows shows what is dragged, also for Chromium and Electron applications), and
 windows narrower or lower than 8 pixels. Tessera does not move them or put them into a stack.
 
+A window that appears while you hold the (primary) mouse button down, for example a tab you tear
+out of Chrome, Edge, Firefox, VS Code or Windows Terminal, is not arranged while you drag it: it
+may still be dropped into another window, and tiling it would reshuffle the layout under the
+mouse. Tessera arranges it (following the rules above) once you release the button, or after
+30 seconds if the button seems to stay pressed. The `manage` command takes it at once.
+
 Whether a window is managed in any case follows from *all* matching rules: one with
 `action = "manage"` is enough, in whatever order, also one of the community rules
 (they manage some windows the heuristics would ignore, such as Everything or console windows).

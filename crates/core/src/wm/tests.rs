@@ -4655,3 +4655,86 @@ include!("tests_p1v13.rs");
 
 // Tests of the phase 1 review, attempt 14 (minimizing keeps stacks).
 include!("tests_p1v14.rs");
+
+// --------------------------------------------------------------------------------------------
+// Windows that appear under a pressed mouse button (tabs torn out of a browser)
+// --------------------------------------------------------------------------------------------
+
+#[test]
+fn held_window_is_managed_only_after_the_recheck() {
+    let mut h = Harness::new(settings(), vec![monitor("A", 0, 1000, 800)]);
+    let a = h.spawn(1, "chrome.exe");
+    h.immediate = false;
+    let torn = w(2);
+    let effects = event_queued(&mut h, Event::WindowHeld(torn));
+    assert!(effects.contains(&Effect::Recheck { window: torn, delay_ms: super::HELD_RECHECK_MS }));
+    // A second report while it is held schedules nothing new.
+    assert!(!event_queued(&mut h, Event::WindowHeld(torn)).iter().any(|e| matches!(e, Effect::Recheck { .. })));
+    h.spawn(2, "chrome.exe");
+    h.queue.clear();
+    assert!(!h.wm.is_managed(torn), "shown while held");
+    h.click(torn);
+    assert!(!h.wm.is_managed(torn), "activated while held");
+    assert!(h.wm.is_held(torn, h.now));
+    assert_eq!(h.workspace_of(a), Some((0, 0)));
+    assert_eq!(h.wm.monitors()[0].workspaces[0].window_count(), 1, "the layout stays as it was");
+    let info = h.info(torn);
+    h.event(Event::Recheck(info));
+    assert!(h.wm.is_managed(torn), "managed once the button is released");
+    assert!(!h.wm.is_held(torn, h.now));
+}
+
+#[test]
+fn held_window_is_managed_after_the_time_limit_without_a_recheck() {
+    let mut h = Harness::new(settings(), vec![monitor("A", 0, 1000, 800)]);
+    h.immediate = false;
+    let torn = w(2);
+    event_queued(&mut h, Event::WindowHeld(torn));
+    h.spawn(2, "b.exe");
+    h.queue.clear(); // the recheck is lost
+    assert!(!h.wm.is_managed(torn));
+    h.now += super::HELD_MAX_MS + 1;
+    assert!(!h.wm.is_held(torn, h.now));
+    h.click(torn);
+    assert!(h.wm.is_managed(torn));
+}
+
+#[test]
+fn held_window_that_is_destroyed_is_forgotten() {
+    let mut h = Harness::new(settings(), vec![monitor("A", 0, 1000, 800)]);
+    h.immediate = false;
+    let torn = w(2);
+    event_queued(&mut h, Event::WindowHeld(torn));
+    h.event(Event::WindowDestroyed(torn));
+    assert!(!h.wm.is_held(torn, h.now));
+    // The handle is reused by a window that appears normally: managed at once.
+    h.immediate = true;
+    h.spawn(2, "b.exe");
+    assert!(h.wm.is_managed(torn));
+}
+
+#[test]
+fn held_slow_start_window_keeps_its_delay() {
+    let mut s = settings();
+    s.rules = vec![Rule {
+        exe: Some(Matcher::Equals("slow.exe".into())),
+        options: vec![crate::rules::RuleOption::SlowStart],
+        ..Rule::default()
+    }];
+    let delay = s.general.slow_start_delay_ms;
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    h.immediate = false;
+    let slow = w(1);
+    h.spawn(1, "slow.exe");
+    h.queue.clear();
+    assert!(!h.wm.is_managed(slow), "slow-start delay running");
+    // The user grabs it right away: the recheck of the button replaces the slow-start one.
+    event_queued(&mut h, Event::WindowHeld(slow));
+    let info = h.info(slow);
+    let effects = event_queued(&mut h, Event::Recheck(info));
+    assert!(!h.wm.is_managed(slow), "the slow-start delay is not cut short");
+    assert!(effects.contains(&Effect::Recheck { window: slow, delay_ms: delay }));
+    let info = h.info(slow);
+    h.event(Event::Recheck(info));
+    assert!(h.wm.is_managed(slow));
+}

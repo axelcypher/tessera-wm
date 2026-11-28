@@ -21,13 +21,13 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, WPARA
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DwmSetWindowAttribute};
 use windows::Win32::System::Threading::{INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput, VK_LBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetCursorPos, GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, IsZoomed, PostMessageW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_SHOWMINNOACTIVE, SW_SHOWNA,
-    SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetCursorPos,
-    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE,
+    FindWindowExW, GetCursorPos, GetForegroundWindow, GetShellWindow, GetSystemMetrics, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SM_SWAPBUTTON, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
+    SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
+    SWP_NOZORDER, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE,
 };
 
 use super::info::{self, InfoCache, frame_rect, hwnd, window_rect};
@@ -694,6 +694,16 @@ impl Platform for WinPlatform {
             let _ = GetCursorPos(&raw mut p);
         }
         Point { x: p.x, y: p.y }
+    }
+
+    fn primary_button_down(&mut self) -> bool {
+        // GetAsyncKeyState reads the physical buttons: with swapped buttons the primary one is
+        // the right button.
+        // SAFETY: GetSystemMetrics and GetAsyncKeyState have no preconditions and only read state.
+        unsafe {
+            let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+            GetAsyncKeyState(i32::from(vk.0)) < 0
+        }
     }
 
     fn elevated(&self) -> bool {

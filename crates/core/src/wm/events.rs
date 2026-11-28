@@ -15,20 +15,39 @@ use crate::rules::Enforce;
 use crate::settings::HidingBehaviour;
 use crate::window::{WindowId, WindowInfo};
 
-use super::{DRAG_NOISE_PX, Location, MinimizedFrom, PendingKind, SlowStart, WindowManager};
+use super::{
+    DRAG_NOISE_PX, HELD_MAX_MS, HELD_RECHECK_MS, Location, MinimizedFrom, PendingKind, SlowStart, WindowManager,
+};
 
 impl WindowManager {
     pub(super) fn on_event(&mut self, event: Event) -> bool {
         match event {
             Event::WindowShown(info) => self.on_shown(info),
             Event::Recheck(info) => {
+                let held = self.held.remove(&info.id).is_some();
                 if self.windows.contains_key(&info.id) {
                     return false;
                 }
                 if matches!(self.slow_start.get(&info.id), Some(SlowStart::Waiting { .. })) {
+                    if held {
+                        // The recheck of the mouse button replaced the one of the slow-start
+                        // delay (one timer per window): the delay starts over.
+                        self.effects.push(Effect::Recheck {
+                            window: info.id,
+                            delay_ms: self.settings.general.slow_start_delay_ms,
+                        });
+                        return false;
+                    }
                     self.slow_start.insert(info.id, SlowStart::Done);
                 }
                 self.try_manage(info, false)
+            }
+            Event::WindowHeld(w) => {
+                if !self.windows.contains_key(&w) && !self.held.contains_key(&w) {
+                    self.held.insert(w, self.now_ms.saturating_add(HELD_MAX_MS));
+                    self.effects.push(Effect::Recheck { window: w, delay_ms: HELD_RECHECK_MS });
+                }
+                false
             }
             Event::WindowHidden(info) => self.on_hidden(&info),
             Event::WindowDestroyed(w) => self.on_destroyed(w),
@@ -353,6 +372,7 @@ impl WindowManager {
 
     fn on_destroyed(&mut self, w: WindowId) -> bool {
         self.slow_start.remove(&w);
+        self.held.remove(&w);
         self.unmanaged.remove(&w);
         self.released_minimized.remove(&w);
         self.titlebar_state.remove(&w);
