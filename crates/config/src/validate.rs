@@ -13,6 +13,7 @@ use tessera_core::rules::{
     ConditionsMatch, FlatRule, MAX_ALTERNATIVES, MonitorRef, Rule, RuleSet, TooManyAlternatives, WindowVariant,
     WindowsMatch, WorkspaceRef,
 };
+use tessera_core::settings::{BorderImplementation, TransparencyMode};
 
 use crate::Config;
 use crate::bar::{BarMonitor, BarMonitorKeyword, BarMonitors, WidgetKind};
@@ -532,6 +533,18 @@ fn decorations(c: &mut Checker, cfg: &Config) {
     c.range_i("border.offset", i64::from(cfg.border.offset), -50, 50);
     if cfg.transparency.enabled && cfg.transparency.alpha < 30 {
         c.warn("transparency.alpha", "unfocused windows will be almost invisible");
+    }
+    if cfg.transparency.enabled
+        && cfg.transparency.mode == TransparencyMode::Floating
+        && cfg.transparency.floating_alpha < 30
+    {
+        c.warn("transparency.floating_alpha", "unfocused floating windows will be almost invisible");
+    }
+    if cfg.transparency.front_border && cfg.border.implementation == BorderImplementation::Overlay {
+        c.warn(
+            "transparency.front_border",
+            "only drawn by border.implementation = \"system\" (the overlay border frames the focused window only)",
+        );
     }
     c.range_i("animation.duration_ms", i64::from(cfg.animation.duration_ms), 0, 2000);
     c.range_i("animation.fps", i64::from(cfg.animation.fps), 1, 240);
@@ -2562,5 +2575,23 @@ icon_size = 64"
         assert!(e.iter().any(|m| m.contains("lyrics_dir") && m.contains("must not be empty")), "{e:?}");
         let w = warnings("[bar]\nright = [\"clock\"]\n[bar.widgets.clock]\nreveal = \"word\"\n");
         assert!(w.iter().any(|m| m.contains("reveal is not used by clock widgets")), "{w:?}");
+    }
+
+    #[test]
+    fn transparency_modes_are_checked() {
+        let ok = "[transparency]\nenabled = true\nmode = \"overlap\"\nfront_border = true\n";
+        assert!(warnings(ok).is_empty(), "{:?}", warnings(ok));
+        assert!(
+            warnings("[transparency]\nenabled = true\nmode = \"floating\"\nfloating_alpha = 10\n")
+                .iter()
+                .any(|m| m.contains("transparency.floating_alpha"))
+        );
+        assert!(
+            warnings("[transparency]\nenabled = true\nfloating_alpha = 10\n").is_empty(),
+            "floating_alpha only counts in the mode floating"
+        );
+        let w = warnings("[border]\nimplementation = \"overlay\"\n[transparency]\nfront_border = true\n");
+        assert!(w.iter().any(|m| m.contains("transparency.front_border") && m.contains("system")), "{w:?}");
+        assert!(parse_str("[transparency]\nmode = \"blur\"\n", "test").is_err());
     }
 }

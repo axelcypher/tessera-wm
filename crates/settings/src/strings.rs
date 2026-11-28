@@ -526,6 +526,21 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ),
     ("border.style", "Corners of overlay borders", "Rounded, square, or as Windows draws them."),
     ("transparency.alpha", "Opacity of unfocused windows", "0 is invisible, 255 opaque."),
+    (
+        "transparency.mode",
+        "Which windows become transparent",
+        "All unfocused windows, all except those in front of another window, or floating windows with their own opacity.",
+    ),
+    (
+        "transparency.floating_alpha",
+        "Opacity of floating windows",
+        "Used in the mode \"floating\"; 255 keeps unfocused floating windows opaque.",
+    ),
+    (
+        "transparency.front_border",
+        "Border for windows in front",
+        "Colours the frame of unfocused windows that lie in front of another window (Windows 11 system border).",
+    ),
     ("stackbar.mode", "Show the tabs", "When the tabs above stacked windows are shown."),
     ("stackbar.tab_width", "Tab width (px)", "The largest width of each tab above a stack; tabs get narrower to fit."),
     ("stackbar.gap", "Space between tabs (px)", "The gap between two tabs; clicks in it reach the window behind."),

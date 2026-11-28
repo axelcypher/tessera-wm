@@ -4655,3 +4655,6 @@ include!("tests_p1v13.rs");
 
 // Tests of the phase 1 review, attempt 14 (minimizing keeps stacks).
 include!("tests_p1v14.rs");
+
+// Transparency modes and the border of windows in front (user report of 2026-11-28).
+include!("tests_transparency.rs");

@@ -537,6 +537,7 @@ impl WinPlatform {
             BorderKind::Monocle => c.monocle,
             BorderKind::Floating => c.floating,
             BorderKind::Unfocused => c.unfocused,
+            BorderKind::Front => c.front,
         }
     }
 
@@ -565,7 +566,7 @@ impl WinPlatform {
                 }
             }
             BorderImplementation::Overlay => match kind {
-                Some(k) if k != BorderKind::Unfocused => {
+                Some(k) if !matches!(k, BorderKind::Unfocused | BorderKind::Front) => {
                     self.ui.send(UiCmd::BorderShow { window: w, color: self.border_color(k) });
                 }
                 _ => self.ui.send(UiCmd::BorderHide { window: w }),

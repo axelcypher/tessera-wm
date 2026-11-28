@@ -19,6 +19,10 @@ such as `-rc.1`.
 * `[[wallpaper.widgets]]`, kind `lyrics`: new key `last_word` (`"stay"`, the default, or
   `"break-off"`). Going back to 0.5.0 with `last_word` in the user file: 0.5.0 does not know the
   key and runs without the user file.
+* `[transparency]`: new keys `mode` (`"uniform"`, the default and the behaviour so far,
+  `"overlap"` or `"floating"`), `floating_alpha` (default `255`) and `front_border` (default
+  `false`); `[border.colors]`: new key `front`. Going back to 0.5.0 with one of them in the user
+  file: 0.5.0 does not know the key and runs without the user file.
 
 ### Added
 
@@ -26,6 +30,11 @@ such as `-rc.1`.
   word**, *breaks off and falls away*) the last word of every line breaks off once it has been
   sung, tips over at the corner where it joined the line and falls away while the rest of the
   line stays ([docs/wallpapers.md](docs/wallpapers.md#widgets-lyrics)).
+* Overlapping windows with transparency: `transparency.mode = "overlap"` keeps an unfocused
+  window that lies in front of another one opaque, `"floating"` gives floating windows their own
+  opacity (`floating_alpha`), and `front_border = true` colours the frame of unfocused windows in
+  front with `border.colors.front` (Windows 11 system border). No extra windows, timers or blur
+  ([docs/configuration.md](docs/configuration.md#transparency)).
 
 ### Changed
 
