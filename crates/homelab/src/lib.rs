@@ -31,7 +31,7 @@ mod win;
 pub use data::TileData;
 pub use fetch::{Fetch, Secrets, Target, TileError, TileQuery, decode_credential, fetch_tile};
 pub use source::{TileResult, TileSink, TileThread};
-pub use tile::{sample, tile_layout};
+pub use tile::{sample, tile_body, tile_layout, tile_layout_in};
 pub use view::{Lang, TileView};
 #[cfg(windows)]
 pub use win::{SystemSecrets, WinHttp};

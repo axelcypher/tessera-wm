@@ -12,8 +12,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use tessera_config::widget::WallpaperWidget;
 use tessera_homelab::layout::{TileLayout, place};
-use tessera_homelab::{TileQuery, TileResult, tile_layout};
+use tessera_homelab::{TileQuery, TileResult, tile_body, tile_layout_in};
 
 use crate::plan::SurfacePlan;
 use crate::widgets::WidgetPlan;
@@ -31,7 +32,7 @@ pub struct HomelabRun {
 /// Whether a tile is fully transparent: it is neither drawn nor asked. An opacity that is not a
 /// number counts as 1 (see `look_of`).
 #[must_use]
-pub fn hidden(w: &tessera_config::widget::WallpaperWidget) -> bool {
+pub fn hidden(w: &WallpaperWidget) -> bool {
     w.opacity.is_finite() && w.opacity <= 0.0
 }
 
@@ -69,16 +70,20 @@ pub struct TileRequest {
 }
 
 impl TileRequest {
-    /// The tile of `plan` for the latest results (`None`: not a tile, disabled, fully
-    /// transparent, or without a usable `url`, so that nothing would ever be fetched for it).
+    /// The tile of `plan` for the latest results, with its own body height (`None`: not a tile,
+    /// disabled, fully transparent, or without a usable `url`, so that nothing would ever be
+    /// fetched for it).
     #[must_use]
     pub fn of(plan: &WidgetPlan, results: &TileResults, now: DateTime<Utc>) -> Option<Self> {
-        let w = &plan.widget;
-        if !w.enabled || !w.is_tile() || hidden(w) {
-            return None;
-        }
-        let result = results.get(&TileQuery::of(w)?);
-        let layout = tile_layout(w, result, plan.scale, now);
+        Self::within(plan, results, now, 0.0)
+    }
+
+    /// Like [`Self::of`] with a body at least `body` pixels high at 100 % (the tallest of the
+    /// surface's tiles).
+    #[must_use]
+    pub fn within(plan: &WidgetPlan, results: &TileResults, now: DateTime<Utc>, body: f32) -> Option<Self> {
+        let (w, result) = drawn(plan, results)?;
+        let layout = tile_layout_in(w, result, plan.scale, now, body);
         let at = place(plan.area, w.position(), w.anchor.fraction(), layout.size);
         Some(Self { layout, at, link: w.tile_link() })
     }
@@ -96,10 +101,23 @@ impl TileRequest {
     }
 }
 
-/// The tiles of a surface's widgets.
+/// The widget of `plan` and its latest result when it is a tile that is drawn.
+fn drawn<'a>(plan: &'a WidgetPlan, results: &'a TileResults) -> Option<(&'a WallpaperWidget, Option<&'a TileResult>)> {
+    let w = &plan.widget;
+    if !w.enabled || !w.is_tile() || hidden(w) {
+        return None;
+    }
+    Some((w, results.get(&TileQuery::of(w)?)))
+}
+
+/// The tiles of a surface's widgets. Like the tiles of the homepage's info bar they are all as
+/// tall as the tallest one: each centres its figures in the tallest body, so that every rule on
+/// the surface has the same length and the names line up.
 #[must_use]
 pub fn tile_requests(plans: &[WidgetPlan], results: &TileResults, now: DateTime<Utc>) -> Vec<TileRequest> {
-    plans.iter().filter_map(|p| TileRequest::of(p, results, now)).filter(TileRequest::visible).collect()
+    let body =
+        plans.iter().filter_map(|p| drawn(p, results)).map(|(w, result)| tile_body(w, result, now)).fold(0.0, f32::max);
+    plans.iter().filter_map(|p| TileRequest::within(p, results, now, body)).filter(TileRequest::visible).collect()
 }
 
 /// A click: the button went up within this time after it went down …
@@ -156,7 +174,8 @@ mod tests {
     use std::sync::Arc;
 
     use tessera_config::widget::{TileAnchor, WallpaperWidget, WidgetKind};
-    use tessera_homelab::sample;
+    use tessera_homelab::layout::Shape;
+    use tessera_homelab::{TileData, sample};
 
     use super::*;
 
@@ -220,6 +239,44 @@ mod tests {
         r.link = None;
         assert_eq!(hits_of([0, 0], std::slice::from_ref(&r)).count(), 0, "no link, nothing to open");
         assert!(on_desktop("WorkerW") && on_desktop("Progman") && !on_desktop("Chrome_WidgetWin_1"));
+    }
+
+    /// Like on the homepage, the tiles of a surface are as tall as the tallest one: a host with
+    /// three disks makes the Gatus tile beside it as tall, and every rule as long.
+    #[test]
+    fn the_tiles_of_a_surface_share_the_tallest_body() {
+        let now = Utc::now();
+        let gatus = plan(|_| {});
+        let host = plan(|w| {
+            w.kind = WidgetKind::Glances;
+            w.url = "http://vm-docker-02.example.internal:61208".into();
+        });
+        let disk = |m: &str| tessera_homelab::data::Disk {
+            mount: m.into(),
+            space: tessera_homelab::data::Storage { total: 100.0, free: 40.0 },
+        };
+        let three = tessera_homelab::data::Host {
+            cpu_percent: Some(10.0),
+            mem_percent: Some(20.0),
+            mem_free: Some(1.0),
+            disks: vec![disk("/"), disk("/data"), disk("/srv")],
+        };
+        let mut results = TileResults::new();
+        for (p, data) in [(&gatus, sample(WidgetKind::Gatus, now).unwrap()), (&host, TileData::Host(three))] {
+            results
+                .insert(TileQuery::of(&p.widget).unwrap(), TileResult { data: Ok(data), at: now, failing_since: None });
+        }
+        let alone = TileRequest::of(&gatus, &results, now).unwrap();
+        let both = tile_requests(&[gatus.clone(), host], &results, now);
+        let [g, h] = &both[..] else { panic!("two tiles") };
+        assert_eq!(g.layout.size[1], h.layout.size[1], "equally tall");
+        assert!(g.layout.size[1] > alone.layout.size[1], "taller than alone");
+        let rule = |l: &TileLayout| {
+            l.shapes.iter().find_map(|s| if let Shape::Rule { rect, .. } = s { Some(rect[3]) } else { None })
+        };
+        // 3 rows of 22 and 2 gaps of 2, at 125 %.
+        assert_eq!(rule(&h.layout), Some(70.0 * 1.25));
+        assert_eq!(tile_requests(&[gatus], &results, now)[0], alone, "alone: its own height");
     }
 
     #[test]

@@ -6,7 +6,7 @@ use chrono::{DateTime, Duration, Utc};
 use tessera_config::widget::{TILE_SCALE_RANGE, WallpaperWidget, WidgetKind};
 
 use crate::data::{Apps, Backups, Cluster, Disk, Endpoints, Host, Job, Stacks, Storage, TileData};
-use crate::layout::{Look, Rgba, TileLayout, layout};
+use crate::layout::{Look, Rgba, TileLayout, body_of, layout_in};
 use crate::source::TileResult;
 use crate::view::{Levels, TileView, error_view, loading_view, view};
 
@@ -46,10 +46,30 @@ pub fn look_of(w: &WallpaperWidget, dpi_scale: f32) -> Look {
     }
 }
 
-/// The layout of the tile of `w` for `result`.
+/// The layout of the tile of `w` for `result`, with its own body height.
 #[must_use]
 pub fn tile_layout(w: &WallpaperWidget, result: Option<&TileResult>, dpi_scale: f32, now: DateTime<Utc>) -> TileLayout {
-    layout(&tile_view(w, result, now), &look_of(w, dpi_scale))
+    tile_layout_in(w, result, dpi_scale, now, 0.0)
+}
+
+/// The height of the body of the tile of `w` for `result` at 100 % (see [`crate::layout::body_of`]).
+#[must_use]
+pub fn tile_body(w: &WallpaperWidget, result: Option<&TileResult>, now: DateTime<Utc>) -> f32 {
+    body_of(&tile_view(w, result, now))
+}
+
+/// The layout of the tile of `w` for `result` with a body at least `body` pixels high at 100 %:
+/// the tallest [`tile_body`] of the tiles it stands with, as the homepage's tiles all stretch to
+/// the tallest one.
+#[must_use]
+pub fn tile_layout_in(
+    w: &WallpaperWidget,
+    result: Option<&TileResult>,
+    dpi_scale: f32,
+    now: DateTime<Utc>,
+    body: f32,
+) -> TileLayout {
+    layout_in(&tile_view(w, result, now), &look_of(w, dpi_scale), body)
 }
 
 /// Example figures of a kind, for previews (`None`: not a tile).

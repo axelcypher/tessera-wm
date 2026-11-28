@@ -34,7 +34,8 @@ such as `-rc.1`.
   backup-ui, Gatus, Argo CD and Komodo, each a widget of its own that you place freely, refreshed
   every 15 seconds while visible, yellow from 85 % and red from 95 %; a click on a tile opens the
   system in the browser. The tiles look like the info bar of the homepage, straight on the
-  wallpaper without a card, with lines of equal height between their columns. In the settings
+  wallpaper without a card; the tiles of a monitor are as tall as the tallest one, so the lines
+  between their columns are all equally long. In the settings
   app: Wallpaper → Widgets, with a preview of example figures
   ([docs/wallpapers.md](docs/wallpapers.md#widgets-homelab-status-tiles)).
 

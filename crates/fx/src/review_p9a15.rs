@@ -1,8 +1,9 @@
 //! Review tests of phase 9, attempt 15 (homelab status tiles look like the homepage's info bar),
 //! adopted into the regular suite.
 //!
-//! The checks of the target state (rules, grid, bounds, ear clipping, parity of the pair) are kept
-//! as the reviewer wrote them. The evidence for the findings now checks their corrections:
+//! The checks of the target state (grid, bounds, ear clipping, parity of the pair) are kept as
+//! the reviewer wrote them; the check of the rules follows the info bar's change to rules as high
+//! as the body. The evidence for the findings now checks their corrections:
 //!
 //! - Longhorn asked but not read shows "Longhorn – keine Daten" in yellow (P9v15-N1).
 //! - Every rule lies on whole pixels (P9v15-N2).
@@ -93,8 +94,10 @@ fn variety() -> Vec<(WidgetKind, TileData)> {
 
 const SCALES: [(f32, f32); 6] = [(0.5, 1.0), (0.5, 1.25), (1.0, 1.0), (1.0, 1.5), (2.0, 1.75), (3.0, 1.0)];
 
+/// Since Homelab's change of the info bar (gitops-homelab #129) a rule spans the whole body,
+/// which the tallest tile of the surface sets (reviewer's check of two rows adapted).
 #[test]
-fn every_rule_is_two_rows_high_and_centred_on_the_body() {
+fn every_rule_spans_the_body_and_is_centred_on_it() {
     for (scale, dpi) in SCALES {
         let s = scale * dpi;
         for (kind, data) in variety() {
@@ -102,7 +105,8 @@ fn every_rule_is_two_rows_high_and_centred_on_the_body() {
             let icon = big_icon(&l);
             let middle = icon[1] + icon[3] / 2.0;
             for r in rules(&l) {
-                assert!((r[3] - 46.0 * s).abs() < 1e-3, "{kind:?} at {s}: rule {r:?} is not two rows high");
+                assert!((r[1] - 6.0 * s).abs() < 1e-3, "{kind:?} at {s}: rule {r:?} does not start at the body");
+                assert!(r[3] >= 46.0 * s - 1e-3, "{kind:?} at {s}: rule {r:?} lower than two rows");
                 assert!((r[1] + r[3] / 2.0 - middle).abs() < 1e-3, "{kind:?} at {s}: rule {r:?} not centred");
             }
         }

@@ -4,10 +4,11 @@
 //! A tile looks like one of the homepage's info bar (`#hl-info`): no card, an icon of 20 pixels
 //! on the left, columns of 104 pixels with rows of 12-pixel text, a value on the left and a grey
 //! tag or a small icon on the right, and a bar of 4 pixels below; the name is centred below.
-//! A second column is set off by a thin rule. Every rule has the same height (two rows), and the
-//! body of every tile is at least two rows high, so tiles side by side are equally high and their
-//! names line up, unless a column has more rows or it is a list of three jobs (3 × 16 + 2 × 3.2
-//! pixels, as on the homepage: 86 pixels instead of 78). Rules lie on whole pixels.
+//! A second column is set off by a thin rule as high as the body. As on the homepage (whose tiles
+//! all stretch to the tallest one), the tiles of one surface share the height of their body
+//! ([`body_of`], [`layout_in`]): the tallest content (three disks: three rows) sets it, the others
+//! centre their figures in it. So every rule on a monitor has the same length and the names line
+//! up. The body is at least two rows high. Rules lie on whole pixels.
 //!
 //! Sizes are given at 100 % and multiplied by `scale` (the monitor's DPI scale times the widget's
 //! `scale`). Colours come from the widget's `color` (the text; default `#e2e8f0`, the info bar's
@@ -51,6 +52,8 @@ const MINI: f32 = 12.0;
 const NAME_GAP: f32 = 4.0;
 /// The body is at least two rows high; the rules between columns are that high.
 const BODY: f32 = 2.0 * ROW + ROW_GAP;
+/// The highest body a shared height can ask for (ten rows).
+const MAX_BODY: f32 = 10.0 * ROW + 9.0 * ROW_GAP;
 /// Line widths of the icons, in units of their box.
 const ICON_STROKE: f32 = 1.6;
 const MINI_STROKE: f32 = 2.0;
@@ -251,14 +254,28 @@ fn column_height(rows: usize, list: bool) -> f32 {
     line * rows as f32 + gap * rows.saturating_sub(1) as f32
 }
 
-/// Lays out `view`.
+/// The height of the body of `view` at 100 %: its tallest column, at least two rows.
+#[must_use]
+pub fn body_of(view: &TileView) -> f32 {
+    view.columns.iter().map(|c| column_height(c.len(), view.list)).fold(BODY, f32::max)
+}
+
+/// Lays out `view` with its own body height ([`body_of`]).
 #[must_use]
 pub fn layout(view: &TileView, look: &Look) -> TileLayout {
+    layout_in(view, look, 0.0)
+}
+
+/// Lays out `view` with a body at least `body` pixels high at 100 % (the tallest of the tiles
+/// it stands with); its figures are centred in it and its rules as high as it.
+#[must_use]
+pub fn layout_in(view: &TileView, look: &Look, body: f32) -> TileLayout {
     let s = if look.scale.is_finite() && look.scale > 0.0 { look.scale } else { 1.0 };
     let o = if look.opacity.is_finite() { look.opacity.clamp(0.0, 1.0) } else { 1.0 };
     let pal = Palette::of(look.color, o);
     let full = if view.list { LIST } else { COLUMN };
-    let body = view.columns.iter().map(|c| column_height(c.len(), view.list)).fold(BODY, f32::max);
+    // At most a screen's height, so that a wrong value cannot make a huge texture.
+    let body = if body.is_finite() { body.clamp(0.0, MAX_BODY) } else { 0.0 }.max(body_of(view));
     let width = ICON + view.columns.len().max(1) as f32 * (GAP + full);
     let height = PAD_Y + body + NAME_GAP + LINE + PAD_Y;
     let mut shapes = vec![Shape::Icon {
@@ -273,8 +290,9 @@ pub fn layout(view: &TileView, look: &Look) -> TileLayout {
             (x, full)
         } else {
             shapes.push(Shape::Rule {
-                // On whole pixels, so that every rule is equally sharp at any scale.
-                rect: [(x * s).round(), (PAD_Y + (body - BODY) / 2.0) * s, (RULE * s).round().max(1.0), BODY * s],
+                // As high as the body; on whole pixels, so that every rule is equally sharp at
+                // any scale.
+                rect: [(x * s).round(), PAD_Y * s, (RULE * s).round().max(1.0), body * s],
                 color: pal.track,
             });
             (x + RULE + GAP, full - RULE - GAP)
@@ -686,9 +704,21 @@ mod tests {
         assert_eq!(one.size, [136.0, 6.0 + 46.0 + 4.0 + 16.0 + 6.0]);
         assert_eq!(two.size, [252.0, one.size[1]], "two rows: equally high, the names line up");
         assert_eq!(three.size[1], one.size[1] + 24.0, "a third row adds a row and a gap");
-        // Rules are equally high everywhere (two rows) and centred on the body.
+        // Rules are as high as the body.
         assert_eq!(rules(&two), [[148.0, 6.0, 1.0, 46.0]]);
-        assert_eq!(rules(&three), [[148.0, 18.0, 1.0, 46.0]], "as high as two rows, also next to three");
+        assert_eq!(rules(&three), [[148.0, 6.0, 1.0, 70.0]], "three rows: as high as three");
+        // Tiles standing together share the tallest body: the rule of the two-row tile is as long
+        // as that of the three-row one, its figures and icon centred, its name on the same line.
+        let body = body_of(&view(vec![vec![metric(true); 2], vec![metric(true); 3]]));
+        assert_eq!(body, 70.0);
+        let shared = layout_in(&view(vec![vec![metric(true); 2], vec![metric(true); 2]]), &look(), body);
+        assert_eq!((shared.size, rules(&shared)), (three.size, rules(&three)));
+        let first_bar = |l: &TileLayout| {
+            l.shapes.iter().find_map(|s| if let Shape::Bar { rect, .. } = s { Some(rect[1]) } else { None })
+        };
+        assert_eq!(first_bar(&shared), first_bar(&two).map(|y| y + 12.0), "centred: half a row and gap lower");
+        assert_eq!(layout_in(&view(vec![vec![metric(true); 2]]), &look(), 1e9).size[1], 6.0 + 238.0 + 26.0);
+        assert_eq!(layout_in(&view(vec![vec![metric(true); 2]]), &look(), f32::NAN).size, one.size);
         assert!(rules(&one).is_empty());
         // Bars of 4 pixels, coloured by the tone; a row without a bar keeps its room.
         let bars: Vec<_> = one
