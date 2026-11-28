@@ -15,20 +15,22 @@ use crate::rules::Enforce;
 use crate::settings::HidingBehaviour;
 use crate::window::{WindowId, WindowInfo};
 
-use super::{DRAG_NOISE_PX, Location, MinimizedFrom, PendingKind, SlowStart, WindowManager};
+use super::{
+    DRAG_NOISE_PX, HELD_MAX_MS, HELD_RECHECK_MS, Location, MinimizedFrom, PendingKind, SlowStart, WindowManager,
+};
 
 impl WindowManager {
     pub(super) fn on_event(&mut self, event: Event) -> bool {
         match event {
             Event::WindowShown(info) => self.on_shown(info),
-            Event::Recheck(info) => {
-                if self.windows.contains_key(&info.id) {
-                    return false;
+            Event::Recheck(info) => self.on_recheck(info, None),
+            Event::HeldReleased { info, cursor } => self.on_recheck(info, Some(cursor)),
+            Event::WindowHeld(w) => {
+                if !self.windows.contains_key(&w) && !self.held.contains_key(&w) {
+                    self.held.insert(w, self.now_ms.saturating_add(HELD_MAX_MS));
+                    self.effects.push(Effect::Recheck { window: w, delay_ms: HELD_RECHECK_MS });
                 }
-                if matches!(self.slow_start.get(&info.id), Some(SlowStart::Waiting { .. })) {
-                    self.slow_start.insert(info.id, SlowStart::Done);
-                }
-                self.try_manage(info, false)
+                false
             }
             Event::WindowHidden(info) => self.on_hidden(&info),
             Event::WindowDestroyed(w) => self.on_destroyed(w),
@@ -49,18 +51,76 @@ impl WindowManager {
                 true
             }
             Event::MoveResizeStarted(w) => {
+                self.dropped.remove(&w);
                 if self.windows.contains_key(&w) {
                     self.dragging = Some(w);
                 }
                 false
             }
-            Event::MoveResizeEnded { window, rect, cursor } => self.on_move_resize_end(window, rect, cursor),
+            Event::MoveResizeEnded { window, rect, cursor } => {
+                if self.dropped.remove(&window) {
+                    // The drag that ended was the one during which the window was held: it was
+                    // placed where it was dropped already (`on_recheck`).
+                    self.dragging = None;
+                    return false;
+                }
+                self.on_move_resize_end(window, rect, cursor)
+            }
             Event::MonitorsChanged(infos) => {
                 self.on_monitors_changed(infos);
                 true
             }
             Event::MouseEnteredWindow(w) => self.on_mouse_entered(w),
         }
+    }
+
+    /// A scheduled re-check of a window that is not managed yet: after the `slow-start` delay,
+    /// or once the mouse button that held it is released (`cursor`: where it was released).
+    fn on_recheck(&mut self, info: WindowInfo, cursor: Option<Point>) -> bool {
+        let w = info.id;
+        let held = self.held.remove(&w).is_some();
+        if self.windows.contains_key(&w) {
+            return false;
+        }
+        // Where a dragged window was dropped (also kept over a slow-start delay).
+        // Taken here: put back below only while the slow-start delay still runs.
+        let drop = held.then_some(cursor).flatten().or_else(|| self.pending_drop.remove(&w));
+        if matches!(self.slow_start.get(&w), Some(SlowStart::Waiting { .. })) {
+            if held {
+                // The recheck of the mouse button replaced the one of the slow-start delay (one
+                // timer per window): the delay starts over, and the drop is applied after it.
+                if let Some(cursor) = drop {
+                    self.pending_drop.insert(w, cursor);
+                }
+                self.effects.push(Effect::Recheck { window: w, delay_ms: self.settings.general.slow_start_delay_ms });
+                return false;
+            }
+            self.slow_start.insert(w, SlowStart::Done);
+        }
+        let rect = info.rect;
+        // A dropped window goes to the visible workspace under the cursor in a container of its
+        // own (see `place_new`), not to a rule's workspace or into the stack of the window it
+        // was torn out of.
+        self.drop_at = drop;
+        let managed = self.try_manage(info, false);
+        self.drop_at = None;
+        if !managed {
+            if let Some(cursor) = drop
+                && matches!(self.slow_start.get(&w), Some(SlowStart::Waiting { .. }))
+            {
+                // Its slow-start delay begins only now: the drop is applied after it.
+                self.pending_drop.insert(w, cursor);
+            }
+            return false;
+        }
+        if let Some(cursor) = drop {
+            // Dragged (a tab torn out of a browser) and dropped: it goes where it was dropped,
+            // like a managed window dragged there, not where a new window would go. The end of
+            // the application's move loop may still be on its way; it is not a second drop.
+            self.on_move_resize_end(w, rect, cursor);
+            self.dropped.insert(w);
+        }
+        true
     }
 
     /// Records only the reported visibility of a window (for notifications whose rectangle and
@@ -353,6 +413,9 @@ impl WindowManager {
 
     fn on_destroyed(&mut self, w: WindowId) -> bool {
         self.slow_start.remove(&w);
+        self.held.remove(&w);
+        self.dropped.remove(&w);
+        self.pending_drop.remove(&w);
         self.unmanaged.remove(&w);
         self.released_minimized.remove(&w);
         self.titlebar_state.remove(&w);

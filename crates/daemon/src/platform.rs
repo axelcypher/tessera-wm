@@ -164,6 +164,12 @@ pub trait Platform {
     /// window's real frame, a restore leaves it there) and pending corrections of them must not
     /// move it.
     fn moved_by_user(&mut self, _window: WindowId) {}
+    /// Whether the user holds the primary mouse button down right now (also with swapped
+    /// buttons). A window that appears meanwhile is usually being dragged (a tab torn out of a
+    /// browser) and is managed only once the button is released.
+    fn primary_button_down(&mut self) -> bool {
+        false
+    }
     /// A managed window outside the tiling layout (floating, sticky, in the scratchpad, on a
     /// workspace without tiling) changed its location without a move of the user's
     /// (`Win+Arrow`, the application itself): if it is no longer at the frame Tessera last asked

@@ -42,6 +42,10 @@ abgelegt und begründet die vergebene Note.
 | 3 – Windows-Daemon (Nachprüfung: P3v11-N1 bis N3) | 12 | 8.9 | **bestanden** | [phase-3-attempt-12.md](phase-3-attempt-12.md) |
 | 3 – Windows-Daemon (Nachtrag, kurz: Transparenz ohne bleibendes Layering, Desktop-Symbole auf dem erhöhten Desktop; mitgeprüft Phase 5: `nebula`-Helligkeit, Phase 10) | 13 | 8.6 | **bestanden** | [phase-3-attempt-13.md](phase-3-attempt-13.md) |
 | 3 – Windows-Daemon (Nachprüfung: P3v13-N1 bis N6) | 14 | 9.0 | **bestanden** | [phase-3-attempt-14.md](phase-3-attempt-14.md) |
+| 3 – Windows-Daemon (Nachtrag, kurz: Fenster unter gedrückter Maustaste; mitgeprüft Phase 1) | 15 | 8.4 | nicht bestanden | [phase-3-attempt-15.md](phase-3-attempt-15.md) |
+| 3 – Windows-Daemon (Nachprüfung: P3v15-N1 bis N5) | 16 | 8.5 | **bestanden** | [phase-3-attempt-16.md](phase-3-attempt-16.md) |
+| 3 – Windows-Daemon (Nachprüfung, kurz: P3v16-N1, N5 bis N7) | 17 | 8.7 | **bestanden** | [phase-3-attempt-17.md](phase-3-attempt-17.md) |
+| 3 – Windows-Daemon (Nachtrag, kurz: Befunde des Code-Reviews zu PR #14) | 18 | 8.7 | **bestanden** | [phase-3-attempt-18.md](phase-3-attempt-18.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
@@ -139,8 +143,41 @@ abgelegt und begründet die vergebene Note.
 | 15 – App-Regeln (Nachprüfung: P15v4-M1, P15v4-N1) | 5 | 9.35 | **bestanden** | [phase-15-attempt-5.md](phase-15-attempt-5.md) |
 | 15 – App-Regeln (Nachtrag: App-Gruppen) | 6 | 9.1 | **bestanden** | [phase-15-attempt-6.md](phase-15-attempt-6.md) |
 
-## Offene Punkte (Stand 15.11.2026)
+## Offene Punkte (Stand 28.11.2026)
 
+- **Phase 3, Nachtrag Fenster unter gedrückter Maustaste (Versuch 15, 28.11.2026):** Auf die
+  Meldung des Auftraggebers (ein aus Chrome herausgezogener Tab wurde sofort gekachelt, das
+  Layout sprang herum) wartet Tessera mit dem Einordnen eines Fensters, das bei gedrückter
+  primärer Maustaste erscheint, bis zum Loslassen. Versuch 15 mit 8.4 nicht bestanden.
+  P3v15-N1 (Mittel: nach dem Loslassen landete das Fenster auf dem fokussierten Monitor statt am
+  Ablageort, je nach Timing doch dort) behoben: neues `Event::HeldReleased` mit Mauszeiger, das
+  Fenster wird wie ein dorthin gezogenes platziert, ein spätes `MoveSizeEnd` zählt nicht als
+  zweiter Drop; `MoveSizeEnd` eines gehaltenen Fensters ordnet sofort ein. P3v15-N2 und N3
+  (Doku: Fenster mit einem Tab, nur Anwendungen, die das Fenster während des Ziehens zeigen),
+  N4 (Punkt in der Test-Checkliste von `HANDOFF.md`) und N5 (Review-Tests in
+  `crates/daemon/src/manager/tests.rs` übernommen, die `bug`-Tests umgedreht) behoben.
+  Nachgeprüft in Versuch 16 (8.5, bestanden). Danach behoben:
+  P3v16-N1 (Mittel: auch ein nie gezogenes Fenster, etwa per Doppelklick geöffnet, wurde am
+  Mauszeiger „abgelegt“; jetzt nur nach einem `MoveSizeStart` des gehaltenen Fensters), P3v16-N5
+  (ein Drag über 30 s verschluckte den echten Drop), P3v16-N6 (Review-Tests übernommen, Core-Test
+  für `HeldReleased`/`dropped`) und P3v16-N7 (Doku), nachgeprüft in Versuch 17 (8.7, bestanden).
+  Danach behoben, nicht nachgeprüft: P3v17-N1 (veraltete Einträge in `held_drags`; jetzt bei
+  jedem Recheck und nach einem internen Fehler entfernt), P3v17-N2 (Review-Tests übernommen, der
+  `bug`-Test umgedreht) und P3v17-N3 (Doku, CHANGELOG, Checkliste). Code-Review des PR #14
+  (28.11.2026, neue Projektregel) fand dazu: ein spätes `MoveSizeEnd` brach die Platzierung am
+  Ablageort ab; ein Workspace-Ziel einer Regel auf demselben Monitor versteckte das abgelegte
+  Fenster; P3v16-N2 und P3v16-N4 (s. u.); ein Drag über 30 s wurde mitten im Ziehen gekachelt;
+  der Mauszeiger wurde bis zu 100 ms nach dem Loslassen gelesen. Alles behoben (abgelegte
+  Fenster kommen auf den sichtbaren Workspace unter dem Mauszeiger in eine eigene Kachel, ein
+  slow-start-Fenster behält den Ablageort, der Mauszeiger wird beim Ende des Move-Loops
+  gelesen); im Nachtrags-Review Versuch 18 mit 8.7 bestanden, dabei auch P3v16-N3 (Monocle)
+  als behoben bestätigt. Danach behoben, nicht nachgeprüft: P3v18-N2 (Ende eines früheren
+  Move-Loops blieb in `drop_cursor` stehen), P3v18-N3 (`pending_drop` blieb stehen), P3v18-N4
+  (Review-Tests übernommen, `bug`-Tests umgedreht) und P3v18-N5 (Doku). Offen, niedrig:
+  P3v18-N1 (nach der 30-s-Grenze kachelt ein anderer Weg in `try_manage`, etwa ein
+  Titelwechsel, das Fenster doch mitten im Ziehen; Test in `review-tests/phase-3-attempt-18.rs`).
+  Bekannt wackelig, unabhängig davon: `community_rules_apply_below_the_configured_rules`
+  (Wettlauf mit dem Updater-Thread, `manager/tests.rs`, `status.last_check`).
 - **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
   (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
   8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in

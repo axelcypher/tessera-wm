@@ -179,6 +179,11 @@ waren dort noch nicht installiert.
   `chrome.exe` unberührt; Bild-im-Bild schwebt mit dem Beispiel aus `docs/configuration.md`.
 - [ ] **Einstellungen:** Auswahlfelder, Felder je RGB-Backend, USB-Geräte als `match`-Vorschläge,
   Hell/Dunkel, Schrift (Segoe UI Variable), Dichte.
+- [ ] **Tab herausziehen** (Chrome/Edge): Tab herausziehen und über ein anderes Chrome-Fenster
+  andocken (das Layout bleibt ruhig), als eigenes Fenster fallen lassen (eingeordnet erst beim
+  Loslassen, auf dem Monitor und an der Kachel unter dem Mauszeiger), auch auf dem zweiten
+  Monitor; ein Fenster mit nur einem Tab an ein anderes andocken; mit vertauschten Maustasten;
+  eine Datei im Explorer per Doppelklick öffnen (das Fenster kommt an die Stelle für neue Fenster).
 - [ ] **Stapel-Gruppen:** zwei Anwendungen mit derselben `stack`-Gruppe öffnen; landen sie in
   einem Stapel (auch auf einem anderen Workspace über `workspace = …`)? Bleibt ein herausgezogenes
   Fenster draußen?

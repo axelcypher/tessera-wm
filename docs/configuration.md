@@ -885,6 +885,21 @@ clicks through (`WS_EX_TRANSPARENT`, such as overlays), drag images (class `SysD
 window in which Windows shows what is dragged, also for Chromium and Electron applications), and
 windows narrower or lower than 8 pixels. Tessera does not move them or put them into a stack.
 
+A window that appears while you hold the (primary) mouse button down, for example a tab you tear
+out of Chrome or Edge (Chromium shows the new window while you drag it), is not arranged while
+you drag it: it may still be dropped into another window, and tiling it would reshuffle the
+layout under the mouse. Tessera arranges it once you release the button, or after 30 seconds if
+the button seems to stay pressed; a window you still drag is arranged only when you drop it. If
+you dragged it, it goes where you dropped it, like a window you drag there: to the visible
+workspace of the monitor under the cursor (also against a `monitor` or `workspace` rule), in a
+tile of its own (also with `new_window = "append"` or a `stack` group), at the tile under the
+cursor. A `scratchpad` rule still wins. With `slow-start` it goes there once the delay has
+passed. A window that only appeared while the button was down (opened by a double-click, for
+example) goes where new windows go. The `manage` command takes it at once.
+Applications that create the new window only when you let go of the tab are not affected. A
+window you drag by its only tab into another window disappears into it while you drag; its tile
+closes at that moment, as for any window that is closed.
+
 Whether a window is managed in any case follows from *all* matching rules: one with
 `action = "manage"` is enough, in whatever order, also one of the community rules
 (they manage some windows the heuristics would ignore, such as Everything or console windows).

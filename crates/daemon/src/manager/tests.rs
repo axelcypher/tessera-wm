@@ -31,6 +31,10 @@ struct Desktop {
     foreground: Option<WindowId>,
     monitors: Vec<MonitorInfo>,
     cursor: Point,
+    /// The primary mouse button is held down.
+    button_down: bool,
+    /// `Platform::moved_by_user` calls.
+    moved_by_user: Vec<WindowId>,
     applied: Vec<Effect>,
     hotkeys: Vec<KeyBinding>,
     passed: Vec<Hotkey>,
@@ -134,6 +138,12 @@ impl Platform for Desktop {
     }
     fn is_window(&mut self, window: WindowId) -> bool {
         self.windows.contains_key(&window)
+    }
+    fn primary_button_down(&mut self) -> bool {
+        self.button_down
+    }
+    fn moved_by_user(&mut self, window: WindowId) {
+        self.moved_by_user.push(window);
     }
     fn is_maximized(&mut self, window: WindowId) -> bool {
         self.windows.get(&window).is_some_and(|o| o.info.flags.maximized)
@@ -714,6 +724,1071 @@ fn drag_end_uses_the_cursor_position() {
     raw(&mut m, RawKind::MoveSizeEnd, a);
     let snapshot = m.wm().snapshot();
     assert_eq!(snapshot.monitors[1].workspaces[0].window_count(), 1, "dropped on the second monitor");
+}
+
+/// A tab torn out of a browser: the new window follows the mouse while the button is held and
+/// is arranged only when the user lets go.
+#[test]
+fn window_shown_under_a_pressed_mouse_button_waits_for_the_release() {
+    let env = Env::new("held");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert!(m.wm().is_managed(a));
+    let layout_before = m.wm().snapshot();
+
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    m.platform.foreground = Some(torn);
+    raw(&mut m, RawKind::Foreground, torn);
+    raw(&mut m, RawKind::NameChanged, torn);
+    assert!(!m.wm().is_managed(torn), "not arranged while the button is held");
+    // Still held after a while: still not arranged, the layout stays as it was.
+    advance(&mut m, 1_000);
+    assert!(!m.wm().is_managed(torn));
+    assert_eq!(
+        m.wm().snapshot().monitors[0].workspaces[0].window_count(),
+        layout_before.monitors[0].workspaces[0].window_count()
+    );
+
+    // Dropped as a window of its own: arranged right after the release.
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(torn), "arranged once the button is released");
+}
+
+/// A tab dragged into another window: the temporary window goes away before the button is
+/// released and is never arranged.
+#[test]
+fn window_that_goes_away_while_held_is_never_managed() {
+    let env = Env::new("held-gone");
+    env.write_config(BASE_CONFIG);
+    let mut m = env.manager(Desktop::with_monitors(1));
+    m.start();
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    advance(&mut m, 300);
+    // Attached to another window: hidden first, released, destroyed later.
+    m.platform.windows.get_mut(&torn).unwrap().info.flags.visible = false;
+    raw(&mut m, RawKind::Hidden, torn);
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(!m.wm().is_managed(torn));
+    m.platform.windows.remove(&torn);
+    raw(&mut m, RawKind::Destroyed, torn);
+    assert!(!m.wm().is_managed(torn));
+    assert!(!m.wm().is_held(torn, m.platform.now.get()));
+}
+
+/// Windows that appear without a pressed button are arranged at once, as before; a stuck button
+/// reading does not keep a window out for good.
+#[test]
+fn held_window_is_managed_after_the_time_limit() {
+    let env = Env::new("held-limit");
+    env.write_config(BASE_CONFIG);
+    let mut m = env.manager(Desktop::with_monitors(1));
+    m.start();
+    let plain = m.platform.add(1, "a.exe");
+    raw(&mut m, RawKind::Shown, plain);
+    assert!(m.wm().is_managed(plain));
+
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "b.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    for _ in 0..299 {
+        advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    }
+    assert!(!m.wm().is_managed(torn));
+    advance(&mut m, 2 * tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(torn), "managed after 30 s although the button still reads as pressed");
+}
+
+// Review phase 3, attempt 15 (taken over from review-tests/phase-3-attempt-15.rs).
+
+/// P3v15-N1: a tab torn out on the first monitor and dropped on the second one is arranged
+/// where it was dropped, like a managed window dragged there (`drag_end_uses_the_cursor_position`).
+#[test]
+fn torn_tab_dropped_on_the_second_monitor_lands_there() {
+    let env = Env::new("held-drop");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    let a = d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert!(m.wm().is_managed(a));
+    assert_eq!(m.wm().snapshot().monitors[0].workspaces[0].window_count(), 1);
+
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    raw(&mut m, RawKind::Foreground, torn);
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    // Dragged to the second monitor and dropped there.
+    m.platform.windows.get_mut(&torn).unwrap().info.rect = Rect::new(2500, 100, 400, 300);
+    m.platform.cursor = Point { x: 2600, y: 200 };
+    advance(&mut m, 500);
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(torn));
+    let snapshot = m.wm().snapshot();
+    assert_eq!(snapshot.monitors[1].workspaces[0].window_count(), 1, "where it was dropped");
+    assert_eq!(snapshot.monitors[0].workspaces[0].window_count(), 1);
+}
+
+/// Without the hold (the button reads as released) the same drag ends as a drag of a managed window
+/// and the drop on the second monitor decides.
+#[test]
+fn torn_tab_without_a_hold_the_drop_decides() {
+    let env = Env::new("held-drop-before");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    let a = d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert!(m.wm().is_managed(a));
+    let torn = m.platform.add(2, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    raw(&mut m, RawKind::Foreground, torn);
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    m.platform.windows.get_mut(&torn).unwrap().info.rect = Rect::new(2500, 100, 400, 300);
+    m.platform.cursor = Point { x: 2600, y: 200 };
+    advance(&mut m, 500);
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    let snapshot = m.wm().snapshot();
+    assert_eq!(snapshot.monitors[1].workspaces[0].window_count(), 1, "dropped on the second monitor");
+}
+
+/// P3v15-N1, timing: Windows reports the end of the move loop only once the application has
+/// processed the release. If the poll sees the release first, the window is placed where it was
+/// dropped right away, and the late `MoveSizeEnd` is not taken for a second drop.
+#[test]
+fn torn_tab_placement_does_not_depend_on_when_the_move_end_comes() {
+    let env = Env::new("held-race");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    raw(&mut m, RawKind::Foreground, torn);
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    m.platform.windows.get_mut(&torn).unwrap().info.rect = Rect::new(2500, 100, 400, 300);
+    m.platform.cursor = Point { x: 2600, y: 200 };
+    advance(&mut m, 500);
+    m.platform.button_down = false;
+    // The poll sees the release before the move loop of the busy application has ended.
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(torn));
+    assert_eq!(m.wm().snapshot().monitors[1].workspaces[0].window_count(), 1, "placed where it was dropped");
+    let positions = m.platform.applied.len();
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    let snapshot = m.wm().snapshot();
+    assert_eq!(snapshot.monitors[1].workspaces[0].window_count(), 1, "the late move end changes nothing");
+    assert_eq!(snapshot.monitors[0].workspaces[0].window_count(), 1);
+    assert_eq!(m.platform.applied.len(), positions, "no second jump");
+}
+
+/// The `manage` command takes a held window at once; the later recheck leaves it alone and
+/// the hold is over.
+#[test]
+fn manage_command_takes_a_held_window() {
+    let env = Env::new("held-manage");
+    env.write_config(BASE_CONFIG);
+    let mut m = env.manager(Desktop::with_monitors(1));
+    m.start();
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    raw(&mut m, RawKind::Foreground, torn);
+    assert!(!m.wm().is_managed(torn));
+    assert!(matches!(command(&mut m, "manage"), Response::Ok { .. }));
+    assert!(m.wm().is_managed(torn));
+    assert!(!m.wm().is_held(torn, m.platform.now.get()));
+    advance(&mut m, 300);
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(torn));
+    assert_eq!(m.wm().snapshot().monitors[0].workspaces[0].window_count(), 1);
+}
+
+/// The whole window dragged by its only tab (a managed window) and attached to another
+/// window: the application hides it during the drag, the core forgets it and the layout
+/// closes the gap while the button is still down (as before the change). Dragged out
+/// again, it is held and arranged only after the release.
+#[test]
+fn single_tab_window_attached_and_detached_during_the_drag() {
+    let env = Env::new("held-single");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "chrome.exe");
+    let b = d.add(2, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert!(m.wm().is_managed(a) && m.wm().is_managed(b));
+
+    m.platform.button_down = true;
+    raw(&mut m, RawKind::MoveSizeStart, b);
+    // Over the tab strip of `a`: hidden by Chrome.
+    m.platform.windows.get_mut(&b).unwrap().info.flags.visible = false;
+    raw(&mut m, RawKind::Hidden, b);
+    assert!(!m.wm().is_managed(b), "forgotten while the button is down");
+    assert_eq!(m.wm().snapshot().monitors[0].workspaces[0].window_count(), 1, "the layout closes the gap");
+    // Dragged out again: shown, held.
+    m.platform.windows.get_mut(&b).unwrap().info.flags.visible = true;
+    raw(&mut m, RawKind::Shown, b);
+    assert!(!m.wm().is_managed(b));
+    advance(&mut m, 400);
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, b);
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(b));
+}
+
+/// A click on a window Tessera ignores (a tool window) with the button down holds it for
+/// a moment; after the release nothing changes, and the next window that appears without
+/// a pressed button is managed at once.
+#[test]
+fn click_on_an_ignored_window_while_held() {
+    let env = Env::new("held-ignored");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let tool = d.add(2, "tool.exe");
+    d.windows.get_mut(&tool).unwrap().info.flags.tool_window = true;
+    let mut m = env.manager(d);
+    m.start();
+    assert!(m.wm().is_managed(a) && !m.wm().is_managed(tool));
+    m.platform.button_down = true;
+    m.platform.foreground = Some(tool);
+    raw(&mut m, RawKind::Foreground, tool);
+    assert!(m.wm().is_held(tool, m.platform.now.get()));
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(!m.wm().is_managed(tool));
+    assert!(!m.wm().is_held(tool, m.platform.now.get()));
+    let c = m.platform.add(3, "c.exe");
+    raw(&mut m, RawKind::Shown, c);
+    assert!(m.wm().is_managed(c), "managed at once without a pressed button");
+}
+
+/// A slow-start window that appears under a held button: the slow-start delay runs after
+/// the release.
+#[test]
+fn held_slow_start_delay_runs_after_the_release() {
+    let env = Env::new("held-slow");
+    env.write_config(&format!("{BASE_CONFIG}[[rules]]\nexe = \"slow.exe\"\noptions = [\"slow-start\"]\n"));
+    let mut m = env.manager(Desktop::with_monitors(1));
+    m.start();
+    m.platform.button_down = true;
+    let s = m.platform.add(2, "slow.exe");
+    raw(&mut m, RawKind::Shown, s);
+    advance(&mut m, 1_000);
+    assert!(!m.wm().is_managed(s));
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(!m.wm().is_managed(s), "the slow-start delay starts now");
+    advance(&mut m, 400);
+    assert!(m.wm().is_managed(s));
+}
+
+/// A held window that is hidden when the button is released and shown again later is
+/// managed by that show (the hold is over).
+#[test]
+fn held_window_hidden_at_release_and_shown_later() {
+    let env = Env::new("held-hidden");
+    env.write_config(BASE_CONFIG);
+    let mut m = env.manager(Desktop::with_monitors(1));
+    m.start();
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    m.platform.windows.get_mut(&torn).unwrap().info.flags.visible = false;
+    raw(&mut m, RawKind::Hidden, torn);
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(!m.wm().is_managed(torn));
+    m.platform.windows.get_mut(&torn).unwrap().info.flags.visible = true;
+    raw(&mut m, RawKind::Shown, torn);
+    assert!(m.wm().is_managed(torn));
+}
+
+// Review phase 3, attempt 16 (taken over from review-tests/phase-3-attempt-16.rs).
+
+fn held_ids(m: &Manager<Desktop>, mi: usize) -> Vec<Vec<WindowId>> {
+    m.wm().snapshot().monitors[mi].workspaces[0]
+        .containers
+        .iter()
+        .map(|c| c.windows.iter().map(|w| w.id).collect())
+        .collect()
+}
+
+/// Tears a tab out of `chrome.exe 1`, drags it to the second monitor (cursor at
+/// 2600,200) and keeps the button down. Returns the new window.
+fn held_tear_out(m: &mut Manager<Desktop>, id: u64, exe: &str) -> WindowId {
+    m.platform.button_down = true;
+    let torn = m.platform.add(id, exe);
+    raw(m, RawKind::Shown, torn);
+    raw(m, RawKind::Foreground, torn);
+    raw(m, RawKind::MoveSizeStart, torn);
+    m.platform.windows.get_mut(&torn).unwrap().info.rect = Rect::new(2500, 100, 400, 300);
+    m.platform.cursor = Point { x: 2600, y: 200 };
+    advance(m, 500);
+    torn
+}
+
+/// P3v16-N1: a window that merely appears while the button is pressed (no move loop: a window
+/// opened by a double-click, which Windows delivers on the second press) goes where a new window
+/// goes after the release (`new_window_position = "end"`), not to the tile under the cursor.
+#[test]
+fn window_opened_under_a_click_goes_where_new_windows_go() {
+    let env = Env::new("held16-click");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert_eq!(held_ids(&m, 0), vec![vec![a], vec![b]]);
+    // Double-click in the first tile; the new window shows before the button is up.
+    m.platform.cursor = Point { x: 20, y: 20 };
+    m.platform.button_down = true;
+    let c = m.platform.add(3, "c.exe");
+    raw(&mut m, RawKind::Shown, c);
+    raw(&mut m, RawKind::Foreground, c);
+    assert!(!m.wm().is_managed(c));
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(c));
+    assert_eq!(held_ids(&m, 0), vec![vec![a], vec![b], vec![c]]);
+}
+
+/// Comparison for P3v16-N1: the same window without the pressed button goes to the end.
+#[test]
+fn held_window_opened_without_a_click_goes_to_the_end() {
+    let env = Env::new("held16-noclick");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.cursor = Point { x: 20, y: 20 };
+    let c = m.platform.add(3, "c.exe");
+    raw(&mut m, RawKind::Shown, c);
+    assert_eq!(held_ids(&m, 0), vec![vec![a], vec![b], vec![c]]);
+}
+
+/// P3v16-N5: a drag that lasts longer than the 30-s limit: the window is not tiled under the
+/// mouse while its move loop runs; the real drop decides where it goes.
+#[test]
+fn drag_longer_than_the_limit_ends_where_it_is_dropped() {
+    let env = Env::new("held16-long");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    m.platform.cursor = Point { x: 600, y: 200 };
+    advance(&mut m, 31_000);
+    assert!(!m.wm().is_managed(torn), "not tiled during its move loop, also after the limit");
+    // Still dragged, now onto the second monitor, and dropped there.
+    m.platform.windows.get_mut(&torn).unwrap().info.rect = Rect::new(2500, 100, 400, 300);
+    m.platform.cursor = Point { x: 2600, y: 200 };
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 0);
+    assert!(m.wm().is_managed(torn));
+    assert_eq!(m.wm().snapshot().monitors[1].workspaces[0].window_count(), 1, "the real drop decides");
+    assert_eq!(m.wm().snapshot().monitors[0].workspaces[0].window_count(), 1);
+}
+
+/// `dropped` stays behind when the end of the move loop came first (it triggered the
+/// recheck); a later real drag starts with `MoveSizeStart`, which clears it, so the
+/// drag is not swallowed.
+#[test]
+fn held_stale_dropped_entry_does_not_swallow_a_later_drag() {
+    let env = Env::new("held16-stale");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let torn = held_tear_out(&mut m, 2, "chrome.exe");
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 0);
+    assert!(m.wm().is_managed(torn), "placed right away at the end of the move loop");
+    assert_eq!(m.wm().snapshot().monitors[1].workspaces[0].window_count(), 1);
+    advance(&mut m, 5_000);
+    // Dragged back to the first monitor later.
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    m.platform.windows.get_mut(&torn).unwrap().info.rect = Rect::new(500, 100, 400, 300);
+    m.platform.cursor = Point { x: 600, y: 200 };
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    assert_eq!(m.wm().snapshot().monitors[1].workspaces[0].window_count(), 0);
+    assert_eq!(m.wm().snapshot().monitors[0].workspaces[0].window_count(), 2);
+}
+
+/// The end of the move loop places the window at once (timer due now), without waiting
+/// for the next look at the button.
+#[test]
+fn held_move_end_places_without_waiting_for_the_poll() {
+    let env = Env::new("held16-now");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let torn = held_tear_out(&mut m, 2, "chrome.exe");
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 0);
+    assert!(m.wm().is_managed(torn));
+}
+
+/// A torn-out window that floats by rule follows the drop to the second monitor.
+#[test]
+fn held_floating_rule_follows_the_drop() {
+    let env = Env::new("held16-float");
+    env.write_config(&format!("{BASE_CONFIG}[[rules]]\nexe = \"pip.exe\"\naction = \"float\"\n"));
+    let mut d = Desktop::with_monitors(2);
+    d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let torn = held_tear_out(&mut m, 2, "pip.exe");
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(torn));
+    let snapshot = m.wm().snapshot();
+    assert_eq!(snapshot.monitors[1].workspaces[0].floating.len(), 1);
+    assert_eq!(snapshot.monitors[0].workspaces[0].floating.len(), 0);
+}
+
+/// A torn-out window that reports itself maximized is tiled where it was dropped.
+#[test]
+fn held_maximized_torn_window_tiled_where_dropped() {
+    let env = Env::new("held16-max");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let torn = held_tear_out(&mut m, 2, "chrome.exe");
+    m.platform.windows.get_mut(&torn).unwrap().info.flags.maximized = true;
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(torn));
+    assert_eq!(held_ids(&m, 1), vec![vec![torn]]);
+}
+
+/// A workspace rule: dropped on another monitor, the drop wins over the rule (the window
+/// joins the focused workspace there); the scratchpad keeps the window hidden.
+#[test]
+fn held_workspace_rule_is_overridden_by_a_drop_on_another_monitor() {
+    let env = Env::new("held16-rule");
+    env.write_config(&format!(
+        "{BASE_CONFIG}[[rules]]\nexe = \"web.exe\"\nmonitor = 0\nworkspace = 1\n[[rules]]\nexe = \"pad.exe\"\nscratchpad = true\n"
+    ));
+    let mut d = Desktop::with_monitors(2);
+    d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let torn = held_tear_out(&mut m, 2, "web.exe");
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(torn));
+    let snapshot = m.wm().snapshot();
+    assert_eq!(snapshot.monitors[0].workspaces[1].window_count(), 0, "not on the rule's workspace");
+    assert_eq!(snapshot.monitors[1].workspaces[0].window_count(), 1, "where it was dropped");
+
+    let pad = held_tear_out(&mut m, 3, "pad.exe");
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(pad));
+    assert!(!m.platform.visible(pad), "the scratchpad keeps it hidden");
+}
+
+/// Paused: the window is managed after the release, the layout is not touched.
+#[test]
+fn held_paused_release_does_not_move_anything() {
+    let env = Env::new("held16-paused");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    let a = d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert!(matches!(command(&mut m, "toggle-pause"), Response::Ok { .. }));
+    let before = m.platform.info(a).unwrap().rect;
+    let torn = held_tear_out(&mut m, 2, "chrome.exe");
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert_eq!(m.platform.info(a).unwrap().rect, before);
+    assert_eq!(m.platform.info(torn).unwrap().rect, Rect::new(2500, 100, 400, 300));
+}
+
+// Review phase 3, attempt 17 (taken over from review-tests/phase-3-attempt-17.rs).
+
+fn held17_ids(m: &Manager<Desktop>, mi: usize) -> Vec<Vec<WindowId>> {
+    m.wm().snapshot().monitors[mi].workspaces[0]
+        .containers
+        .iter()
+        .map(|c| c.windows.iter().map(|w| w.id).collect())
+        .collect()
+}
+
+/// P3v16-N1, other monitor: a window opened by a double-click while the cursor is on
+/// the second monitor stays on the focused monitor (`new_window_monitor`), it is not
+/// "dropped" where the cursor is.
+#[test]
+fn held_double_click_window_ignores_the_cursor_monitor() {
+    let env = Env::new("held17-click2");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    let a = d.add(1, "a.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert_eq!(held17_ids(&m, 0), vec![vec![a]]);
+    m.platform.cursor = Point { x: 2600, y: 200 };
+    m.platform.button_down = true;
+    let c = m.platform.add(3, "c.exe");
+    m.platform.windows.get_mut(&c).unwrap().info.rect = Rect::new(2500, 100, 400, 300);
+    raw(&mut m, RawKind::Shown, c);
+    raw(&mut m, RawKind::Foreground, c);
+    assert!(!m.wm().is_managed(c));
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(c));
+    assert_eq!(held17_ids(&m, 0), vec![vec![a], vec![c]]);
+    assert!(held17_ids(&m, 1).is_empty());
+}
+
+/// A window that appears while the user drags another (managed) window is not marked
+/// as dragged: the move loop belongs to the other window.
+#[test]
+fn held_window_shown_during_another_drag_goes_where_new_windows_go() {
+    let env = Env::new("held17-other");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.button_down = true;
+    m.platform.cursor = Point { x: 20, y: 20 };
+    raw(&mut m, RawKind::MoveSizeStart, b);
+    let c = m.platform.add(3, "c.exe");
+    raw(&mut m, RawKind::Shown, c);
+    // b is dropped where it was (its own tile), the button goes up.
+    m.platform.cursor = Point { x: 1500, y: 500 };
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, b);
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(c));
+    assert_eq!(held17_ids(&m, 0), vec![vec![a], vec![b], vec![c]]);
+}
+
+/// A torn-out window that is destroyed during the drag leaves no mark behind: a later
+/// window with the same (reused) handle, opened by a double-click, goes where new
+/// windows go.
+#[test]
+fn held_destroyed_window_leaves_no_drag_mark_for_a_reused_handle() {
+    let env = Env::new("held17-reuse");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.button_down = true;
+    let torn = m.platform.add(3, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    m.platform.windows.remove(&torn);
+    m.platform.z.retain(|x| *x != torn);
+    raw(&mut m, RawKind::Destroyed, torn);
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    advance(&mut m, 2_000);
+    // The handle is reused by a window opened with a double-click in the first tile.
+    m.platform.cursor = Point { x: 20, y: 20 };
+    m.platform.button_down = true;
+    let c = m.platform.add(3, "c.exe");
+    raw(&mut m, RawKind::Shown, c);
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(c));
+    assert_eq!(held17_ids(&m, 0), vec![vec![a], vec![b], vec![c]]);
+}
+
+/// P3v17-N1: the move loop ended while the button stayed down (Chrome: the tab is
+/// docked into another window), then the 30-s limit ran out: the window is managed by
+/// a plain `Recheck`, which also ends its mark in `held_drags`. When the application later hides
+/// the window and shows it again under a click (no drag), it goes where new windows go.
+#[test]
+fn held_drag_mark_ends_with_the_recheck() {
+    let env = Env::new("held17-stale");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.button_down = true;
+    let torn = m.platform.add(3, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    // The move loop ends, the button stays down.
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 0);
+    assert!(!m.wm().is_managed(torn));
+    advance(&mut m, 31_000);
+    assert!(m.wm().is_managed(torn), "managed after the limit");
+    assert_eq!(held17_ids(&m, 0), vec![vec![a], vec![b], vec![torn]]);
+    m.platform.button_down = false;
+    advance(&mut m, 1_000);
+    // Its application hides it ...
+    m.platform.windows.get_mut(&torn).unwrap().info.flags.visible = false;
+    raw(&mut m, RawKind::Hidden, torn);
+    assert!(!m.wm().is_managed(torn));
+    advance(&mut m, 1_000);
+    // ... and shows it again under a click in the first tile.
+    m.platform.cursor = Point { x: 20, y: 20 };
+    m.platform.button_down = true;
+    m.platform.windows.get_mut(&torn).unwrap().info.flags.visible = true;
+    raw(&mut m, RawKind::Shown, torn);
+    assert!(!m.wm().is_managed(torn));
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(torn));
+    assert_eq!(held17_ids(&m, 0), vec![vec![a], vec![b], vec![torn]], "where new windows go");
+}
+
+/// The move loop ended while the button stayed down and the limit runs out before the
+/// release: managed like a new window (focused monitor), the later release does not
+/// move it to the monitor under the cursor (there is no move loop left to end).
+#[test]
+fn held_limit_after_the_move_end_manages_like_a_new_window() {
+    let env = Env::new("held17-limit");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    let a = d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    m.platform.windows.get_mut(&torn).unwrap().info.rect = Rect::new(2500, 100, 400, 300);
+    m.platform.cursor = Point { x: 2600, y: 200 };
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 31_000);
+    assert!(m.wm().is_managed(torn));
+    m.platform.button_down = false;
+    advance(&mut m, 1_000);
+    assert_eq!(held17_ids(&m, 0), vec![vec![a], vec![torn]]);
+}
+
+/// Order: the move loop is reported before the window counts as held (no show or
+/// activation under the button before `MoveSizeStart`). The window is not marked as
+/// dragged and goes where new windows go after the release.
+#[test]
+fn held_move_start_before_the_hold_is_not_a_drag() {
+    let env = Env::new("held17-order");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    let a = d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "chrome.exe");
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    raw(&mut m, RawKind::Shown, torn);
+    m.platform.windows.get_mut(&torn).unwrap().info.rect = Rect::new(2500, 100, 400, 300);
+    m.platform.cursor = Point { x: 2600, y: 200 };
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(torn));
+    assert_eq!(held17_ids(&m, 0), vec![vec![a], vec![torn]]);
+    assert!(held17_ids(&m, 1).is_empty());
+}
+
+// Code review of PR #14 (findings fixed afterwards).
+
+/// The late end of the move loop of a window already placed where it was dropped does not
+/// cancel the position Tessera asked for.
+#[test]
+fn late_move_end_does_not_cancel_the_drop_placement() {
+    let env = Env::new("held-cr-late");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let torn = held_tear_out(&mut m, 2, "chrome.exe");
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(torn));
+    m.platform.moved_by_user.clear();
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    assert!(!m.platform.moved_by_user.contains(&torn), "the placement is not cancelled");
+    // A later drag of the user's is one again.
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    assert!(m.platform.moved_by_user.contains(&torn));
+}
+
+/// With `new_window = "append"` a dropped tab gets a tile of its own; the window it was torn
+/// out of stays where it is.
+#[test]
+fn append_drop_leaves_the_source_window_in_place() {
+    let env = Env::new("held-cr-append");
+    env.write_config(&format!("{BASE_CONFIG}[general]\nnew_window = \"append\"\n"));
+    let mut d = Desktop::with_monitors(2);
+    let a = d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let torn = held_tear_out(&mut m, 2, "chrome.exe");
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 0);
+    assert!(m.wm().is_managed(torn));
+    assert_eq!(held_ids(&m, 0), vec![vec![a]], "the source window stays");
+    assert_eq!(held_ids(&m, 1), vec![vec![torn]]);
+}
+
+/// A rule that sends the application to an inactive workspace of the same monitor: the dropped
+/// tab stays visible, on the workspace under the cursor.
+#[test]
+fn drop_goes_to_the_visible_workspace_against_a_workspace_rule() {
+    let env = Env::new("held-cr-rule");
+    env.write_config(&format!("{BASE_CONFIG}[[rules]]\nexe = \"web.exe\"\nmonitor = 0\nworkspace = 1\n"));
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "web.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    m.platform.windows.get_mut(&torn).unwrap().info.rect = Rect::new(100, 100, 400, 300);
+    m.platform.cursor = Point { x: 150, y: 150 };
+    advance(&mut m, 300);
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 0);
+    assert!(m.wm().is_managed(torn));
+    let snapshot = m.wm().snapshot();
+    assert_eq!(snapshot.monitors[0].workspaces[1].window_count(), 0, "not on the rule's hidden workspace");
+    assert_eq!(snapshot.monitors[0].workspaces[0].window_count(), 2);
+    assert!(held_ids(&m, 0).concat().contains(&a));
+    assert!(m.platform.visible(torn));
+}
+
+/// A slow-start window keeps its drop position over the delay that starts at the release.
+#[test]
+fn slow_start_window_keeps_the_drop_position() {
+    let env = Env::new("held-cr-slow");
+    env.write_config(&format!("{BASE_CONFIG}[[rules]]\nexe = \"slow.exe\"\noptions = [\"slow-start\"]\n"));
+    let mut d = Desktop::with_monitors(2);
+    d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let s = held_tear_out(&mut m, 2, "slow.exe");
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, s);
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(!m.wm().is_managed(s), "the slow-start delay runs");
+    m.platform.cursor = Point { x: 20, y: 20 };
+    advance(&mut m, 1_000);
+    assert!(m.wm().is_managed(s));
+    assert_eq!(m.wm().snapshot().monitors[1].workspaces[0].window_count(), 1, "where it was dropped");
+}
+
+// Review phase 3, attempt 18 (taken over from review-tests/phase-3-attempt-18.rs).
+
+fn held18_ids(m: &Manager<Desktop>, mi: usize) -> Vec<Vec<WindowId>> {
+    m.wm().snapshot().monitors[mi].workspaces[0]
+        .containers
+        .iter()
+        .map(|c| c.windows.iter().map(|w| w.id).collect())
+        .collect()
+}
+
+/// Tears a window of `exe` out (shown and activated under the pressed button, move
+/// loop started), drags it to the second monitor (cursor 2600,200) and keeps the
+/// button down.
+fn held18_tear_out(m: &mut Manager<Desktop>, id: u64, exe: &str) -> WindowId {
+    m.platform.button_down = true;
+    let torn = m.platform.add(id, exe);
+    raw(m, RawKind::Shown, torn);
+    raw(m, RawKind::Foreground, torn);
+    raw(m, RawKind::MoveSizeStart, torn);
+    m.platform.windows.get_mut(&torn).unwrap().info.rect = Rect::new(2500, 100, 400, 300);
+    m.platform.cursor = Point { x: 2600, y: 200 };
+    advance(m, 500);
+    torn
+}
+
+fn held18_positions(m: &Manager<Desktop>, w: WindowId) -> Vec<Rect> {
+    m.platform
+        .applied
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Position { window, rect, .. } if *window == w => Some(*rect),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `drop_cursor`: the cursor is read when the move loop ends. A cursor that moves on
+/// before the timer looks (up to 100 ms later in the real loop) does not change where
+/// the window goes.
+#[test]
+fn held18_drop_uses_the_cursor_of_the_move_end() {
+    let env = Env::new("held18-cursor");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    let a = d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let torn = held18_tear_out(&mut m, 2, "chrome.exe");
+    m.platform.button_down = false;
+    // The move loop ends on the second monitor; the event is handled without a flush of
+    // the timers, and the cursor is already back on the first monitor when they fire.
+    m.handle(Msg::Raw(RawEvent { kind: RawKind::MoveSizeEnd, window: torn }));
+    m.platform.cursor = Point { x: 200, y: 200 };
+    advance(&mut m, 0);
+    assert!(m.wm().is_managed(torn));
+    assert_eq!(held18_ids(&m, 1), vec![vec![torn]], "where the move loop ended");
+    assert_eq!(held18_ids(&m, 0), vec![vec![a]]);
+}
+
+/// P3v16-N3 (status): monocle on the focused monitor, the tab is dropped on the second
+/// monitor: `place_new` now puts it on the monitor under the cursor, so the monocle
+/// workspace no longer swallows the drop.
+#[test]
+fn held18_monocle_on_the_focused_monitor_keeps_the_drop_on_the_other() {
+    let env = Env::new("held18-monocle");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    let a = d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert!(matches!(command(&mut m, "toggle-monocle"), Response::Ok { .. }));
+    let torn = held18_tear_out(&mut m, 2, "chrome.exe");
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 0);
+    assert!(m.wm().is_managed(torn));
+    assert_eq!(held18_ids(&m, 1), vec![vec![torn]], "on the monitor where it was dropped");
+    assert_eq!(held18_ids(&m, 0), vec![vec![a]]);
+}
+
+/// Monocle on the monitor under the cursor: the dropped window joins that workspace
+/// (it stays in the monocle view, there is no tile under the cursor).
+#[test]
+fn held18_monocle_on_the_drop_monitor_takes_the_window() {
+    let env = Env::new("held18-monocle-here");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "chrome.exe");
+    let b = d.add(3, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert!(matches!(command(&mut m, "toggle-monocle"), Response::Ok { .. }));
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    m.platform.cursor = Point { x: 50, y: 50 };
+    advance(&mut m, 300);
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 0);
+    assert!(m.wm().is_managed(torn));
+    assert_eq!(held18_ids(&m, 0).concat().len(), 3);
+    assert!(held18_ids(&m, 0).concat().contains(&a) && held18_ids(&m, 0).concat().contains(&b));
+}
+
+/// A `stack` group: the dropped tab gets a tile of its own, the stack of the window it
+/// was torn out of stays as it is.
+#[test]
+fn held18_stack_group_drop_gets_a_tile_of_its_own() {
+    let env = Env::new("held18-stack");
+    env.write_config(&format!("{BASE_CONFIG}[[rules]]\nexe = \"chrome.exe\"\nstack = \"web\"\n"));
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "chrome.exe");
+    let b = d.add(3, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert_eq!(held18_ids(&m, 0), vec![vec![a], vec![b]]);
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    // Dropped on b's tile (right half).
+    m.platform.windows.get_mut(&torn).unwrap().info.rect = Rect::new(1200, 300, 400, 300);
+    m.platform.cursor = Point { x: 1400, y: 500 };
+    advance(&mut m, 300);
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 0);
+    assert!(m.wm().is_managed(torn));
+    let ids = held18_ids(&m, 0);
+    assert_eq!(ids.len(), 3, "a tile of its own: {ids:?}");
+    assert!(ids.iter().all(|c| c.len() == 1), "no stack: {ids:?}");
+}
+
+/// Sticky rule: the dropped window stays where it was dropped (on the second monitor);
+/// it is not moved to the centre of the focused monitor as before the change.
+#[test]
+fn held18_sticky_drop_stays_on_the_drop_monitor() {
+    let env = Env::new("held18-sticky");
+    env.write_config(&format!("{BASE_CONFIG}[[rules]]\nexe = \"pip.exe\"\naction = \"manage\"\nsticky = true\n"));
+    let mut d = Desktop::with_monitors(2);
+    d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let torn = held18_tear_out(&mut m, 2, "pip.exe");
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 0);
+    assert!(m.wm().is_managed(torn));
+    assert!(
+        held18_positions(&m, torn).iter().all(|r| r.x >= 1920),
+        "not moved off the drop monitor: {:?}",
+        held18_positions(&m, torn)
+    );
+}
+
+/// Floating rule: the dropped window floats on the visible workspace of the drop
+/// monitor and is not moved.
+#[test]
+fn held18_float_drop_floats_on_the_drop_monitor() {
+    let env = Env::new("held18-float");
+    env.write_config(&format!("{BASE_CONFIG}[[rules]]\nexe = \"fl.exe\"\naction = \"float\"\n"));
+    let mut d = Desktop::with_monitors(2);
+    d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let torn = held18_tear_out(&mut m, 2, "fl.exe");
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 0);
+    assert!(matches!(m.wm().locate(torn), Some(tessera_core::wm::Location::Floating { monitor: 1, .. })));
+    assert!(held18_positions(&m, torn).iter().all(|r| r.x >= 1920));
+}
+
+/// Scratchpad rule: the rule wins over the drop, the window disappears into the
+/// scratchpad when it is released (the documentation does not mention it).
+#[test]
+fn held18_scratchpad_rule_wins_over_the_drop() {
+    let env = Env::new("held18-pad");
+    env.write_config(&format!("{BASE_CONFIG}[[rules]]\nexe = \"pad.exe\"\nscratchpad = true\n"));
+    let mut d = Desktop::with_monitors(2);
+    d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let torn = held18_tear_out(&mut m, 2, "pad.exe");
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 0);
+    assert!(matches!(m.wm().locate(torn), Some(tessera_core::wm::Location::Scratchpad(_))));
+    assert!(!m.platform.visible(torn));
+}
+
+/// P3v18-N2: the move loop ended while the button stayed down (docked), then the application
+/// starts a new move loop for the same window (torn out again) that lasts beyond the limit: the
+/// end of the first loop is forgotten, the window is not tiled during the second one.
+#[test]
+fn held_second_move_loop_after_the_limit_is_not_tiled() {
+    let env = Env::new("held18-redrag");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let torn = held18_tear_out(&mut m, 2, "chrome.exe");
+    raw(&mut m, RawKind::MoveSizeEnd, torn); // docked, button still down
+    advance(&mut m, 1_000);
+    assert!(!m.wm().is_managed(torn));
+    raw(&mut m, RawKind::MoveSizeStart, torn); // torn out again
+    advance(&mut m, 31_000);
+    assert!(!m.wm().is_managed(torn), "not tiled during the second move loop");
+}
+
+/// P3v18-N3: the delayed slow-start recheck does not manage the window (hidden meanwhile); its
+/// drop position is forgotten. Shown again later under a click (no drag), it goes where new
+/// windows go.
+#[test]
+fn held_stale_pending_drop_is_forgotten() {
+    let env = Env::new("held18-pending");
+    env.write_config(&format!("{BASE_CONFIG}[[rules]]\nexe = \"slow.exe\"\noptions = [\"slow-start\"]\n"));
+    let mut d = Desktop::with_monitors(2);
+    let a = d.add(1, "a.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let s = held18_tear_out(&mut m, 2, "slow.exe");
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, s);
+    advance(&mut m, 0);
+    assert!(!m.wm().is_managed(s), "the slow-start delay runs");
+    // Hidden by its application during the delay: the delayed recheck does not manage it.
+    m.platform.windows.get_mut(&s).unwrap().info.flags.visible = false;
+    advance(&mut m, 2_000);
+    assert!(!m.wm().is_managed(s));
+    // Later shown again on the first monitor under a click, no move loop.
+    m.platform.cursor = Point { x: 200, y: 200 };
+    m.platform.windows.get_mut(&s).unwrap().info.rect = Rect::new(100, 100, 400, 300);
+    m.platform.windows.get_mut(&s).unwrap().info.flags.visible = true;
+    m.platform.button_down = true;
+    raw(&mut m, RawKind::Shown, s);
+    raw(&mut m, RawKind::Foreground, s);
+    advance(&mut m, 200);
+    m.platform.button_down = false;
+    advance(&mut m, 2_000);
+    assert!(m.wm().is_managed(s));
+    assert_eq!(held18_ids(&m, 0), vec![vec![a], vec![s]], "where new windows go");
+    assert!(held18_ids(&m, 1).is_empty());
+}
+
+/// The internal-error restart clears the drag marks: a window torn out before the
+/// panic and shown later under a click is not "dropped".
+#[test]
+fn held18_restart_after_an_internal_error_forgets_the_drag() {
+    let env = Env::new("held18-panic");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    let a = d.add(1, "a.exe");
+    let mut m = env.manager(d);
+    m.start();
+    let torn = held18_tear_out(&mut m, 2, "chrome.exe");
+    assert!(m.held_drags.contains(&torn));
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    assert!(m.drop_cursor.contains_key(&torn));
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    m.platform.explode.store(true, Ordering::SeqCst);
+    let result =
+        catch_unwind(AssertUnwindSafe(|| m.handle(Msg::Raw(RawEvent { kind: RawKind::NameChanged, window: torn }))));
+    std::panic::set_hook(previous);
+    assert!(result.is_err());
+    m.recover_from_panic();
+    assert!(m.held_drags.is_empty(), "cleared by the restart");
+    assert!(m.drop_cursor.is_empty());
+    let _ = a;
 }
 
 #[test]

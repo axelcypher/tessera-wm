@@ -26,7 +26,7 @@ use tessera_config::{Config, Hotkey, LoadedConfig};
 use tessera_core::settings::HidingBehaviour;
 use tessera_core::snapshot::{SessionState, SessionWindow};
 use tessera_core::wm::WorkspaceLayoutState;
-use tessera_core::{Command, Effect, Event, MonitorInfo, WindowId, WindowManager};
+use tessera_core::{Command, Effect, Event, MonitorInfo, Point, WindowId, WindowManager};
 use tessera_ipc::{Notification, Peer, Request, Response};
 use tokio::sync::broadcast;
 
@@ -202,6 +202,12 @@ pub struct Manager<P: Platform> {
     reported_hotkey_errors: BTreeSet<Hotkey>,
     monitors: Vec<MonitorInfo>,
     moving: Option<WindowId>,
+    /// Held windows (see `Event::WindowHeld`) the user drags in a move loop (a torn out tab):
+    /// placed where they are dropped. A window that merely appeared under a pressed button
+    /// (opened by a double-click) is placed like any new window.
+    held_drags: BTreeSet<WindowId>,
+    /// Where the move loop of a held window ended (the drop), read when it ended.
+    drop_cursor: BTreeMap<WindowId, Point>,
     /// Windows the executor was asked to position. When the core stops managing one (`unmanage`,
     /// its application hid it, …) the executor is told to forget where Tessera wanted it.
     positioned: BTreeSet<WindowId>,
@@ -284,6 +290,8 @@ impl<P: Platform> Manager<P> {
             reported_hotkey_errors: BTreeSet::new(),
             monitors: Vec::new(),
             moving: None,
+            held_drags: BTreeSet::new(),
+            drop_cursor: BTreeMap::new(),
             positioned: BTreeSet::new(),
             watched: Vec::new(),
             ffm: false,
@@ -1049,6 +1057,20 @@ impl<P: Platform> Manager<P> {
         // The window the core takes for the foreground window, also an unmanaged one: `manage`
         // acts on it, so the core must hear when it is minimized or hidden.
         let foreground = self.wm.foreground_window() == Some(w);
+        if !managed
+            && matches!(
+                raw.kind,
+                RawKind::Shown | RawKind::Uncloaked | RawKind::MinimizeEnd | RawKind::Foreground | RawKind::NameChanged
+            )
+            && self.platform.primary_button_down()
+        {
+            // Appeared (or activated, renamed) under a pressed mouse button: most likely a tab
+            // the user tears out of a browser or drags between windows. Arranging it now would
+            // reshuffle the layout under the drag, and the window may still be dropped into
+            // another one; the core waits until the button is released.
+            let now = self.now();
+            self.wm.handle_event(Event::WindowHeld(w), now);
+        }
         let event = match raw.kind {
             RawKind::Shown => self.platform.window_info(w).map(Event::WindowShown),
             RawKind::Uncloaked => match self.platform.window_info(w) {
@@ -1076,6 +1098,8 @@ impl<P: Platform> Manager<P> {
                 if self.moving == Some(w) {
                     self.moving = None;
                 }
+                self.held_drags.remove(&w);
+                self.drop_cursor.remove(&w);
                 if self.tracked.forget(w) {
                     self.tracked_dirty = true;
                     self.mirror_hidden();
@@ -1105,6 +1129,12 @@ impl<P: Platform> Manager<P> {
                 // Also windows Tessera does not manage (any more): where the user puts one is
                 // where it is.
                 self.platform.moved_by_user(w);
+                if !managed && self.wm.was_held(w) {
+                    // A new move loop (torn out again after it was docked): the end of the
+                    // earlier one is no drop.
+                    self.held_drags.insert(w);
+                    self.drop_cursor.remove(&w);
+                }
                 managed.then(|| {
                     self.moving = Some(w);
                     Event::MoveResizeStarted(w)
@@ -1114,7 +1144,21 @@ impl<P: Platform> Manager<P> {
                 if self.moving == Some(w) {
                     self.moving = None;
                 }
-                self.platform.moved_by_user(w);
+                // The late end of the move loop of a window Tessera already placed where it was
+                // dropped: it must not cancel that placement.
+                if !(managed && self.wm.just_dropped(w)) {
+                    self.platform.moved_by_user(w);
+                }
+                if managed {
+                    self.held_drags.remove(&w);
+                }
+                if !managed && self.wm.was_held(w) {
+                    // The move loop of a held window (a torn out tab) ended: dropped, placed
+                    // right away (the timer does not wait for its next look at the button).
+                    self.drop_cursor.insert(w, self.platform.cursor_position());
+                    let now = self.now();
+                    self.timers.schedule(TimerKey::Recheck(w), now);
+                }
                 if managed {
                     let cursor = self.platform.cursor_position();
                     self.platform.window_info(w).map(|info| Event::MoveResizeEnded {
@@ -1325,7 +1369,28 @@ impl<P: Platform> Manager<P> {
         let now = self.now();
         match key {
             TimerKey::Recheck(w) => {
-                let event = self.platform.window_info(w).map_or(Event::WindowDestroyed(w), Event::Recheck);
+                let pressed = self.wm.was_held(w) && self.platform.is_window(w) && self.platform.primary_button_down();
+                let in_move_loop = self.held_drags.contains(&w) && !self.drop_cursor.contains_key(&w);
+                if pressed && (self.wm.is_held(w, now) || in_move_loop) {
+                    // Still dragged (in a move loop also beyond the time limit: its end places
+                    // the window): look again shortly.
+                    self.timers.schedule(TimerKey::Recheck(w), now + tessera_core::wm::HELD_RECHECK_MS);
+                    return;
+                }
+                // Not kept beyond this recheck: a later show of the window is no drop.
+                let dragged = self.held_drags.remove(&w);
+                let dropped_at = self.drop_cursor.remove(&w);
+                let event = match self.platform.window_info(w) {
+                    None => Event::WindowDestroyed(w),
+                    // Dragged in a move loop and dropped: placed where it was dropped. (Not when
+                    // the time limit ends the hold during the drag: the end of the move loop then
+                    // places the managed window.)
+                    Some(info) if dragged && self.wm.was_held(w) && !pressed => {
+                        let cursor = dropped_at.unwrap_or_else(|| self.platform.cursor_position());
+                        Event::HeldReleased { info, cursor }
+                    }
+                    Some(info) => Event::Recheck(info),
+                };
                 self.wm.handle_event(event, now);
             }
             TimerKey::DisplayChange => {
@@ -2256,6 +2321,8 @@ impl<P: Platform> Manager<P> {
                     tracing::warn!("community rules not applied after the restart: {e}");
                 }
                 self.moving = None;
+                self.held_drags.clear();
+                self.drop_cursor.clear();
                 self.timers = TimerQueue::default();
                 self.options.restore_session = false;
                 let result = catch_unwind(AssertUnwindSafe(|| self.take_over(false)));
