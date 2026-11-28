@@ -1357,8 +1357,10 @@ environment variable. Tessera only reads the credentials, at every request. On t
 machine, Castellan writes them from Vault into the Credential Manager of the user (generic
 credentials `tessera/k3s`, `tessera/argocd`, `tessera/komodo-key`, `tessera/komodo-secret` and,
 when needed, `tessera/backup-ui`, `tessera/gatus`, `tessera/crontab-ui`, user `tessera`, the
-secret as the password). Without Castellan, create a credential once in a terminal; `cmdkey` asks
-for the secret, so it does not land in the command history:
+secret as the password): each entry is listed in `credentials.json` of Castellan's configuration
+repository with its Vault path, and Castellan writes them on start, every 6 hours and with *Jetzt
+abgleichen* on its Vault page. Without Castellan, create a credential once in a terminal; `cmdkey`
+asks for the secret, so it does not land in the command history:
 
 ```text
 cmdkey /generic:tessera/argocd /user:tessera /pass
