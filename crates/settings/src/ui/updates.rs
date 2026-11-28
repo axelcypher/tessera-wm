@@ -68,7 +68,7 @@ pub(crate) fn access_line(s: &UpdateStatus) -> Option<(String, bool)> {
         (
             format!(
                 "No token in the credential manager: Tessera's repository is private, so GitHub shows its releases \
-                 only with a token with read access. Store it with: {CREDENTIAL_COMMAND}"
+                 only with a token with read access. Store it with {CREDENTIAL_COMMAND} (it asks for the token)."
             ),
             true,
         )

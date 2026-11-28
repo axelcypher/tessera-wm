@@ -208,7 +208,7 @@ pub fn update_status(s: &UpdateStatus, now: u64) -> String {
             format!("token from the credential manager ({CREDENTIAL})")
         } else {
             format!(
-                "without sign-in (no token in the credential manager as {CREDENTIAL}; store one with `{CREDENTIAL_COMMAND}`)"
+                "without sign-in (no token in the credential manager as {CREDENTIAL}; store one with `{CREDENTIAL_COMMAND}`, which asks for it)"
             )
         };
         let _ = writeln!(out, "access:     {access}");

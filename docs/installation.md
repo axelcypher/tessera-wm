@@ -296,16 +296,22 @@ cancel the administrator prompt, nothing changes and the update stays offered.
   credential `latinum/github/releases`:
 
   ```powershell
-  cmdkey /generic:latinum/github/releases /user:token /pass:<token>
+  cmdkey /generic:latinum/github/releases /user:token /pass
   ```
+
+  `cmdkey` then asks for the password: paste the token there. That way it is neither on the
+  command line, where other programs could read it, nor in the history of the shell.
 
   The other Latinum applications (Scry, Cavea, Castellan) read the same entry, so one token with
   read access to their repositories serves all of them. Tessera reads it for every check and
   download (no restart needed), sends it only to `api.github.com` and never to the storage the
   download is sent on to, and neither logs nor saves it. Without it GitHub answers with 404, and
   `tesserac update status` and the settings application say how to store one; a token that is
-  invalid or expired is reported as such (status 401). Remove it with
-  `cmdkey /delete:latinum/github/releases`.
+  invalid or expired is reported as such (status 401), while checking as well as while
+  downloading. Remove it with `cmdkey /delete:latinum/github/releases`.
+* If the repository is ever renamed or moved, GitHub's API answers with a redirect. Tessera does
+  not follow it (the releases at the new address would not pass its checks); it reports the
+  move and points at the release page, from which that update is installed by hand.
 * What a check found is kept in `%LOCALAPPDATA%\Tessera\update.json`, so a version is announced
   only once and the tray entry is back after a restart.
 

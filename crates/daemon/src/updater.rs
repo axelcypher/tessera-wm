@@ -245,6 +245,46 @@ fn offered(release: &ReleaseInfo, current: &Version, channel: UpdateChannel) -> 
         && (channel == UpdateChannel::Prerelease || !release.prerelease)
 }
 
+/// Whether `status` asks to follow a redirect.
+fn is_redirect(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+/// Explains why GitHub's API refused a request for `what` (status 401, 403, 404 or 429),
+/// depending on whether a token from the credential manager was sent; `None` for other answers.
+fn refused(status: u16, signed_in: bool, what: &str) -> Option<String> {
+    Some(match status {
+        401 => format!(
+            "GitHub refused the token in the credential manager ({CREDENTIAL}, status 401): it is invalid or expired"
+        ),
+        403 | 429 if signed_in => format!(
+            "GitHub refused the request (status {status}); the limit of requests per hour may be reached, or the \
+             token in the credential manager ({CREDENTIAL}) may not read {REPOSITORY}"
+        ),
+        403 | 429 => {
+            format!("GitHub refused the request (status {status}); the limit of requests per hour may be reached")
+        }
+        404 if signed_in => format!(
+            "GitHub does not show {what} (status 404): the token in the credential manager ({CREDENTIAL}) has no \
+             access to {REPOSITORY}, or the repository was renamed"
+        ),
+        404 => format!(
+            "GitHub does not show {what} (status 404): the repository is private; store a token with read access in \
+             the credential manager as {CREDENTIAL}"
+        ),
+        _ => return None,
+    })
+}
+
+/// The error for a redirect within GitHub's API: the repository was renamed or moved. It is not
+/// followed, because the releases at the new address would not match this copy's checks.
+fn moved(status: u16) -> String {
+    format!(
+        "GitHub answered with status {status}: the repository {REPOSITORY} was renamed or moved, so this copy of \
+         Tessera cannot update itself; download the current version from {RELEASES_PAGE}"
+    )
+}
+
 impl Updater {
     /// Creates the updater for the running version `current`, which publishes its status in
     /// `shared`, and reads what it remembers.
@@ -446,28 +486,9 @@ impl Updater {
                 Ok(release)
             }
             304 => Ok(self.saved.release.clone().filter(|r| offered(r, &self.current, channel))),
-            401 => Err(format!(
-                "GitHub refused the token in the credential manager ({CREDENTIAL}, status 401): it is invalid or \
-                 expired"
-            )),
-            403 | 429 if signed_in => Err(format!(
-                "GitHub refused the request (status {}); the limit of requests per hour may be reached, or the \
-                 token in the credential manager ({CREDENTIAL}) may not read {REPOSITORY}",
-                response.status
-            )),
-            403 | 429 => Err(format!(
-                "GitHub refused the request (status {}); the limit of requests per hour may be reached",
-                response.status
-            )),
-            404 if signed_in => Err(format!(
-                "GitHub does not show the releases of {REPOSITORY} (status 404): the token in the credential \
-                 manager ({CREDENTIAL}) has no access to the repository, or it was renamed"
-            )),
-            404 => Err(format!(
-                "GitHub does not show the releases of {REPOSITORY} (status 404): the repository is private; store a \
-                 token with read access in the credential manager as {CREDENTIAL}"
-            )),
-            status => Err(format!("GitHub answered with status {status}")),
+            status if is_redirect(status) => Err(moved(status)),
+            status => Err(refused(status, signed_in, &format!("the releases of {REPOSITORY}"))
+                .unwrap_or_else(|| format!("GitHub answered with status {status}"))),
         }
     }
 
@@ -476,14 +497,19 @@ impl Updater {
     /// redirect to its storage (or, rarely, with the file); the redirect is followed only to
     /// [`is_storage_redirect`] addresses and without the token (the address is signed), and must
     /// answer with the file itself.
+    ///
+    /// A refusal by the API (401, 403, 404, 429) is explained like one of the list of releases;
+    /// `file` names the file in that message.
     fn fetch_asset(
         &mut self,
         url: &str,
+        file: &str,
         max_size: usize,
         deadline: Duration,
         progress: &mut dyn FnMut(u64, Option<u64>),
     ) -> Result<HttpResponse, String> {
         let token = self.token();
+        let signed_in = token.is_some();
         let request = HttpRequest {
             url: url.to_owned(),
             max_size,
@@ -493,12 +519,18 @@ impl Updater {
             ..HttpRequest::default()
         };
         let response = self.http.download(&request, deadline, progress)?;
-        if !matches!(response.status, 301 | 302 | 303 | 307 | 308) {
+        if let Some(e) = refused(response.status, signed_in, &format!("{file} of the release")) {
+            return Err(e);
+        }
+        if !is_redirect(response.status) {
             return Ok(response);
         }
         let location = response.location.unwrap_or_default();
         if !is_storage_redirect(&location) {
             let host = tessera_config::community::parse_https_url(&location).map_or(location.clone(), |u| u.host);
+            if host == community::TOKEN_HOST {
+                return Err(moved(response.status));
+            }
             return Err(format!(
                 "GitHub sent the download to '{host}', which is not GitHub's storage; nothing was installed"
             ));
@@ -566,7 +598,13 @@ impl Updater {
         self.status.downloaded = 0;
         self.status.total = (release.installer_size > 0).then_some(release.installer_size);
         self.set_activity(UpdateActivity::Downloading);
-        let sums = self.fetch_asset(&release.checksums_asset, MAX_CHECKSUM_SIZE, CHECKSUM_DEADLINE, &mut |_, _| {})?;
+        let sums = self.fetch_asset(
+            &release.checksums_asset,
+            CHECKSUM_FILE,
+            MAX_CHECKSUM_SIZE,
+            CHECKSUM_DEADLINE,
+            &mut |_, _| {},
+        )?;
         if sums.status != 200 {
             return Err(format!("{CHECKSUM_FILE} could not be downloaded (status {})", sums.status));
         }
@@ -574,13 +612,14 @@ impl Updater {
             .ok_or_else(|| format!("{CHECKSUM_FILE} lists no checksum for {}", release.installer))?;
         let shared = Arc::clone(&self.shared);
         let url = release.installer_asset.clone();
-        let msi = self.fetch_asset(&url, MAX_INSTALLER_SIZE, DOWNLOAD_DEADLINE, &mut |done, total| {
-            let mut s = lock(&shared);
-            s.downloaded = done;
-            if total.is_some() {
-                s.total = total;
-            }
-        })?;
+        let msi =
+            self.fetch_asset(&url, &release.installer, MAX_INSTALLER_SIZE, DOWNLOAD_DEADLINE, &mut |done, total| {
+                let mut s = lock(&shared);
+                s.downloaded = done;
+                if total.is_some() {
+                    s.total = total;
+                }
+            })?;
         if msi.status != 200 {
             return Err(format!("the installer could not be downloaded (status {})", msi.status));
         }

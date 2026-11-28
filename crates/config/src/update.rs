@@ -39,8 +39,9 @@ pub const STORAGE_HOSTS: [&str; 3] =
 /// repository (a generic credential, shared by the Latinum applications; the user name does not
 /// matter).
 pub const CREDENTIAL: &str = "latinum/github/releases";
-/// How to store the token (shown where it is missing).
-pub const CREDENTIAL_COMMAND: &str = "cmdkey /generic:latinum/github/releases /user:token /pass:<token>";
+/// How to store the token (shown where it is missing). Without a value after `/pass`, `cmdkey`
+/// asks for the token, so it is neither on the command line nor in the shell's history.
+pub const CREDENTIAL_COMMAND: &str = "cmdkey /generic:latinum/github/releases /user:token /pass";
 /// The checksum file of a release.
 pub const CHECKSUM_FILE: &str = "SHA256SUMS.txt";
 /// Shortest accepted `interval_hours`.
