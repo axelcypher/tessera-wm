@@ -1230,6 +1230,192 @@ fn held_paused_release_does_not_move_anything() {
     assert_eq!(m.platform.info(torn).unwrap().rect, Rect::new(2500, 100, 400, 300));
 }
 
+// Review phase 3, attempt 17 (taken over from review-tests/phase-3-attempt-17.rs).
+
+fn held17_ids(m: &Manager<Desktop>, mi: usize) -> Vec<Vec<WindowId>> {
+    m.wm().snapshot().monitors[mi].workspaces[0]
+        .containers
+        .iter()
+        .map(|c| c.windows.iter().map(|w| w.id).collect())
+        .collect()
+}
+
+/// P3v16-N1, other monitor: a window opened by a double-click while the cursor is on
+/// the second monitor stays on the focused monitor (`new_window_monitor`), it is not
+/// "dropped" where the cursor is.
+#[test]
+fn held_double_click_window_ignores_the_cursor_monitor() {
+    let env = Env::new("held17-click2");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    let a = d.add(1, "a.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert_eq!(held17_ids(&m, 0), vec![vec![a]]);
+    m.platform.cursor = Point { x: 2600, y: 200 };
+    m.platform.button_down = true;
+    let c = m.platform.add(3, "c.exe");
+    m.platform.windows.get_mut(&c).unwrap().info.rect = Rect::new(2500, 100, 400, 300);
+    raw(&mut m, RawKind::Shown, c);
+    raw(&mut m, RawKind::Foreground, c);
+    assert!(!m.wm().is_managed(c));
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(c));
+    assert_eq!(held17_ids(&m, 0), vec![vec![a], vec![c]]);
+    assert!(held17_ids(&m, 1).is_empty());
+}
+
+/// A window that appears while the user drags another (managed) window is not marked
+/// as dragged: the move loop belongs to the other window.
+#[test]
+fn held_window_shown_during_another_drag_goes_where_new_windows_go() {
+    let env = Env::new("held17-other");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.button_down = true;
+    m.platform.cursor = Point { x: 20, y: 20 };
+    raw(&mut m, RawKind::MoveSizeStart, b);
+    let c = m.platform.add(3, "c.exe");
+    raw(&mut m, RawKind::Shown, c);
+    // b is dropped where it was (its own tile), the button goes up.
+    m.platform.cursor = Point { x: 1500, y: 500 };
+    m.platform.button_down = false;
+    raw(&mut m, RawKind::MoveSizeEnd, b);
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(c));
+    assert_eq!(held17_ids(&m, 0), vec![vec![a], vec![b], vec![c]]);
+}
+
+/// A torn-out window that is destroyed during the drag leaves no mark behind: a later
+/// window with the same (reused) handle, opened by a double-click, goes where new
+/// windows go.
+#[test]
+fn held_destroyed_window_leaves_no_drag_mark_for_a_reused_handle() {
+    let env = Env::new("held17-reuse");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.button_down = true;
+    let torn = m.platform.add(3, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    m.platform.windows.remove(&torn);
+    m.platform.z.retain(|x| *x != torn);
+    raw(&mut m, RawKind::Destroyed, torn);
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    advance(&mut m, 2_000);
+    // The handle is reused by a window opened with a double-click in the first tile.
+    m.platform.cursor = Point { x: 20, y: 20 };
+    m.platform.button_down = true;
+    let c = m.platform.add(3, "c.exe");
+    raw(&mut m, RawKind::Shown, c);
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(c));
+    assert_eq!(held17_ids(&m, 0), vec![vec![a], vec![b], vec![c]]);
+}
+
+/// P3v17-N1: the move loop ended while the button stayed down (Chrome: the tab is
+/// docked into another window), then the 30-s limit ran out: the window is managed by
+/// a plain `Recheck`, which also ends its mark in `held_drags`. When the application later hides
+/// the window and shows it again under a click (no drag), it goes where new windows go.
+#[test]
+fn held_drag_mark_ends_with_the_recheck() {
+    let env = Env::new("held17-stale");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.button_down = true;
+    let torn = m.platform.add(3, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    // The move loop ends, the button stays down.
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 0);
+    assert!(!m.wm().is_managed(torn));
+    advance(&mut m, 31_000);
+    assert!(m.wm().is_managed(torn), "managed after the limit");
+    assert_eq!(held17_ids(&m, 0), vec![vec![a], vec![b], vec![torn]]);
+    m.platform.button_down = false;
+    advance(&mut m, 1_000);
+    // Its application hides it ...
+    m.platform.windows.get_mut(&torn).unwrap().info.flags.visible = false;
+    raw(&mut m, RawKind::Hidden, torn);
+    assert!(!m.wm().is_managed(torn));
+    advance(&mut m, 1_000);
+    // ... and shows it again under a click in the first tile.
+    m.platform.cursor = Point { x: 20, y: 20 };
+    m.platform.button_down = true;
+    m.platform.windows.get_mut(&torn).unwrap().info.flags.visible = true;
+    raw(&mut m, RawKind::Shown, torn);
+    assert!(!m.wm().is_managed(torn));
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(torn));
+    assert_eq!(held17_ids(&m, 0), vec![vec![a], vec![b], vec![torn]], "where new windows go");
+}
+
+/// The move loop ended while the button stayed down and the limit runs out before the
+/// release: managed like a new window (focused monitor), the later release does not
+/// move it to the monitor under the cursor (there is no move loop left to end).
+#[test]
+fn held_limit_after_the_move_end_manages_like_a_new_window() {
+    let env = Env::new("held17-limit");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    let a = d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "chrome.exe");
+    raw(&mut m, RawKind::Shown, torn);
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    m.platform.windows.get_mut(&torn).unwrap().info.rect = Rect::new(2500, 100, 400, 300);
+    m.platform.cursor = Point { x: 2600, y: 200 };
+    raw(&mut m, RawKind::MoveSizeEnd, torn);
+    advance(&mut m, 31_000);
+    assert!(m.wm().is_managed(torn));
+    m.platform.button_down = false;
+    advance(&mut m, 1_000);
+    assert_eq!(held17_ids(&m, 0), vec![vec![a], vec![torn]]);
+}
+
+/// Order: the move loop is reported before the window counts as held (no show or
+/// activation under the button before `MoveSizeStart`). The window is not marked as
+/// dragged and goes where new windows go after the release.
+#[test]
+fn held_move_start_before_the_hold_is_not_a_drag() {
+    let env = Env::new("held17-order");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    let a = d.add(1, "chrome.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.button_down = true;
+    let torn = m.platform.add(2, "chrome.exe");
+    raw(&mut m, RawKind::MoveSizeStart, torn);
+    raw(&mut m, RawKind::Shown, torn);
+    m.platform.windows.get_mut(&torn).unwrap().info.rect = Rect::new(2500, 100, 400, 300);
+    m.platform.cursor = Point { x: 2600, y: 200 };
+    m.platform.button_down = false;
+    advance(&mut m, tessera_core::wm::HELD_RECHECK_MS);
+    assert!(m.wm().is_managed(torn));
+    assert_eq!(held17_ids(&m, 0), vec![vec![a], vec![torn]]);
+    assert!(held17_ids(&m, 1).is_empty());
+}
+
 #[test]
 fn ipc_commands_queries_and_errors() {
     let env = Env::new("ipc");

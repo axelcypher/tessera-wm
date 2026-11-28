@@ -182,7 +182,8 @@ waren dort noch nicht installiert.
 - [ ] **Tab herausziehen** (Chrome/Edge): Tab herausziehen und über ein anderes Chrome-Fenster
   andocken (das Layout bleibt ruhig), als eigenes Fenster fallen lassen (eingeordnet erst beim
   Loslassen, auf dem Monitor und an der Kachel unter dem Mauszeiger), auch auf dem zweiten
-  Monitor; ein Fenster mit nur einem Tab an ein anderes andocken; mit vertauschten Maustasten.
+  Monitor; ein Fenster mit nur einem Tab an ein anderes andocken; mit vertauschten Maustasten;
+  eine Datei im Explorer per Doppelklick öffnen (das Fenster kommt an die Stelle für neue Fenster).
 - [ ] **Stapel-Gruppen:** zwei Anwendungen mit derselben `stack`-Gruppe öffnen; landen sie in
   einem Stapel (auch auf einem anderen Workspace über `workspace = …`)? Bleibt ein herausgezogenes
   Fenster draußen?

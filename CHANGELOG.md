@@ -31,7 +31,8 @@ such as `-rc.1`.
 
 * A window that appears while the mouse button is held down (a tab torn out of a browser or
   another tabbed application, also on its way into another window) is arranged only once the
-  button is released, where it was dropped: the layout no longer jumps around during the drag
+  button is released (a dragged one where it was dropped): the layout no longer jumps around
+  during the drag
   ([docs/configuration.md](docs/configuration.md#rules)).
 * Settings: more space between the window's edges and the page, the page tabs, the icon of the
   title bar and the status line (20 px instead of 14 px).

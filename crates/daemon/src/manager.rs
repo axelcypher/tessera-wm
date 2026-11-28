@@ -1363,12 +1363,14 @@ impl<P: Platform> Manager<P> {
                     self.timers.schedule(TimerKey::Recheck(w), now + tessera_core::wm::HELD_RECHECK_MS);
                     return;
                 }
+                // Not kept beyond this recheck: a later show of the window is no drop.
+                let dragged = self.held_drags.remove(&w);
                 let event = match self.platform.window_info(w) {
                     None => Event::WindowDestroyed(w),
                     // Dragged in a move loop and dropped: placed where it was dropped. (Not when
                     // the time limit ends the hold during the drag: the end of the move loop then
                     // places the managed window.)
-                    Some(info) if self.wm.was_held(w) && !pressed && self.held_drags.remove(&w) => {
+                    Some(info) if dragged && self.wm.was_held(w) && !pressed => {
                         Event::HeldReleased { info, cursor: self.platform.cursor_position() }
                     }
                     Some(info) => Event::Recheck(info),
@@ -2303,6 +2305,7 @@ impl<P: Platform> Manager<P> {
                     tracing::warn!("community rules not applied after the restart: {e}");
                 }
                 self.moving = None;
+                self.held_drags.clear();
                 self.timers = TimerQueue::default();
                 self.options.restore_session = false;
                 let result = catch_unwind(AssertUnwindSafe(|| self.take_over(false)));

@@ -44,6 +44,7 @@ abgelegt und begründet die vergebene Note.
 | 3 – Windows-Daemon (Nachprüfung: P3v13-N1 bis N6) | 14 | 9.0 | **bestanden** | [phase-3-attempt-14.md](phase-3-attempt-14.md) |
 | 3 – Windows-Daemon (Nachtrag, kurz: Fenster unter gedrückter Maustaste; mitgeprüft Phase 1) | 15 | 8.4 | nicht bestanden | [phase-3-attempt-15.md](phase-3-attempt-15.md) |
 | 3 – Windows-Daemon (Nachprüfung: P3v15-N1 bis N5) | 16 | 8.5 | **bestanden** | [phase-3-attempt-16.md](phase-3-attempt-16.md) |
+| 3 – Windows-Daemon (Nachprüfung, kurz: P3v16-N1, N5 bis N7) | 17 | 8.7 | **bestanden** | [phase-3-attempt-17.md](phase-3-attempt-17.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
@@ -154,11 +155,14 @@ abgelegt und begründet die vergebene Note.
   (Doku: Fenster mit einem Tab, nur Anwendungen, die das Fenster während des Ziehens zeigen),
   N4 (Punkt in der Test-Checkliste von `HANDOFF.md`) und N5 (Review-Tests in
   `crates/daemon/src/manager/tests.rs` übernommen, die `bug`-Tests umgedreht) behoben.
-  Nachgeprüft in Versuch 16 (8.5, bestanden). Danach behoben, Nachprüfung ausstehend:
+  Nachgeprüft in Versuch 16 (8.5, bestanden). Danach behoben:
   P3v16-N1 (Mittel: auch ein nie gezogenes Fenster, etwa per Doppelklick geöffnet, wurde am
   Mauszeiger „abgelegt“; jetzt nur nach einem `MoveSizeStart` des gehaltenen Fensters), P3v16-N5
   (ein Drag über 30 s verschluckte den echten Drop), P3v16-N6 (Review-Tests übernommen, Core-Test
-  für `HeldReleased`/`dropped`) und P3v16-N7 (Doku). Offen, niedrig: P3v16-N2 (mit
+  für `HeldReleased`/`dropped`) und P3v16-N7 (Doku), nachgeprüft in Versuch 17 (8.7, bestanden).
+  Danach behoben, nicht nachgeprüft: P3v17-N1 (veraltete Einträge in `held_drags`; jetzt bei
+  jedem Recheck und nach einem internen Fehler entfernt), P3v17-N2 (Review-Tests übernommen, der
+  `bug`-Test umgedreht) und P3v17-N3 (Doku, CHANGELOG, Checkliste). Offen, niedrig: P3v16-N2 (mit
   `new_window = "append"` oder einer Stapel-Gruppe nimmt der Drop den ganzen Stapel samt
   Quellfenster mit), P3v16-N3 (Monocle auf dem fokussierten Monitor ignoriert den Drop auf einem
   anderen) und P3v16-N4 (ein slow-start-Fenster verliert den Ablageort); Tests dazu in
