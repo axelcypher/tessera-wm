@@ -49,9 +49,19 @@ pub enum Event {
     /// A window that is not managed appeared, was activated or renamed while the user held the
     /// primary mouse button: typically a tab torn out of a browser (or another tabbed
     /// application) that follows the mouse and may be dropped into another window. It is not
-    /// managed until an [`Event::Recheck`], which the platform sends once the button is released
-    /// (see [`crate::wm::WindowManager::is_held`]); after 30 seconds it is managed anyway.
+    /// managed until an [`Event::HeldReleased`] (or [`Event::Recheck`]), which the platform sends
+    /// once the button is released (see [`crate::wm::WindowManager::is_held`]); after 30 seconds
+    /// it is managed anyway.
     WindowHeld(WindowId),
+    /// The mouse button that held a window (see [`Event::WindowHeld`]) was released, or the time
+    /// limit passed: the window is re-evaluated like after [`Event::Recheck`] and, if it is
+    /// managed now, placed where it was dropped (like a managed window dragged there).
+    HeldReleased {
+        /// The window, as it is now.
+        info: WindowInfo,
+        /// Mouse cursor position (selects the target monitor and drop position).
+        cursor: Point,
+    },
     /// The window's state changed without a show/hide (e.g. it was maximized or restored via
     /// its title bar, or moved by the application).
     WindowStateChanged(WindowInfo),

@@ -42,6 +42,7 @@ abgelegt und begründet die vergebene Note.
 | 3 – Windows-Daemon (Nachprüfung: P3v11-N1 bis N3) | 12 | 8.9 | **bestanden** | [phase-3-attempt-12.md](phase-3-attempt-12.md) |
 | 3 – Windows-Daemon (Nachtrag, kurz: Transparenz ohne bleibendes Layering, Desktop-Symbole auf dem erhöhten Desktop; mitgeprüft Phase 5: `nebula`-Helligkeit, Phase 10) | 13 | 8.6 | **bestanden** | [phase-3-attempt-13.md](phase-3-attempt-13.md) |
 | 3 – Windows-Daemon (Nachprüfung: P3v13-N1 bis N6) | 14 | 9.0 | **bestanden** | [phase-3-attempt-14.md](phase-3-attempt-14.md) |
+| 3 – Windows-Daemon (Nachtrag, kurz: Fenster unter gedrückter Maustaste; mitgeprüft Phase 1) | 15 | 8.4 | nicht bestanden | [phase-3-attempt-15.md](phase-3-attempt-15.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
@@ -139,8 +140,20 @@ abgelegt und begründet die vergebene Note.
 | 15 – App-Regeln (Nachprüfung: P15v4-M1, P15v4-N1) | 5 | 9.35 | **bestanden** | [phase-15-attempt-5.md](phase-15-attempt-5.md) |
 | 15 – App-Regeln (Nachtrag: App-Gruppen) | 6 | 9.1 | **bestanden** | [phase-15-attempt-6.md](phase-15-attempt-6.md) |
 
-## Offene Punkte (Stand 15.11.2026)
+## Offene Punkte (Stand 28.11.2026)
 
+- **Phase 3, Nachtrag Fenster unter gedrückter Maustaste (Versuch 15, 28.11.2026):** Auf die
+  Meldung des Auftraggebers (ein aus Chrome herausgezogener Tab wurde sofort gekachelt, das
+  Layout sprang herum) wartet Tessera mit dem Einordnen eines Fensters, das bei gedrückter
+  primärer Maustaste erscheint, bis zum Loslassen. Versuch 15 mit 8.4 nicht bestanden.
+  P3v15-N1 (Mittel: nach dem Loslassen landete das Fenster auf dem fokussierten Monitor statt am
+  Ablageort, je nach Timing doch dort) behoben: neues `Event::HeldReleased` mit Mauszeiger, das
+  Fenster wird wie ein dorthin gezogenes platziert, ein spätes `MoveSizeEnd` zählt nicht als
+  zweiter Drop; `MoveSizeEnd` eines gehaltenen Fensters ordnet sofort ein. P3v15-N2 und N3
+  (Doku: Fenster mit einem Tab, nur Anwendungen, die das Fenster während des Ziehens zeigen),
+  N4 (Punkt in der Test-Checkliste von `HANDOFF.md`) und N5 (Review-Tests in
+  `crates/daemon/src/manager/tests.rs` übernommen, die `bug`-Tests umgedreht) behoben.
+  Nachprüfung ausstehend.
 - **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
   (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
   8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in

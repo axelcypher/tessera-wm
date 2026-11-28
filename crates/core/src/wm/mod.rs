@@ -303,6 +303,9 @@ pub struct WindowManager {
     /// Windows that appeared while the user held the mouse button (a tab dragged out of a
     /// browser, see [`Event::WindowHeld`]), with the time after which they are managed anyway.
     held: BTreeMap<WindowId, u64>,
+    /// Held windows placed where the mouse button was released (see `on_recheck`): the end of
+    /// their move loop, if it arrives afterwards, is not a second drop.
+    dropped: BTreeSet<WindowId>,
     /// Newly managed windows that were placed on an inactive workspace and have not been hidden
     /// yet; their activation events are stale.
     placed_hidden: BTreeSet<WindowId>,
@@ -409,6 +412,7 @@ impl WindowManager {
             unmanaged: BTreeSet::new(),
             slow_start: BTreeMap::new(),
             held: BTreeMap::new(),
+            dropped: BTreeSet::new(),
             placed_hidden: BTreeSet::new(),
             unmaximizing: BTreeMap::new(),
             self_hidden: BTreeMap::new(),
@@ -473,10 +477,18 @@ impl WindowManager {
     /// Whether a window that appeared while the user held the mouse button (see
     /// [`Event::WindowHeld`]) still waits for the button to be released at `now_ms`. The
     /// platform keeps looking (every [`HELD_RECHECK_MS`]) while this holds and the button is
-    /// pressed, and sends [`Event::Recheck`] once it is released.
+    /// pressed, and sends [`Event::HeldReleased`] once it is released.
     #[must_use]
     pub fn is_held(&self, w: WindowId, now_ms: u64) -> bool {
         !self.windows.contains_key(&w) && self.held.get(&w).is_some_and(|until| now_ms < *until)
+    }
+
+    /// Whether a window not managed yet was held by the mouse button (see
+    /// [`Event::WindowHeld`]), also if its time limit has passed: once the button is released
+    /// the platform sends [`Event::HeldReleased`] for it instead of [`Event::Recheck`].
+    #[must_use]
+    pub fn was_held(&self, w: WindowId) -> bool {
+        !self.windows.contains_key(&w) && self.held.contains_key(&w)
     }
 
     /// All managed windows.
@@ -1187,6 +1199,7 @@ impl WindowManager {
         self.pending.remove(&w);
         self.slow_start.remove(&w);
         self.held.remove(&w);
+        self.dropped.remove(&w);
         self.placed_hidden.remove(&w);
         self.unmaximizing.remove(&w);
         self.self_hidden.remove(&w);

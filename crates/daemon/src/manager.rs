@@ -1129,6 +1129,12 @@ impl<P: Platform> Manager<P> {
                     self.moving = None;
                 }
                 self.platform.moved_by_user(w);
+                if !managed && self.wm.was_held(w) {
+                    // The move loop of a held window (a torn out tab) ended: dropped, placed
+                    // right away (the timer does not wait for its next look at the button).
+                    let now = self.now();
+                    self.timers.schedule(TimerKey::Recheck(w), now);
+                }
                 if managed {
                     let cursor = self.platform.cursor_position();
                     self.platform.window_info(w).map(|info| Event::MoveResizeEnded {
@@ -1344,7 +1350,13 @@ impl<P: Platform> Manager<P> {
                     self.timers.schedule(TimerKey::Recheck(w), now + tessera_core::wm::HELD_RECHECK_MS);
                     return;
                 }
-                let event = self.platform.window_info(w).map_or(Event::WindowDestroyed(w), Event::Recheck);
+                let event = match self.platform.window_info(w) {
+                    None => Event::WindowDestroyed(w),
+                    Some(info) if self.wm.was_held(w) => {
+                        Event::HeldReleased { info, cursor: self.platform.cursor_position() }
+                    }
+                    Some(info) => Event::Recheck(info),
+                };
                 self.wm.handle_event(event, now);
             }
             TimerKey::DisplayChange => {
