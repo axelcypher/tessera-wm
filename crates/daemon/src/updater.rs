@@ -44,7 +44,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use serde::{Deserialize, Serialize};
@@ -254,8 +254,12 @@ fn is_redirect(status: u16) -> bool {
 /// depending on whether a token from the credential manager was sent; `None` for other answers.
 fn refused(status: u16, signed_in: bool, what: &str) -> Option<String> {
     Some(match status {
-        401 => format!(
+        401 if signed_in => format!(
             "GitHub refused the token in the credential manager ({CREDENTIAL}, status 401): it is invalid or expired"
+        ),
+        401 => format!(
+            "GitHub asks for a sign-in (status 401); store a token with read access in the credential manager as \
+             {CREDENTIAL}"
         ),
         403 | 429 if signed_in => format!(
             "GitHub refused the request (status {status}); the limit of requests per hour may be reached, or the \
@@ -329,6 +333,9 @@ impl Updater {
             current: current.to_owned(),
             installable: system.installable(),
             releases_page: RELEASES_PAGE.to_owned(),
+            // Read once at the start, so the status does not say "no token" until the first
+            // check; every check and download reads it again.
+            token: system.token().is_some(),
             ..UpdateStatus::default()
         };
         let mut updater = Self {
@@ -508,6 +515,7 @@ impl Updater {
         deadline: Duration,
         progress: &mut dyn FnMut(u64, Option<u64>),
     ) -> Result<HttpResponse, String> {
+        let started = Instant::now();
         let token = self.token();
         let signed_in = token.is_some();
         let request = HttpRequest {
@@ -535,8 +543,13 @@ impl Updater {
                 "GitHub sent the download to '{host}', which is not GitHub's storage; nothing was installed"
             ));
         }
+        // Both requests share the deadline.
+        let left = deadline.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return Err(format!("{file} was not downloaded within {} s", deadline.as_secs()));
+        }
         let request = HttpRequest { url: location, max_size, no_redirects: true, ..HttpRequest::default() };
-        self.http.download(&request, deadline, progress)
+        self.http.download(&request, left, progress)
     }
 
     /// Installs the release offered: after asking (`confirmed` is `None`, from the tray) or

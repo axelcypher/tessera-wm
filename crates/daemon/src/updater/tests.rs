@@ -1069,3 +1069,28 @@ fn p14v4_a_file_redirected_within_the_api_is_not_followed() {
     assert!(!env.http.requests().iter().any(|r| r.url == moved));
     assert!(env.system.0.lock().unwrap().installs.is_empty());
 }
+
+// Code review of the pull request (28.11.2026).
+
+/// After a restart the status says that a token is stored before the first check of this run,
+/// instead of telling the user to store one.
+#[test]
+fn the_status_shows_the_token_before_the_first_check() {
+    let env = Env::new("token-at-start");
+    env.system.0.lock().unwrap().token = Some("github_pat_11SECRET".into());
+    let u = env.updater("0.2.0");
+    assert!(lock(&u.shared).token);
+    assert!(env.http.requests().is_empty(), "nothing was asked yet");
+}
+
+/// A 401 without a token asks for one instead of calling a missing token invalid.
+#[test]
+fn a_401_without_a_token_asks_for_one() {
+    let env = Env::new("401-anonymous");
+    env.http.answer(RELEASES_API_URL, 401, b"{\"message\":\"Requires authentication\"}", None);
+    let mut u = env.updater("0.2.0");
+    u.check();
+    let error = lock(&u.shared).last_error.clone().unwrap_or_default();
+    assert!(error.contains("store a token") && error.contains(CREDENTIAL), "{error}");
+    assert!(!error.contains("invalid or expired"), "{error}");
+}
