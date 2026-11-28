@@ -2825,7 +2825,7 @@
           ]
         },
         "always_on_top": {
-          "description": "Keep the window above all other windows (`true`), or take that away from it (`false`,\nalso when its application makes it always on top itself), while Tessera manages it. Not\nset: left to the application.",
+          "description": "Keep the window above all other windows (`true`), or take that away from it (`false`,\nalso when its application makes it always on top itself), while Tessera manages it. Not\nset: left to the application. Dialogs follow their window: `false` does not apply to them.",
           "type": [
             "boolean",
             "null"

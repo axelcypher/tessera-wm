@@ -354,7 +354,7 @@ pub struct Rule {
     pub titlebar: Option<bool>,
     /// Keep the window above all other windows (`true`), or take that away from it (`false`,
     /// also when its application makes it always on top itself), while Tessera manages it. Not
-    /// set: left to the application.
+    /// set: left to the application. Dialogs follow their window: `false` does not apply to them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub always_on_top: Option<bool>,
     /// Compatibility options for applications with unusual window behaviour.

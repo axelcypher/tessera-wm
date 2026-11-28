@@ -15,7 +15,7 @@ use crate::rules::Enforce;
 use crate::settings::HidingBehaviour;
 use crate::window::{WindowId, WindowInfo};
 
-use super::{DRAG_NOISE_PX, Location, MinimizedFrom, PendingKind, SlowStart, WindowManager};
+use super::{DRAG_NOISE_PX, Location, MinimizedFrom, PendingKind, SlowStart, TOPMOST_GUARD_MS, WindowManager};
 
 impl WindowManager {
     pub(super) fn on_event(&mut self, event: Event) -> bool {
@@ -97,6 +97,14 @@ impl WindowManager {
         let Some(m) = self.windows.get_mut(&w) else { return };
         let previous = m.info.clone();
         m.info = info.clone();
+        // Tessera changed the always-on-top state a moment ago and the window's thread has not
+        // carried the request out yet: the report is stale, not the application changing it back.
+        if let Some(change) = self.topmost_state.get(&w)
+            && info.flags.topmost != change.applied
+            && now.saturating_sub(change.requested) < TOPMOST_GUARD_MS
+        {
+            m.info.flags.topmost = change.applied;
+        }
         // Keep the last applied rectangle as the reference; reported rectangles of hidden
         // windows can be stale.
         if info.rect.is_empty() {

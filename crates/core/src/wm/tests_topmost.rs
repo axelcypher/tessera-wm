@@ -28,9 +28,10 @@ fn os_topmost(h: &Harness, w: WindowId) -> bool {
     h.os[&w].info.flags.topmost
 }
 
-/// The application changes the always-on-top state of its window; Tessera learns it from the
-/// window's next report (here: it gets the focus).
+/// The application changes the always-on-top state of its window (after Tessera's last request
+/// was carried out); Tessera learns it from the window's next report (here: it gets the focus).
 fn app_sets_topmost(h: &mut Harness, w: WindowId, on: bool) -> Vec<Effect> {
+    h.now += TOPMOST_GUARD_MS;
     h.os.get_mut(&w).unwrap().info.flags.topmost = on;
     let info = h.info(w);
     effects_of(h, |wm, now| wm.handle_event(Event::WindowFocused(Some(info)), now))
@@ -114,17 +115,17 @@ fn an_application_that_changes_it_back_is_corrected() {
 }
 
 /// No endless tug of war: within one period Tessera corrects an application that keeps changing
-/// the state back only a few times; after the period it corrects it again.
+/// the state back only a few times (the first request does not count); after the period it
+/// corrects it again.
 #[test]
 fn always_on_top_corrections_are_limited() {
     let mut h = on_top_harness(vec![on_top_rule("pip.exe", true)]);
     let pip = h.spawn(1, "pip.exe");
-    // The first request counts.
-    let mut requests = 1;
+    let mut corrections = 0;
     for _ in 0..10 {
-        requests += topmost_requests(&app_sets_topmost(&mut h, pip, false), pip).len();
+        corrections += topmost_requests(&app_sets_topmost(&mut h, pip, false), pip).len();
     }
-    assert_eq!(requests, usize::from(TOPMOST_BURST_MAX));
+    assert_eq!(corrections, usize::from(TOPMOST_BURST_MAX));
     assert!(!os_topmost(&h, pip), "the application keeps its state for now");
     h.now += TOPMOST_BURST_MS;
     let info = h.info(pip);

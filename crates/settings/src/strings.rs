@@ -178,7 +178,7 @@ pub const STACK_GROUP_HELP: &str = "Tiled windows of the same group share one st
 // App rules: always on top.
 pub const ALWAYS_ON_TOP: &str = "Always on top";
 pub const ALWAYS_ON_TOP_HELP: &str = "On keeps the window above all others while Tessera manages it; off takes that away, also \
-                                      when the app puts itself on top. Not set: up to the app.";
+                                      when the app puts itself on top (dialogs follow their window). Not set: up to the app.";
 // App rules: conditions.
 pub const ADD_CONDITION_HINT: &str = "Another condition on the same property; all of them must match";
 // App rules: app groups.

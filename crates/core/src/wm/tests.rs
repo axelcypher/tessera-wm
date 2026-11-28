@@ -4688,3 +4688,6 @@ include!("tests_p1v14.rs");
 
 // Always on top by rule (`always_on_top`).
 include!("tests_topmost.rs");
+
+// Tests of the phase 16 review, attempt 1 (`always_on_top`).
+include!("tests_p16v1.rs");

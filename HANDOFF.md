@@ -102,7 +102,9 @@ P11v4-N1).
 - **Always on top in Regeln** (Wunsch vom 28.11.2026): `always_on_top = true` hält ein Fenster
   über allen anderen, `false` nimmt es einem Fenster, das sich selbst nach oben setzt; ohne den
   Schlüssel bleibt alles wie bisher. Rückgabe beim Freigeben, beim Beenden und nach einem Absturz
-  (Recovery-Liste). In den Einstellungen unter „App rules“ → „More options“. Abnahme als Phase 16.
+  (Recovery-Liste). In den Einstellungen unter „App rules“ → „More options“. Phase 16, Versuch 1
+  mit 8.9 bestanden; die vier niedrigen Befunde sind behoben (nicht nachgeprüft). `false` gilt
+  nicht für Dialoge (besitzte Fenster), sie folgen ihrem Fenster.
 - Die Windows-Taskleiste selbst zu ersetzen (wie TranslucentTB) ist gestrichen, der Auftraggeber
   bleibt bei TranslucentTB.
 

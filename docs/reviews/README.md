@@ -138,9 +138,24 @@ abgelegt und begründet die vergebene Note.
 | 15 – App-Regeln (Nachprüfung: P15v3-M1, P15v3-N1/N2) | 4 | 8.83 | **bestanden** | [phase-15-attempt-4.md](phase-15-attempt-4.md) |
 | 15 – App-Regeln (Nachprüfung: P15v4-M1, P15v4-N1) | 5 | 9.35 | **bestanden** | [phase-15-attempt-5.md](phase-15-attempt-5.md) |
 | 15 – App-Regeln (Nachtrag: App-Gruppen) | 6 | 9.1 | **bestanden** | [phase-15-attempt-6.md](phase-15-attempt-6.md) |
+| 16 – Always on top in Fensterregeln (`always_on_top`) | 1 | 8.9 | **bestanden** | [phase-16-attempt-1.md](phase-16-attempt-1.md) |
 
-## Offene Punkte (Stand 15.11.2026)
+## Offene Punkte (Stand 28.11.2026)
 
+- **Phase 16 (Always on top in Fensterregeln):** Versuch 1 (`always_on_top = true/false` in
+  `[[rules]]` und `[[rules.windows]]`, Wunsch des Auftraggebers vom 28.11.2026) mit 8.9 bestanden.
+  Die niedrigen Befunde sind danach behoben, nicht nachgeprüft: P16-N1 (Berichte kurz nach der
+  eigenen, asynchronen Anfrage verbrauchten Korrekturen; jetzt 0,4 s Schutzfrist, und der Start
+  nach einem Absturz gibt dem Kern den zurückgegebenen Zustand vor), P16-N2 (`false` für ein
+  besitztes Fenster pendelte mit seinem Besitzer; `false` gilt für Dialoge jetzt nicht, sie folgen
+  ihrem Fenster), P16-N3 (die erste Anfrage zählt nicht mehr als Korrektur, also vier Korrekturen
+  in 10 s wie dokumentiert; Doku zur Freigabe und zur Rückgabe präzisiert) und P16-N4 (die
+  Review-Tests samt Zufallstest mit `true`/`false` sind als `crates/core/src/wm/tests_p16v1.rs`
+  übernommen, dazu ein Daemon-Test für den Start nach Absturz und ein Rendertest der
+  Einstellungsanwendung). Offen, niedrig: Die Daemon-Simulation kennt weiterhin nur `true` an
+  `float.exe` und prüft nur nach Stopp und Absturz. Unter echtem Windows nicht geprüft: ob das
+  Fenster über einem fokussierten Fenster bleibt, ob Rahmen und Stapelleiste dahinter liegen und
+  wie schnell `SWP_ASYNCWINDOWPOS` ausgeführt wird.
 - **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
   (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
   8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in

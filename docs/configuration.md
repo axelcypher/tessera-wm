@@ -932,13 +932,21 @@ always_on_top = false
 * The state applies while Tessera manages the window, tiled or floating, also while it is hidden
   on another workspace. Its dialogs follow it. Like the title bar, it is only set on windows
   Tessera manages: for a popup or tool window add `action = "manage"`.
+* `always_on_top = false` does not apply to dialogs (owned windows), also not through a window
+  variant: Windows keeps a dialog above the window it belongs to, and taking the state from a
+  dialog takes it from that window too. Dialogs follow their window.
 * Tessera reads the window's state whenever the window reports something (it gets the focus,
-  changes its title, is shown, maximized or restored). An application that changes it back is
-  corrected then, at most four times within ten seconds; after that Tessera tries again once the
-  ten seconds are over, so that it does not fight an application that keeps changing it.
-* When Tessera releases the window (`unmanage`, a rule that ignores it now), when no rule sets the
-  key any more and when Tessera stops, the window gets the state it had before. After a crash the
-  next start gives it back (the recovery list records it).
+  changes its title, is shown, maximized or restored). Windows carries Tessera's request out a
+  moment later, so reports within the first 0.4 seconds that still show the old state are not
+  taken as a change. An application that changes it back is corrected then, at most four times
+  within ten seconds (Tessera's first request does not count); after that Tessera tries again once
+  the ten seconds are over, so that it does not fight an application that keeps changing it.
+* When Tessera releases the window (`unmanage`, community rules that ignore it now), when no rule
+  sets the key any more (also when a rule of yours ignores the window now) and when Tessera stops,
+  the window gets back the state it had before Tessera first changed it. A change you make in the
+  application while the window already has the state the rule asks for goes unnoticed: the
+  earlier state comes back all the same. After a crash the next start gives it back (the recovery
+  list records it).
 * Taking the state away places the window above the other windows that are not always on top.
 * A window of an elevated program keeps its state while Tessera does not run elevated (Windows
   does not let it change the window).

@@ -394,12 +394,22 @@ impl<P: Platform> Manager<P> {
             self.tracked_dirty = true;
         }
         // Likewise the always-on-top state (the rules set it again once the window is managed).
+        // The window's thread carries the request out later: until then the window still reports
+        // the state the previous instance set, so the core is told the given-back state instead.
+        let mut topmost_given_back = BTreeMap::new();
         for t in std::mem::take(&mut self.tracked.topmost).into_values() {
             if self.platform.window_info(t.window.id).is_some_and(|info| t.window.matches(&info)) {
                 self.platform.apply(&Effect::SetTopmost { window: t.window.id, topmost: t.restore });
+                topmost_given_back.insert(t.window.id, t.restore);
             }
             self.tracked_dirty = true;
         }
+        let given_back = |mut info: tessera_core::WindowInfo| {
+            if let Some(&topmost) = topmost_given_back.get(&info.id) {
+                info.flags.topmost = topmost;
+            }
+            info
+        };
         if self.tracked.desktop_icons.any() {
             // A previous instance changed the desktop icons and did not undo it. They stay listed
             // until this instance stops cleanly.
@@ -469,7 +479,7 @@ impl<P: Platform> Manager<P> {
                     .iter()
                     .map(|w| w.id)
                     .chain(session.hidden.iter().copied())
-                    .filter_map(|w| self.platform.window_info(w).map(|i| (w, i)))
+                    .filter_map(|w| self.platform.window_info(w).map(|i| (w, given_back(i))))
                     .collect();
                 let orphans = self.wm.restore_session(&session, &alive);
                 self.flush();
@@ -503,7 +513,7 @@ impl<P: Platform> Manager<P> {
                 && !info.flags.cloaked
             {
                 let now = self.now();
-                self.wm.handle_event(Event::WindowShown(info), now);
+                self.wm.handle_event(Event::WindowShown(given_back(info)), now);
                 self.flush();
             }
         }

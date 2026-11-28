@@ -2678,6 +2678,30 @@ mod tests {
         );
     }
 
+    /// `always_on_top`: counted under "More options", its field shows there, and a variant that
+    /// only changes it says so in its card's title.
+    #[test]
+    fn always_on_top_renders_in_more_options_and_in_variant_titles() {
+        let text = "[[rules]]\nexe = \"pip.exe\"\nalways_on_top = true\ntitlebar = false\n\
+                    [[rules.windows]]\nname = \"Settings\"\ntitle = \"Settings\"\nalways_on_top = false\n";
+        let mut d = doc(text);
+        let live = Live::default();
+        let mut state = UiState { rule_app: Some(AppKey::Exe("pip.exe".into())), ..UiState::default() };
+        let egui_ctx = egui::Context::default();
+        theme::install(&egui_ctx);
+        state.highlight = Some(KeyPath::parse("rules[0].always_on_top"));
+        let _ = ts::render_in(&egui_ctx, &mut d, &mut state, &live, page);
+        let texts = ts::render_in(&egui_ctx, &mut d, &mut state, &live, page);
+        for want in [
+            "More options (2 set)",
+            s::ALWAYS_ON_TOP,
+            "Settings: When title is \"Settings\" → Same as app · not on top",
+        ] {
+            assert!(ts::shows(&texts, want), "{want}: {texts:?}");
+        }
+        assert!(!d.is_dirty(), "rendering changes nothing");
+    }
+
     fn render_rule(text: &str) -> Vec<String> {
         let mut d = doc(text);
         let mut state = UiState::default();

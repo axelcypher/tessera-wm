@@ -98,11 +98,17 @@ const MAX_RESIZE_DELTA: i32 = 2_000;
 /// Resize deltas smaller than this (in pixels) are treated as noise when a drag ends.
 const DRAG_NOISE_PX: i32 = 3;
 /// An application that keeps undoing the always-on-top state of an `always_on_top` rule is
-/// corrected at most this often within [`TOPMOST_BURST_MS`]; then Tessera waits until the period
-/// is over (no endless tug of war with an application that changes it back at once).
+/// corrected at most this often within [`TOPMOST_BURST_MS`] (the first request does not count);
+/// then Tessera waits until the period is over (no endless tug of war with an application that
+/// changes it back at once).
 const TOPMOST_BURST_MAX: u8 = 4;
 /// See [`TOPMOST_BURST_MAX`].
 const TOPMOST_BURST_MS: u64 = 10_000;
+/// For this long after Tessera changed the always-on-top state of a window, reports that still
+/// show the previous state are taken as stale: the window's thread carries the request out later
+/// (`SWP_ASYNCWINDOWPOS`), and events read before that must not count as the application changing
+/// it back.
+const TOPMOST_GUARD_MS: u64 = 400;
 
 /// Result of the layout pass of a reconciliation.
 struct DesiredLayout {
@@ -193,6 +199,8 @@ struct TopmostChange {
     original: bool,
     /// The state Tessera set last.
     applied: bool,
+    /// When Tessera asked for it (see [`TOPMOST_GUARD_MS`]).
+    requested: u64,
     /// When the current period of corrections began (see [`TOPMOST_BURST_MAX`]).
     burst_start: u64,
     /// Corrections in the current period; one more than [`TOPMOST_BURST_MAX`] once the limit was
@@ -1894,17 +1902,22 @@ impl WindowManager {
 
     /// Always on top (`always_on_top` rules), for visible and hidden windows alike: sets the state
     /// the rule asks for when the window does not have it, also after its application changed it
-    /// back (at most [`TOPMOST_BURST_MAX`] times within [`TOPMOST_BURST_MS`]), and gives the
+    /// back (at most [`TOPMOST_BURST_MAX`] corrections within [`TOPMOST_BURST_MS`]), and gives the
     /// window its own state back when no rule asks for one any more (the rules changed).
+    ///
+    /// `false` does not apply to owned windows (dialogs): Windows keeps an owned window above its
+    /// owner, and taking the state from an owned window takes it from its owner too. They follow
+    /// their owner.
     ///
     /// Tessera learns the state from the window's reports (when it gets the focus, changes its
     /// title, its state or its visibility); a change in between is corrected with the next
     /// report. The stored information takes the requested state at once, so that nothing asks
-    /// for it again before the next report (which also tells whether the request worked).
+    /// for it again before the next report (which also tells whether the request worked; reports
+    /// within [`TOPMOST_GUARD_MS`] of the request are not trusted, see `update_info`).
     fn apply_topmost(&mut self, w: WindowId) {
         let Some(m) = self.windows.get(&w) else { return };
         let actual = m.info.flags.topmost;
-        let Some(want) = m.rule.always_on_top else {
+        let Some(want) = m.rule.always_on_top.filter(|&on| on || !m.info.flags.owned) else {
             if let Some(change) = self.topmost_state.remove(&w) {
                 self.give_back_topmost(w, change);
             }
@@ -1917,28 +1930,33 @@ impl WindowManager {
         let change = self.topmost_state.entry(w).or_insert(TopmostChange {
             original: actual,
             applied: actual,
+            requested: now,
             burst_start: now,
             burst: 0,
         });
-        if now.saturating_sub(change.burst_start) >= TOPMOST_BURST_MS {
-            change.burst_start = now;
-            change.burst = 0;
-        }
-        if change.burst >= TOPMOST_BURST_MAX {
-            if change.burst == TOPMOST_BURST_MAX {
-                change.burst += 1;
-                let window = m.info.describe();
-                tracing::debug!(%window, want, "the application keeps changing its always-on-top state; trying again later");
+        if change.applied == want {
+            // Tessera set the state already and the window lost it again: a correction.
+            if now.saturating_sub(change.burst_start) >= TOPMOST_BURST_MS {
+                change.burst_start = now;
+                change.burst = 0;
             }
-            return;
+            if change.burst >= TOPMOST_BURST_MAX {
+                if change.burst == TOPMOST_BURST_MAX {
+                    change.burst += 1;
+                    let window = m.info.describe();
+                    tracing::debug!(%window, want, "the application keeps changing its always-on-top state; trying again later");
+                }
+                return;
+            }
+            change.burst += 1;
         }
-        change.burst += 1;
         if change.applied == change.original {
             // Nothing to give back so far (Tessera's last request, if any, restored the state):
             // the state the window has now is its own, also if its application changed it since.
             change.original = actual;
         }
         change.applied = want;
+        change.requested = now;
         self.effects.push(Effect::SetTopmost { window: w, topmost: want });
         if let Some(m) = self.windows.get_mut(&w) {
             m.info.flags.topmost = want;
