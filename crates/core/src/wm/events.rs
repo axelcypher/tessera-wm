@@ -83,7 +83,8 @@ impl WindowManager {
             return false;
         }
         // Where a dragged window was dropped (also kept over a slow-start delay).
-        let drop = held.then_some(cursor).flatten().or_else(|| self.pending_drop.get(&w).copied());
+        // Taken here: put back below only while the slow-start delay still runs.
+        let drop = held.then_some(cursor).flatten().or_else(|| self.pending_drop.remove(&w));
         if matches!(self.slow_start.get(&w), Some(SlowStart::Waiting { .. })) {
             if held {
                 // The recheck of the mouse button replaced the one of the slow-start delay (one
@@ -112,7 +113,6 @@ impl WindowManager {
             }
             return false;
         }
-        self.pending_drop.remove(&w);
         if let Some(cursor) = drop {
             // Dragged (a tab torn out of a browser) and dropped: it goes where it was dropped,
             // like a managed window dragged there, not where a new window would go. The end of

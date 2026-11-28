@@ -1099,6 +1099,7 @@ impl<P: Platform> Manager<P> {
                     self.moving = None;
                 }
                 self.held_drags.remove(&w);
+                self.drop_cursor.remove(&w);
                 if self.tracked.forget(w) {
                     self.tracked_dirty = true;
                     self.mirror_hidden();
@@ -1129,7 +1130,10 @@ impl<P: Platform> Manager<P> {
                 // where it is.
                 self.platform.moved_by_user(w);
                 if !managed && self.wm.was_held(w) {
+                    // A new move loop (torn out again after it was docked): the end of the
+                    // earlier one is no drop.
                     self.held_drags.insert(w);
+                    self.drop_cursor.remove(&w);
                 }
                 managed.then(|| {
                     self.moving = Some(w);

@@ -45,6 +45,7 @@ abgelegt und begründet die vergebene Note.
 | 3 – Windows-Daemon (Nachtrag, kurz: Fenster unter gedrückter Maustaste; mitgeprüft Phase 1) | 15 | 8.4 | nicht bestanden | [phase-3-attempt-15.md](phase-3-attempt-15.md) |
 | 3 – Windows-Daemon (Nachprüfung: P3v15-N1 bis N5) | 16 | 8.5 | **bestanden** | [phase-3-attempt-16.md](phase-3-attempt-16.md) |
 | 3 – Windows-Daemon (Nachprüfung, kurz: P3v16-N1, N5 bis N7) | 17 | 8.7 | **bestanden** | [phase-3-attempt-17.md](phase-3-attempt-17.md) |
+| 3 – Windows-Daemon (Nachtrag, kurz: Befunde des Code-Reviews zu PR #14) | 18 | 8.7 | **bestanden** | [phase-3-attempt-18.md](phase-3-attempt-18.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
@@ -169,8 +170,14 @@ abgelegt und begründet die vergebene Note.
   der Mauszeiger wurde bis zu 100 ms nach dem Loslassen gelesen. Alles behoben (abgelegte
   Fenster kommen auf den sichtbaren Workspace unter dem Mauszeiger in eine eigene Kachel, ein
   slow-start-Fenster behält den Ablageort, der Mauszeiger wird beim Ende des Move-Loops
-  gelesen); Nachtrags-Review ausstehend. Offen, niedrig: P3v16-N3 (Monocle auf dem fokussierten
-  Monitor ignoriert den Drop auf einem anderen).
+  gelesen); im Nachtrags-Review Versuch 18 mit 8.7 bestanden, dabei auch P3v16-N3 (Monocle)
+  als behoben bestätigt. Danach behoben, nicht nachgeprüft: P3v18-N2 (Ende eines früheren
+  Move-Loops blieb in `drop_cursor` stehen), P3v18-N3 (`pending_drop` blieb stehen), P3v18-N4
+  (Review-Tests übernommen, `bug`-Tests umgedreht) und P3v18-N5 (Doku). Offen, niedrig:
+  P3v18-N1 (nach der 30-s-Grenze kachelt ein anderer Weg in `try_manage`, etwa ein
+  Titelwechsel, das Fenster doch mitten im Ziehen; Test in `review-tests/phase-3-attempt-18.rs`).
+  Bekannt wackelig, unabhängig davon: `community_rules_apply_below_the_configured_rules`
+  (Wettlauf mit dem Updater-Thread, `manager/tests.rs`, `status.last_check`).
 - **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
   (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
   8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in
