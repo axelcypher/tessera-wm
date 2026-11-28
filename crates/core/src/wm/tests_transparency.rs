@@ -402,3 +402,86 @@ fn p1v15_never_focused_floating_windows_rank_by_management_order() {
     assert_eq!(alpha(&h, g), None, "g lies in front of f");
     assert_eq!(alpha(&h, f), Some(200));
 }
+
+// Code review of the pull request (28.11.2026): rectangles of scratchpad and fullscreen windows,
+// and windows taken over within one millisecond.
+
+/// Monitor A with nothing yet, monitor B with the tiled window `other` (its focus takes the focus
+/// away from monitor A without bringing a window of A to the front).
+fn two_monitors(s: WmSettings) -> (Harness, WindowId) {
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800), monitor("B", 1000, 1000, 800)]);
+    h.cmd("focus-monitor 1").unwrap();
+    let other = h.spawn(9, "other.exe");
+    assert!(matches!(h.wm.locate(other), Some(Location::Tiled { monitor: 1, .. })), "{:?}", h.wm.locate(other));
+    h.cmd("focus-monitor 0").unwrap();
+    (h, other)
+}
+
+#[test]
+fn review_scratchpad_windows_count_where_they_are_shown() {
+    let (mut h, other) = two_monitors(transparency_settings(TransparencyMode::Overlap));
+    let s = h.spawn(1, "term.exe");
+    assert_eq!(h.rect(s), Rect::new(0, 0, 1000, 800), "s fills monitor A");
+    h.cmd("send-to-scratchpad").unwrap();
+    // A floating window in the corner, outside of where the scratchpad is shown.
+    let f = h.spawn_with(2, "float.exe", |i| i.rect = Rect::new(850, 650, 100, 100));
+    h.cmd("toggle-scratchpad").unwrap();
+    assert_eq!(h.rect(s), Rect::new(200, 160, 600, 480));
+    assert_eq!(h.foreground, Some(s));
+    h.click(other);
+    // s does not cover f (its old tile would): it lies in front of nothing.
+    assert_eq!(alpha(&h, s), Some(200), "s overlaps nothing where it is shown");
+    assert_eq!(alpha(&h, f), Some(200));
+    h.assert_consistent();
+}
+
+#[test]
+fn review_fullscreen_tiled_windows_count_with_the_monitor() {
+    let (mut h, other) = two_monitors(transparency_settings(TransparencyMode::Overlap));
+    let a = h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    h.click(a);
+    h.toggle_fullscreen(a);
+    assert_eq!(h.rect(a), Rect::new(0, 0, 1000, 800));
+    // b leaves the screen: only the fullscreen a is left behind f.
+    h.user_minimize(b);
+    // A floating window over the right half, outside of a's tile.
+    let f = h.spawn_with(3, "float.exe", |i| i.rect = Rect::new(600, 100, 300, 300));
+    h.click(other);
+    assert_eq!(alpha(&h, f), None, "f lies in front of the fullscreen a and stays opaque");
+    h.assert_consistent();
+}
+
+#[test]
+fn review_windows_taken_over_within_one_millisecond_are_ordered() {
+    let s = transparency_settings(TransparencyMode::Overlap);
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    let t = h.spawn(1, "a.exe");
+    let mut shown = Vec::new();
+    for (id, rect) in [(2, Rect::new(100, 100, 400, 300)), (3, Rect::new(300, 200, 400, 300))] {
+        let wid = w(id);
+        let info = WindowInfo {
+            id: wid,
+            pid: id as u32,
+            title: format!("float.exe window {id}"),
+            class: "AppClass".into(),
+            exe: "float.exe".into(),
+            path: "C:\\Apps\\float.exe".into(),
+            rect,
+            flags: WindowFlags { visible: true, caption: true, resizable: true, ..WindowFlags::default() },
+            process_started: 0,
+        };
+        h.os.insert(wid, OsWindow { info, visible: true, minimized: false });
+        shown.push(wid);
+    }
+    // Taken over in the same millisecond (the start-up scan), without the focus.
+    for wid in &shown {
+        let info = h.info(*wid);
+        h.wm.handle_event(Event::WindowShown(info), h.now);
+    }
+    h.settle();
+    h.click(t);
+    let (f, g) = (shown[0], shown[1]);
+    assert_eq!(alpha(&h, g), None, "g was taken over after f and lies in front of it");
+    assert_eq!(alpha(&h, f), Some(200));
+}

@@ -310,6 +310,11 @@ pub struct WindowManager {
     parked_maximized: BTreeSet<WindowId>,
     /// When Tessera started managing each window (see `detach`: short-lived windows).
     managed_at: BTreeMap<WindowId, u64>,
+    /// Order in which Tessera started managing each window (a counter: many windows are taken
+    /// over within one millisecond at start-up; see `windows_in_front`).
+    managed_order: BTreeMap<WindowId, u64>,
+    /// The next value of `managed_order`.
+    next_managed: u64,
     /// Windows reported maximized on screen while the guard of `restore_native` is on (see
     /// `update_info`, `apply_positions`).
     maximized_in_guard: BTreeSet<WindowId>,
@@ -385,6 +390,8 @@ impl WindowManager {
             park_snapshots: BTreeMap::new(),
             parked_maximized: BTreeSet::new(),
             managed_at: BTreeMap::new(),
+            managed_order: BTreeMap::new(),
+            next_managed: 1,
             maximized_in_guard: BTreeSet::new(),
             app_hidden: BTreeSet::new(),
             released_minimized: BTreeMap::new(),
@@ -1144,6 +1151,7 @@ impl WindowManager {
         self.parked_maximized.remove(&w);
         self.maximized_in_guard.remove(&w);
         self.managed_at.remove(&w);
+        self.managed_order.remove(&w);
         let parked = self.windows.remove(&w).is_some_and(|m| m.parked.is_some());
         if parked {
             self.prune_park_snapshots();
@@ -1371,6 +1379,8 @@ impl WindowManager {
         );
         self.known_visible.insert(w, visible);
         self.managed_at.insert(w, self.now_ms);
+        self.managed_order.insert(w, self.next_managed);
+        self.next_managed += 1;
         self.place_new(&info, &outcome, floating);
         if (info.flags.maximized || info.flags.fullscreen) && visible {
             match self.locate(w) {
@@ -1891,7 +1901,7 @@ impl WindowManager {
     /// untiled ones above the tiled ones, and among them the one Tessera began to manage later
     /// (Windows shows a new window on top). Windows of the same rank count as side by side.
     fn windows_in_front(&self, visible: &BTreeSet<WindowId>) -> BTreeSet<WindowId> {
-        // Larger ranks lie above: always on top, focus recency, untiled, management time.
+        // Larger ranks lie above: always on top, focus recency, untiled, management order.
         type Rank = (bool, usize, bool, u64);
         let shown: Vec<(WindowId, Rect, Rank)> = visible
             .iter()
@@ -1900,15 +1910,22 @@ impl WindowManager {
                 if m.minimized.is_some() {
                     return None;
                 }
-                // A natively maximized window covers its monitor, not the tile Tessera gave it.
-                let rect = if m.info.flags.maximized { Some(m.info.rect) } else { self.window_rect(w) };
+                // A natively maximized or fullscreen window covers its monitor, not the tile
+                // Tessera gave it; untiled windows are where they are (the last tile of a window
+                // sent to the scratchpad can still be listed as applied).
+                let untiled = self.is_untiled(w);
+                let rect = if m.info.flags.maximized || m.info.flags.fullscreen || untiled {
+                    Some(m.info.rect)
+                } else {
+                    self.window_rect(w)
+                };
                 let rect = rect.filter(|r| !r.is_empty())?;
                 // Larger ranks lie above: position in the focus history (most recent first), then
                 // for windows that never had the focus untiled before tiled, and later managed
                 // before earlier managed.
                 let recency = self.focus_history.iter().position(|x| *x == w).map_or(0, |i| FOCUS_HISTORY + 1 - i);
-                let managed = self.managed_at.get(&w).copied().unwrap_or(0);
-                Some((w, rect, (m.info.flags.topmost, recency, self.is_untiled(w), managed)))
+                let managed = self.managed_order.get(&w).copied().unwrap_or(0);
+                Some((w, rect, (m.info.flags.topmost, recency, untiled, managed)))
             })
             .collect();
         shown

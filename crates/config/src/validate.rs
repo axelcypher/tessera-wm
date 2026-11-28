@@ -542,6 +542,8 @@ fn decorations(c: &mut Checker, cfg: &Config) {
     }
     if cfg.transparency.front_border && !cfg.transparency.enabled {
         c.warn("transparency.front_border", "only drawn with transparency.enabled = true");
+    } else if cfg.transparency.front_border && !cfg.border.enabled {
+        c.warn("transparency.front_border", "only drawn with border.enabled = true");
     } else if cfg.transparency.front_border && cfg.border.implementation == BorderImplementation::Overlay {
         c.warn(
             "transparency.front_border",
@@ -2594,6 +2596,8 @@ icon_size = 64"
         );
         let w = warnings("[transparency]\nfront_border = true\n");
         assert!(w.iter().any(|m| m.contains("transparency.front_border") && m.contains("enabled")), "{w:?}");
+        let w = warnings("[border]\nenabled = false\n[transparency]\nenabled = true\nfront_border = true\n");
+        assert!(w.iter().any(|m| m.contains("border.enabled")), "{w:?}");
         let w =
             warnings("[border]\nimplementation = \"overlay\"\n[transparency]\nenabled = true\nfront_border = true\n");
         assert!(w.iter().any(|m| m.contains("transparency.front_border") && m.contains("system")), "{w:?}");

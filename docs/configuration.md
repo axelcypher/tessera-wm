@@ -530,7 +530,7 @@ extra windows, timers or blur:
   window that had the focus more recently lies above (Windows brings a window to the front when
   it gets the focus). Windows that never had the focus count as below, untiled ones above tiled
   ones, and among those the window Tessera began to manage later above (Windows shows a new
-  window on top). A natively maximized window counts with the whole monitor it covers. The
+  window on top). A natively maximized or fullscreen window counts with the whole monitor it covers. The
   estimate can be wrong for windows an application raises without activating them, for windows
   shown again without activation (`window_hiding = "minimize"` restores windows that way), and
   for windows an application moves or makes always-on-top on its own until Tessera hears about
