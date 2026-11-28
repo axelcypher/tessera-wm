@@ -3385,7 +3385,7 @@
           "minimum": 0
         },
         "front_border": {
-          "description": "Give unfocused windows that lie in front of another window the border colour\n`border.colors.front`, in every mode (system border implementation only, Windows 11).",
+          "description": "Give unfocused windows that lie in front of another window the border colour\n`border.colors.front`, in every mode (needs `enabled = true`; system border implementation\nonly, Windows 11).",
           "type": "boolean",
           "default": false
         },

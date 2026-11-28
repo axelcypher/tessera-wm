@@ -540,7 +540,9 @@ fn decorations(c: &mut Checker, cfg: &Config) {
     {
         c.warn("transparency.floating_alpha", "unfocused floating windows will be almost invisible");
     }
-    if cfg.transparency.front_border && cfg.border.implementation == BorderImplementation::Overlay {
+    if cfg.transparency.front_border && !cfg.transparency.enabled {
+        c.warn("transparency.front_border", "only drawn with transparency.enabled = true");
+    } else if cfg.transparency.front_border && cfg.border.implementation == BorderImplementation::Overlay {
         c.warn(
             "transparency.front_border",
             "only drawn by border.implementation = \"system\" (the overlay border frames the focused window only)",
@@ -2590,7 +2592,10 @@ icon_size = 64"
             warnings("[transparency]\nenabled = true\nfloating_alpha = 10\n").is_empty(),
             "floating_alpha only counts in the mode floating"
         );
-        let w = warnings("[border]\nimplementation = \"overlay\"\n[transparency]\nfront_border = true\n");
+        let w = warnings("[transparency]\nfront_border = true\n");
+        assert!(w.iter().any(|m| m.contains("transparency.front_border") && m.contains("enabled")), "{w:?}");
+        let w =
+            warnings("[border]\nimplementation = \"overlay\"\n[transparency]\nenabled = true\nfront_border = true\n");
         assert!(w.iter().any(|m| m.contains("transparency.front_border") && m.contains("system")), "{w:?}");
         assert!(parse_str("[transparency]\nmode = \"blur\"\n", "test").is_err());
     }

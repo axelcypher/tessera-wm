@@ -539,7 +539,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     (
         "transparency.front_border",
         "Border for windows in front",
-        "Colours the frame of unfocused windows that lie in front of another window (Windows 11 system border).",
+        "Colours the frame of unfocused windows that lie in front of another window (with transparency on; Windows 11 system border).",
     ),
     ("stackbar.mode", "Show the tabs", "When the tabs above stacked windows are shown."),
     ("stackbar.tab_width", "Tab width (px)", "The largest width of each tab above a stack; tabs get narrower to fit."),

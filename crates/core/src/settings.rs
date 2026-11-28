@@ -309,7 +309,8 @@ pub struct TransparencySettings {
     /// Opacity of unfocused untiled windows in the mode `floating` (0-255, `255` = opaque).
     pub floating_alpha: u8,
     /// Give unfocused windows that lie in front of another window the border colour
-    /// `border.colors.front`, in every mode (system border implementation only, Windows 11).
+    /// `border.colors.front`, in every mode (needs `enabled = true`; system border implementation
+    /// only, Windows 11).
     pub front_border: bool,
 }
 

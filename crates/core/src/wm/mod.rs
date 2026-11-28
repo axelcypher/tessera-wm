@@ -1888,20 +1888,27 @@ impl WindowManager {
     /// Tessera does not read the z-order, so it is estimated: always-on-top windows lie above all
     /// others; Windows brings a window to the front when it gets the focus, so among the rest the
     /// more recently focused window lies above; windows that never had the focus lie below, the
-    /// untiled ones above the tiled ones. Windows of the same rank count as side by side.
+    /// untiled ones above the tiled ones, and among them the one Tessera began to manage later
+    /// (Windows shows a new window on top). Windows of the same rank count as side by side.
     fn windows_in_front(&self, visible: &BTreeSet<WindowId>) -> BTreeSet<WindowId> {
-        let shown: Vec<(WindowId, Rect, (bool, usize, bool))> = visible
+        // Larger ranks lie above: always on top, focus recency, untiled, management time.
+        type Rank = (bool, usize, bool, u64);
+        let shown: Vec<(WindowId, Rect, Rank)> = visible
             .iter()
             .filter_map(|&w| {
                 let m = self.windows.get(&w)?;
                 if m.minimized.is_some() {
                     return None;
                 }
-                let rect = self.window_rect(w).filter(|r| !r.is_empty())?;
+                // A natively maximized window covers its monitor, not the tile Tessera gave it.
+                let rect = if m.info.flags.maximized { Some(m.info.rect) } else { self.window_rect(w) };
+                let rect = rect.filter(|r| !r.is_empty())?;
                 // Larger ranks lie above: position in the focus history (most recent first), then
-                // untiled before tiled for windows that never had the focus.
+                // for windows that never had the focus untiled before tiled, and later managed
+                // before earlier managed.
                 let recency = self.focus_history.iter().position(|x| *x == w).map_or(0, |i| FOCUS_HISTORY + 1 - i);
-                Some((w, rect, (m.info.flags.topmost, recency, self.is_untiled(w))))
+                let managed = self.managed_at.get(&w).copied().unwrap_or(0);
+                Some((w, rect, (m.info.flags.topmost, recency, self.is_untiled(w), managed)))
             })
             .collect();
         shown
