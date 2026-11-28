@@ -132,6 +132,7 @@ abgelegt und begründet die vergebene Note.
 | 14 – Automatische Updates | 1 | 8.4 | nicht bestanden | [phase-14-attempt-1.md](phase-14-attempt-1.md) |
 | 14 – Automatische Updates (Nachprüfung: P14-H1, M1, N1–N4) | 2 | 8.8 | **bestanden** | [phase-14-attempt-2.md](phase-14-attempt-2.md) |
 | 14 – Automatische Updates (Nachtrag: P14v2-M1, N1, N2) | 3 | 8.8 | **bestanden** | [phase-14-attempt-3.md](phase-14-attempt-3.md) |
+| 14 – Automatische Updates (Nachtrag: privates Repository mit Token) | 4 | 8.9 | **bestanden** | [phase-14-attempt-4.md](phase-14-attempt-4.md) |
 | 15 – App-Regeln: Fenstervarianten und App-Seite | 1 | 8.75 | **bestanden** | [phase-15-attempt-1.md](phase-15-attempt-1.md) |
 | 15 – App-Regeln (Nachprüfung: P15-M1, P15-N1 bis N5) | 2 | 9.1 | **bestanden** | [phase-15-attempt-2.md](phase-15-attempt-2.md) |
 | 15 – App-Regeln (Nachtrag: ODER-Bedingungen, Pfad in Varianten, App-Icons) | 3 | 8.98 | **bestanden** | [phase-15-attempt-3.md](phase-15-attempt-3.md) |
@@ -220,7 +221,11 @@ abgelegt und begründet die vergebene Note.
   nennt die Voraussetzung, ein 404 wird erklärt; ob es öffentlich wird, entscheidet der
   Auftraggeber. Aus Versuch 3 nach dem Review direkt behoben, nicht nachgeprüft: P14v3-N1 (auch
   der Unterordner `updates` des Maschinenordners darf kein Link sein; Test mit `mklink /J`),
-  P14v3-N2 (`elevated` in `docs/ipc.md`).
+  P14v3-N2 (`elevated` in `docs/ipc.md`). Nachtrag Versuch 4 (privates Repository mit Token,
+  `latinum/github/releases`): 8.9, bestanden; P14-M1 damit im Code gelöst, P14v3-N1/N2
+  nachgeprüft. Offen, alle niedrig: P14v4-N1 (abgelehnter Datei-Download nennt nur den Status),
+  P14v4-N2 (umgezogenes Repository nur als Status 301), P14v4-N3 (`cmdkey … /pass:<token>`
+  legt das Token auf die Kommandozeile).
 - **Phase 1:** Mit 8.5 bestanden. Die niedrigen Befunde sind nach dem Review in `4bcea24`
   behoben, nicht nachgeprüft: RV5-1 (nach Neustart oder Reload blieb ein nativ maximiertes,
   verstecktes Fenster in Kachelgröße maximiert), RV5-2 (Parken + App-Hide im Minimize-Modus),
