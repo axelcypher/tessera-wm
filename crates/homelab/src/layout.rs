@@ -4,8 +4,8 @@
 //! A tile looks like one of the homepage's info bar (`#hl-info`): no card, an icon of 20 pixels
 //! on the left, columns of 104 pixels with rows of 12-pixel text, a value on the left and a grey
 //! tag or a small icon on the right, and a bar of 4 pixels below; the name is centred below.
-//! A second column is set off by a short rule: 24 pixels high (half of two rows) and centred on
-//! the body, as on the homepage, so that it reads as a part of the tile and not as the line
+//! A second column is set off by a short rule: 24 pixels high (1.5rem, as on the homepage) and
+//! centred on the body, so that it reads as a part of the tile and not as the line
 //! between two tiles. As on the homepage (whose tiles all stretch to the tallest one), the tiles
 //! of one surface share the height of their body ([`body_of`], [`layout_in`]): the tallest content
 //! (three disks: three rows) sets it, the others centre their figures in it, so the names line
@@ -270,7 +270,7 @@ pub fn layout(view: &TileView, look: &Look) -> TileLayout {
 }
 
 /// Lays out `view` with a body at least `body` pixels high at 100 % (the tallest of the tiles
-/// it stands with); its figures are centred in it and its rules as high as it.
+/// it stands with); its figures and its rules (24 pixels high) are centred in it.
 #[must_use]
 pub fn layout_in(view: &TileView, look: &Look, body: f32) -> TileLayout {
     let s = if look.scale.is_finite() && look.scale > 0.0 { look.scale } else { 1.0 };

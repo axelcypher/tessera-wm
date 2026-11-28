@@ -113,6 +113,7 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v13-N1 bis N11) | 14 | 8.9 | **bestanden** | [phase-9-attempt-14.md](phase-9-attempt-14.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: Kacheln wie die Info-Leiste der Homepage, ohne Karte) | 15 | 8.9 | **bestanden** | [phase-9-attempt-15.md](phase-9-attempt-15.md) |
 | 9 – Wallpaper-Widgets (Nachprüfung P9v15-N1 bis N5; Nachtrag: Striche so hoch wie der Inhalt, Kacheln eines Monitors gleich hoch) | 16 | 9.0 | **bestanden** | [phase-9-attempt-16.md](phase-9-attempt-16.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: kurze Striche innerhalb einer Kachel, 24 px, mittig) | 17 | 9.1 | **bestanden** | [phase-9-attempt-17.md](phase-9-attempt-17.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
@@ -176,8 +177,13 @@ abgelegt und begründet die vergebene Note.
   Oberfläche teilen die Körperhöhe der höchsten. P9v16-N1 und N2 (niedrig: Doku „gleich lang“
   ohne „bei gleicher `scale`“; veraltete Kommentare zu `BODY` und `MAX_BODY`, zwei lange
   Doku-Zeilen) danach behoben, nicht nachgeprüft; die Tests sind als
-  `crates/fx/src/review_p9a16.rs` übernommen. Der Direct2D-Renderer ist nur gebaut, nicht am
-  echten Bildschirm geprüft.
+  `crates/fx/src/review_p9a16.rs` übernommen. Versuch 17 prüft den Nachtrag nach Homelabs
+  nächster Änderung (gitops-homelab #144): die Striche innerhalb einer Kachel sind fest 24 px
+  hoch und mittig zum Körper. Mit 9.1 bestanden. P9v17-N1 (niedrig: veraltete Doku von
+  `layout_in`, „half of two rows“) danach behoben, nicht nachgeprüft; die Tests sind als
+  `crates/fx/src/review_p9a17.rs` übernommen. Offen, niedrig und optional: P9v17-N2 (y und Höhe
+  des Strichs nicht gerundet, bei 125 % und 150 % liegen die Enden zwischen zwei Pixeln). Der
+  Direct2D-Renderer ist nur gebaut, nicht am echten Bildschirm geprüft.
 - **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
   (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
   8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in
