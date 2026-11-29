@@ -56,11 +56,12 @@ check.
 
 | Where | Value |
 |---|---|
-| Tag, `Cargo.toml`, `tessera --version`, *ProductVersion* of the programs | `0.2.0-rc.1` |
+| Tag, `Cargo.toml`, *ProductVersion* of the programs, the updater's comparison | `0.2.0-rc.1` |
 | MSI version, *FileVersion* of the programs | `0.2.0.<run number>` (Windows Installer versions are numeric; the fourth field only tells builds apart) |
+| Tray (tooltip, menu and update dialog), `--version`, `tesserac ping` and `update status`, the title bar, status badge and Updates page of the settings app | `0.2.0-rc.1 (build <run number>)`; a local build shows `0.2.0-rc.1` |
 
 The build number comes from the environment variable `TESSERA_BUILD_NUMBER`
-(`crates/build`); local builds have 0.
+(`crates/build` for the file version, `tessera-common` for the text); local builds have 0.
 
 ## Code signing
 

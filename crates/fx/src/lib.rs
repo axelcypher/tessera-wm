@@ -34,6 +34,8 @@
 //!   `tessera_config::trace`).
 //! * [`lyrics`] — the `lyrics` wallpaper widget: the text it shows for the latest result of the
 //!   lyrics source (`tessera-lyrics`), its layout on a monitor and its picture with the shadow.
+//! * [`homelab`] — the homelab status tiles: when their source (`tessera-homelab`) runs and what
+//!   each tile shows where.
 //! * [`control`] — the controller thread, IPC routing and the daemon subscription.
 //!
 //! The Windows layer (`win`, only compiled on Windows) executes the plan.
@@ -48,6 +50,8 @@
 //! | `fx-shaders` | `D3DCompile`, the bytecode cache, WIC decoding | render (prepared programs) |
 //! | `fx-audio` | WASAPI loopback (MTA), only while needed | controller (status); shared analysis |
 //! | `fx-lyrics`, `fx-lyrics-fetch` | the media session reader and the LRCLIB requests of `tessera-lyrics` (MTA), only while a lyrics widget is planned; paused with its surfaces | render (the text at each word) |
+//! | `fx-homelab`, `fx-homelab-fetch` | the schedule and the HTTP requests (WinHTTP) of the status tiles (`tessera-homelab`), only while a tile is planned; paused with its surfaces | render (the latest result per query) |
+//! | `fx-tile-click` | one click on a status tile: the desktop icon check (UI Automation) and opening the link | — |
 //! | `fx-ipc` | tokio `current_thread` runtime with the named pipe server | controller |
 //! | `fx-daemon` | subscription to the window manager (0.5 s → 5 s reconnect) | controller |
 //! | `fx-config`, `fx-packages`, `fx-file-versions` | the file system work of the controller ([`offload`]): loading the configuration, scanning and watching the packages, the versions of image and video files | controller |
@@ -76,7 +80,10 @@
 //! while an audio reactive package or an audio widget is visible. The lyrics source only runs
 //! while a lyrics widget is planned and sleeps until the next word; a lyrics widget is rasterized
 //! (DirectWrite into a bitmap in memory) only when its text or settings change and costs one
-//! textured quad per frame, and a still wallpaper draws one frame per word.
+//! textured quad per frame, and a still wallpaper draws one frame per word. The status tiles
+//! fetch at their `refresh` interval (15 s by default) only while a surface with a tile is
+//! visible, and a tile is rasterized (Direct2D) only when what it shows changes; mouse clicks
+//! are watched (raw input) only while a tile with a link is shown.
 
 #![warn(missing_docs)]
 
@@ -86,6 +93,7 @@ pub mod capture;
 pub mod cli;
 pub mod control;
 pub mod gpu_guard;
+pub mod homelab;
 pub mod host;
 pub mod layers;
 pub mod lyrics;
@@ -104,6 +112,17 @@ pub mod widgets;
 
 #[cfg(any(windows, test))]
 mod rgb_ext;
+
+#[cfg(test)]
+mod review_p9a13;
+#[cfg(test)]
+mod review_p9a14;
+#[cfg(test)]
+mod review_p9a15;
+#[cfg(test)]
+mod review_p9a16;
+#[cfg(test)]
+mod review_p9a17;
 
 #[cfg(windows)]
 pub mod win;

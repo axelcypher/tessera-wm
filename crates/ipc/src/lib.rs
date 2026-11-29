@@ -188,10 +188,11 @@ impl Response {
         Self::Error { message: message.into() }
     }
 
-    /// The answer to `ping`.
+    /// The answer to `ping`, with the version of the answering process as it shows it to
+    /// people (`tessera_common::display_version`, e.g. `0.6.0 (build 25)`); clients only show it.
     #[must_use]
-    pub fn pong() -> Self {
-        Self::Pong { version: env!("CARGO_PKG_VERSION").to_owned(), protocol: PROTOCOL_VERSION }
+    pub fn pong(version: impl Into<String>) -> Self {
+        Self::Pong { version: version.into(), protocol: PROTOCOL_VERSION }
     }
 }
 

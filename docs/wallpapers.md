@@ -955,7 +955,8 @@ choose, at the monitor's full resolution. The first kind is the **audio trace**:
 draws a line while music plays, like a heart monitor: the line jumps with the beat, travels
 away from the dot and out over the edge of the screen, goes flat in silence and stops a few
 seconds later. The second kind shows the **lyrics** of the playing song, word by word as they
-are sung ([below](#widgets-lyrics)). Every `[[wallpaper.widgets]]` entry names its `kind`.
+are sung ([below](#widgets-lyrics)); seven more are **status tiles** of homelab systems
+([below](#widgets-homelab-status-tiles)). Every `[[wallpaper.widgets]]` entry names its `kind`.
 
 ```toml
 [wallpaper]
@@ -1288,6 +1289,172 @@ that run ahead or behind: set `offset_ms`. `tesserac fx status` lists a lyrics w
 `kind = "lyrics"` and `state` = `drawing` (it shows text), `idle`, `paused` or `unavailable`
 (the text cannot be drawn; `problem` says why, for example a missing text shader or a picture
 that could not be made).
+
+## Widgets: homelab status tiles
+
+Seven kinds of widget show a system of the homelab as a small tile, the way the info bar of the
+homepage does: `kubernetes` (a cluster), `glances` (a host), `crontab-ui` (cron jobs),
+`backup-ui` (backups), `gatus` (uptime), `argocd` (Argo CD) and `komodo` (Docker stacks). Every
+tile is a widget of its own: each has its own `position`, `monitors`, size and colour, so the
+tiles can sit anywhere on any monitor, in any order. A click on a tile opens the system in the
+browser.
+
+**Look.** A tile looks like a group of the info bar, straight on the wallpaper with no card
+behind it: the icon of the system on the left, the figures in columns of two to four rows (a
+value, a grey tag at the right such as the mount or *synced*, and a thin bar under figures with
+a share), and the name centred below. Columns are 104 pixels wide; between two columns of a tile
+runs a short thin line (24 pixels at 1.0, centred), so that it reads as a part of the tile and
+not as the border between two tiles. As on the homepage, the tiles of a monitor (of all monitors
+when one wallpaper spans them) are all as tall as the tallest one (a host with three disks:
+three rows) and centre their figures in that height, so that the names line up; with two rows a
+tile is 78 pixels tall at 1.0. The preview in the settings app shows a tile on its own, at its
+own height. `crontab-ui` lists its jobs in one wider column (time, then name). Without an answer
+from Longhorn, `kubernetes` says *no data* in yellow there. Bars and values turn yellow or red
+at `warn_at` and `critical_at`; names of what is down or failed are red.
+
+```toml
+# The cluster: CPU, memory and Longhorn storage, nodes that are not ready.
+[[wallpaper.widgets]]
+kind = "kubernetes"
+name = "k3s"                                    # the title of the tile (default: see below)
+url = "https://k3s.example.internal:6443"       # the API server
+token = "credman:tessera/k3s"                   # a service account that may read nodes and metrics
+monitors = ["primary"]
+position = [0.02, 0.05]                         # fractions of the monitor
+anchor = "top-left"                             # which point of the tile sits at position
+
+# A Docker host with Glances (API v4): CPU, memory and its disks.
+[[wallpaper.widgets]]
+kind = "glances"
+name = "vm-docker-01"
+url = "http://vm-docker-01.example.internal:61208"
+mounts = ["/", "/data"]                         # omitted: every real disk (at most four)
+position = [0.02, 0.17]
+
+[[wallpaper.widgets]]
+kind = "backup-ui"
+url = "https://backup.example.internal"
+token = "credman:tessera/backup-ui"             # only when backup-ui wants a token
+position = [0.98, 0.05]
+anchor = "top-right"
+
+[[wallpaper.widgets]]
+kind = "argocd"
+url = "https://argocd.example.internal"
+token = "credman:tessera/argocd"                # a read-only account of Argo CD
+
+[[wallpaper.widgets]]
+kind = "komodo"
+url = "https://komodo.example.internal"
+api_key = "credman:tessera/komodo-key"          # a read-only API key and its secret
+api_secret = "credman:tessera/komodo-secret"
+```
+
+The other keys and their defaults:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | Crontab, Backups, Gatus, Argo CD, Komodo; `kubernetes`, `glances`: the first part of the host of `url` (`vm-docker-01`) | The title of the tile. |
+| `link` | the `url` (`kubernetes`, `glances`: none) | The page a click opens; `""` opens nothing. |
+| `refresh` | `15` | Seconds between two requests (5–3600). |
+| `warn_at`, `critical_at` | `85`, `95` | From this load in percent on, bars and values turn yellow or red (`kubernetes`, `glances`, `backup-ui`). |
+| `scale` | `1.0` | The size on top of the monitor's scaling (0.5–3.0); at 1.0 and 100 % a tile with one column is 136 pixels wide, with two 252 (`crontab-ui` 214). |
+| `color`, `opacity` | `#e2e8f0`, `1.0` | The colour of text, icons and bars (bars at half, their tracks at a fifth of it), light like the info bar on a dark wallpaper; a dark one such as `#1e293b` suits a light wallpaper. Yellow and red stay as they are. `opacity` is that of the whole tile. |
+| `language` | `"auto"` | The labels: German when Windows shows German, else English; `"de"` or `"en"`. |
+| `username`, `password` | none | HTTP basic authentication, for a tile behind a proxy that asks for it. |
+| `longhorn` | `true` | `kubernetes`: the free space of Longhorn on the right. |
+
+**Credentials.** The configuration never holds a secret, only where it is kept:
+`"credman:<name>"` is a generic credential of the Windows Credential Manager, `"env:<NAME>"` an
+environment variable. Tessera only reads the credentials, at every request. On the author's
+machine, Castellan writes them from Vault into the Credential Manager of the user (generic
+credentials `tessera/k3s`, `tessera/argocd`, `tessera/komodo-key`, `tessera/komodo-secret` and,
+when needed, `tessera/backup-ui`, `tessera/gatus`, `tessera/crontab-ui`, user `tessera`, the
+secret as the password): each entry is listed in `credentials.json` of Castellan's configuration
+repository with its Vault path, and Castellan writes them on start, every 6 hours and with *Jetzt
+abgleichen* on its Vault page. Without Castellan, create a credential once in a terminal; `cmdkey`
+asks for the secret, so it does not land in the command history:
+
+```text
+cmdkey /generic:tessera/argocd /user:tessera /pass
+```
+
+Either way, write `token = "credman:tessera/argocd"`. An address with a user and password in it
+(`https://user:pw@…`) is refused, for `url` and for `link`. Tessera never logs a secret and
+never shows it in an error or in `tesserac fx status`; a request never follows a redirect, so a
+token cannot reach another server.
+
+**What each tile asks.** All requests only read:
+
+| Kind | Requests | What it shows |
+|---|---|---|
+| `kubernetes` | `/api/v1/nodes`, `/apis/metrics.k8s.io/v1beta1/nodes`, the Longhorn nodes | CPU of all nodes and free memory (bars: CPU and memory in use); right: free Longhorn space and nodes not ready (red) |
+| `glances` | `/api/4/cpu`, `/api/4/mem`, `/api/4/fs` | CPU and free memory; right: the free space of each disk with its mount (*no data* in yellow without disks) |
+| `crontab-ui` | `/api/upcoming?limit=50` | three jobs with their time: those that failed or were missed first (in red, however late they run next), then the next ones, sorted by time |
+| `backup-ui` | `/api/summary` | jobs on schedule of all (like backup-ui: red with an overdue job, yellow with a warning or a job without data) and the overdue jobs or the last success; right: the fullest target and the warnings, with the sources without documentation as the tag |
+| `gatus` | `/api/v1/endpoints/statuses` | endpoints up; the names of those down in red, else *all ok* with the mean response time |
+| `argocd` | `/api/v1/applications` (names, sync and health only) | applications synced and healthy, each with a bar (red when one is degraded or missing) |
+| `komodo` | `POST /read` with `GetStacksSummary` | stacks running; the stacks down or unhealthy in red, else *all ok*, with the stopped ones as the tag |
+
+backup-ui names the last success as a relative German text (*vor 1 Stunde*). The tile shows it
+as it is with German labels and in English as the same length of time (*1 hour ago*; *vor 7
+Tagen* reads *1 week ago*); a time of day only when backup-ui sends a real time, never one worked
+out from the rounded text.
+
+For `kubernetes`, the service account needs `get` and `list` on `nodes`, on
+`nodes.metrics.k8s.io` and, with `longhorn`, on `nodes.longhorn.io` in `longhorn-system`.
+
+**Certificates.** HTTPS uses the certificates Windows trusts; there is no switch to accept any
+certificate. For a cluster with a certificate of its own (k3s), import its authority
+(`/var/lib/rancher/k3s/server/tls/server-ca.crt`) into *Trusted Root Certification
+Authorities* of your user (`certmgr.msc`, or `certutil -user -addstore Root server-ca.crt`).
+Until then the tile says *certificate refused*.
+
+**What a tile shows when it has no figures.** *…* until the first answer; when a request
+fails, a red *–* with *Error* and below it the reason (*no answer*, *certificate refused*, *access denied*, *HTTP 503*, *unreadable
+answer*, *credential missing*) and since when. The last figures are not kept on the tile while
+the system does not answer, so a stale figure never looks current. A tile whose `url` cannot be
+used (no host, a port outside 1–65535, another scheme) is refused by the configuration check and,
+should it reach the service anyway, is neither asked nor drawn.
+
+Colours follow the figure the tile shows: with the default levels a load shown as *85 %* is
+yellow and one shown as *95 %* red, even when the exact value is a little lower.
+
+**Clicks.** The wallpaper lies behind the desktop icons and gets no mouse input of its own, so
+the wallpaper service watches the mouse buttons (Windows raw input) while a tile with a link is
+visible, and only then. A click (pressed and released within 0.6 s, moved at most 4 pixels)
+opens the tile's link when the desktop itself is under the pointer both when the button goes
+down and when it comes up: a window over the tile, a menu or a close button that disappears with
+the click, and a desktop icon over the tile keep the click (the icon check asks Explorer through
+UI Automation; nothing runs in Explorer). A double click opens the page once. The page opens in
+the default browser. A tile with `opacity = 0` counts as hidden: it is not drawn, takes no
+clicks and its system is not asked.
+
+**Resource use.**
+
+* One source runs in the wallpaper service while at least one enabled tile with a usable `url`
+  is planned. It asks every distinct system once per `refresh`, even when several tiles on
+  several monitors show it, and pauses with the tiles' monitors (fullscreen, lock screen,
+  battery, covered, `tesserac fx pause`). Each step of a request (finding the host, connecting,
+  sending, receiving) has a timeout of 10 seconds of its own, so one request can take longer than
+  10 seconds, and `kubernetes` and `glances` ask three times one after the other. Answers are read
+  up to 4 MiB.
+* A tile is laid out and rasterized with Direct2D only when what it shows changes (a new
+  answer, a setting, the time it names: once a minute at most) and drawn from its texture
+  otherwise; a still wallpaper draws one new frame for a change and nothing in between.
+* While no tile with a link is visible, the mouse is not watched at all. Only tiles on monitors
+  that are not paused count: a fullscreen game on the tile's monitor stops the watching. A
+  fullscreen game on another monitor does not; then every mouse movement reaches the service as
+  a small message that it reads and drops (no request, no drawing).
+
+**Problems.** `tesserac fx status` lists a tile with its `kind`, `state` = `idle` (no answer
+yet), `drawing`, `paused` or `unavailable` (`problem` says why, for example a missing text
+shader; `the tile has no usable url` for a tile that is neither asked nor drawn, `opacity is 0`
+for a hidden tile), and
+`source_error` while its system does not answer: the path that failed and the reason in words,
+for example `/api/v1/endpoints/statuses?page=1&pageSize=1: receiving the answer: The operation
+timed out`, never the address of the
+system or a secret (the full address is in the service log at debug level).
 
 ## Commands and configuration
 

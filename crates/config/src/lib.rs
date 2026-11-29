@@ -27,6 +27,7 @@ pub mod parallax;
 pub mod paths;
 pub mod policy;
 pub mod rgb_layout;
+pub mod secret;
 pub mod trace;
 pub mod trust;
 pub mod update;
