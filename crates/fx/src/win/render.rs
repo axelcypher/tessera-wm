@@ -27,6 +27,7 @@ use tessera_config::RgbConfig;
 use tessera_config::fx::MediaKind;
 use tessera_config::{media, parallax};
 use tessera_core::Rect;
+use tessera_homelab::{TileQuery, TileResult};
 use tessera_lyrics::{LyricsInfo, LyricsQuery};
 use tessera_rgb::DeviceManager;
 use windows::Win32::Foundation::{POINT, WAIT_FAILED};
@@ -37,18 +38,21 @@ use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use super::capture::ScreenCapture;
+use super::click::TileHits;
 use super::compile::{LoadedImage, PrepareJob, Prepared, ShaderCache, WorkerJob, spawn_worker};
 use super::gpu::{
     AdapterId, CompositeTextures, Gpu, GpuError, GpuTimer, Probe, Readback, RenderTexture, STALLED_SWAP_CHAIN,
     SwapTarget, hardware_adapters,
 };
 use super::text::TextRasterizer;
+use super::tiles::TileRasterizer;
 use super::util::{Event, WaitableTimer, hwnd_from_isize, msg, post_to_ui};
 use super::video::{VideoPlayer, VideoStatus};
 use crate::audio::SharedAudio;
 use crate::canvas::{CANVAS_HEIGHT, CANVAS_WIDTH, CpuImage, Flash, blend_flash};
 use crate::control::ControlEvent;
 use crate::gpu_guard::{self, GpuGuard, HardwareRecheck, LossCause, PROBE_SIZE, PROBE_TIMEOUT, ProgramRun};
+use crate::homelab::{TileHit, TileRequest, TileResults, hits_of, tile_requests};
 use crate::layers::{LayerMotion, TickInputs, composite_constants, plan_tick};
 use crate::lyrics::{PiecePivot, TextRequest, break_pose, moved_picture};
 use crate::package::params::PackedParams;
@@ -139,6 +143,10 @@ pub(crate) enum RenderCommand {
     Lyrics(LyricsQuery, Option<LyricsInfo>),
     /// The lyrics source stopped: the lyrics widgets show nothing.
     LyricsStopped,
+    /// The tile source has a new result for the status tiles with this query.
+    Tile(Box<(TileQuery, TileResult)>),
+    /// The tile source stopped: the status tiles forget their results.
+    TilesStopped,
     /// Turn the LEDs off, release everything and exit.
     Shutdown,
 }
@@ -185,6 +193,7 @@ pub(crate) fn spawn(
     control: Sender<ControlEvent>,
     telemetry: SharedTelemetry,
     audio: SharedAudio,
+    hits: TileHits,
 ) -> Result<RenderThread, String> {
     let wake = Arc::new(Event::new().map_err(|e| format!("CreateEvent: {e}"))?);
     let done = Arc::new(Event::manual().map_err(|e| format!("CreateEvent: {e}"))?);
@@ -199,7 +208,7 @@ pub(crate) fn spawn(
             match WaitableTimer::new() {
                 Ok(timer) => {
                     tracing::debug!(high_resolution = timer.high_resolution, "frame timer created");
-                    Renderer::new(rx, wake, timer, jobs, control, telemetry, audio).run();
+                    Renderer::new(rx, wake, timer, jobs, control, telemetry, audio, hits).run();
                 }
                 Err(e) => tracing::error!("cannot create the frame timer; rendering is disabled: {e}"),
             }
@@ -619,6 +628,43 @@ impl LyricsState {
     }
 }
 
+/// The picture of a status tile on the GPU.
+#[derive(Debug)]
+struct TileSlot {
+    /// What it shows.
+    request: TileRequest,
+    /// The texture and where it is drawn (`[x, y, width, height]`); `None`: nothing visible.
+    picture: Option<(ID3D11ShaderResourceView, [f32; 4])>,
+}
+
+/// The latest results of the tile source and the rasterizer of the status tiles.
+#[derive(Debug, Default)]
+struct TileState {
+    results: TileResults,
+    /// Counts the changes of `results`.
+    serial: u64,
+    /// Created with the first picture; `Err` once it could not be (logged then).
+    rasterizer: Option<Result<TileRasterizer, String>>,
+}
+
+impl TileState {
+    /// The rasterizer, created on first use (`None` if that failed).
+    fn rasterizer(&mut self) -> Option<&TileRasterizer> {
+        let r = self.rasterizer.get_or_insert_with(|| {
+            TileRasterizer::new().inspect_err(|e| tracing::error!("status tiles are unavailable: {e}"))
+        });
+        r.as_ref().ok()
+    }
+
+    /// Why no rasterizer could be created, once that was tried.
+    fn problem(&self) -> Option<String> {
+        match &self.rasterizer {
+            Some(Err(e)) => Some(format!("status tiles: {e}")),
+            _ => None,
+        }
+    }
+}
+
 /// Inputs every frame of this loop iteration shares.
 struct FrameInputs<'a> {
     now: Instant,
@@ -666,6 +712,16 @@ struct Surface {
     lyrics_seen: u64,
     /// Why the last pictures of the lyrics widgets could not be made or drawn (`None`: fine).
     text_error: Option<String>,
+    /// The pictures of the status tiles as drawn.
+    tiles: Vec<TileSlot>,
+    /// The pictures the status tiles want; drawn with the next frame.
+    wanted_tiles: Vec<TileRequest>,
+    /// The [`TileState::serial`] and the minute the tiles were last laid out for.
+    tiles_seen: (u64, i64),
+    /// The tiles must be laid out anew (once the surface is not paused).
+    tiles_dirty: bool,
+    /// Why the last pictures of the status tiles could not be made or drawn (`None`: fine).
+    tile_error: Option<String>,
     /// Render one frame even while paused (new or resized swap chain, new program).
     needs_frame: bool,
     /// We hold a frame slot of the latency waitable object (waited but not yet presented).
@@ -700,6 +756,11 @@ impl Surface {
             wanted_texts: Vec::new(),
             lyrics_seen: 0,
             text_error: None,
+            tiles: Vec::new(),
+            wanted_tiles: Vec::new(),
+            tiles_seen: (0, 0),
+            tiles_dirty: true,
+            tile_error: None,
             needs_frame: true,
             token: false,
             not_ready_since: None,
@@ -913,14 +974,25 @@ impl Surface {
         Ok(())
     }
 
-    /// Draws the widgets over the finished frame in `backbuffer`: the audio traces, then the
-    /// text of the lyrics widgets.
+    /// Draws the widgets over the finished frame in `backbuffer`: the status tiles, the audio
+    /// traces, then the text of the lyrics widgets.
     fn draw_widgets(
         &mut self,
         gpu: &Gpu,
         backbuffer: &ID3D11RenderTargetView,
         lyrics: &mut LyricsState,
+        tiles: &mut TileState,
     ) -> Result<(), GpuError> {
+        // Failed tiles keep neither the traces nor the lyrics from being drawn (their error stays
+        // in the status, `tile_error`); only the loss of the device ends the frame at once.
+        let drawn_tiles = self.draw_tiles(gpu, backbuffer, tiles);
+        self.tile_error = match &drawn_tiles {
+            Err(GpuError::Failed(e)) => Some(e.clone()),
+            _ => None,
+        };
+        if let Err(GpuError::Lost(_)) = drawn_tiles {
+            return drawn_tiles;
+        }
         // A failed trace pass does not keep the lyrics from being drawn (P9v9-N5); only the loss
         // of the device ends the frame at once.
         let traces = self.draw_traces(gpu, backbuffer);
@@ -938,6 +1010,50 @@ impl Surface {
         texts?;
         self.widget_error = None;
         Ok(())
+    }
+
+    /// Draws the pictures of the status tiles (made anew where what they show changed).
+    fn draw_tiles(
+        &mut self,
+        gpu: &Gpu,
+        backbuffer: &ID3D11RenderTargetView,
+        tiles: &mut TileState,
+    ) -> Result<(), GpuError> {
+        let mut old = std::mem::take(&mut self.tiles);
+        for request in &self.wanted_tiles {
+            if let Some(i) = old.iter().position(|s| s.request == *request) {
+                self.tiles.push(old.swap_remove(i));
+                continue;
+            }
+            let Some(rasterizer) = tiles.rasterizer() else { continue };
+            let picture = match rasterizer.render(&request.layout) {
+                Ok(Some(image)) => {
+                    let texture = gpu.text_texture(image.width, image.height, &image.rgba)?;
+                    Some((texture, [request.at[0], request.at[1], image.width as f32, image.height as f32]))
+                }
+                Ok(None) => None,
+                Err(e) => return Err(GpuError::Failed(format!("status tiles: {e}"))),
+            };
+            self.tiles.push(TileSlot { request: request.clone(), picture });
+        }
+        for slot in &self.tiles {
+            if let Some((picture, rect)) = &slot.picture {
+                gpu.draw_text(backbuffer, picture, *rect)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The tiles with a link that are drawn, in screen pixels (a click opens their link); none
+    /// while the surface is paused (nobody sees them).
+    fn tile_hits(&self) -> Vec<TileHit> {
+        if self.paused {
+            return Vec::new();
+        }
+        let origin = [self.window.screen.x, self.window.screen.y];
+        let drawn: Vec<TileRequest> =
+            self.tiles.iter().filter(|t| t.picture.is_some()).map(|t| t.request.clone()).collect();
+        hits_of(origin, &drawn).collect()
     }
 
     /// Draws the pictures of the lyrics widgets (made anew where their text changed).
@@ -1053,6 +1169,7 @@ impl Surface {
         self.timer = None;
         self.widget_targets = None;
         self.texts.clear();
+        self.tiles.clear();
         if let Some(layers) = self.layers.as_mut() {
             layers.release();
         }
@@ -1194,9 +1311,16 @@ struct Renderer {
     media_reported: HashSet<ImageKey>,
     /// What the lyrics widgets show.
     lyrics: LyricsState,
+    /// What the status tiles show.
+    tiles: TileState,
+    /// The drawn status tiles with a link, shared with the UI thread (which opens a link on a
+    /// click), and what was last published there.
+    hits: TileHits,
+    published_hits: Vec<TileHit>,
 }
 
 impl Renderer {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         rx: Receiver<RenderCommand>,
         wake: Arc<Event>,
@@ -1205,6 +1329,7 @@ impl Renderer {
         control: Sender<ControlEvent>,
         telemetry: SharedTelemetry,
         audio: SharedAudio,
+        hits: TileHits,
     ) -> Self {
         Self {
             rx,
@@ -1248,6 +1373,9 @@ impl Renderer {
             video_retry: HashMap::new(),
             media_reported: HashSet::new(),
             lyrics: LyricsState::default(),
+            tiles: TileState::default(),
+            hits,
+            published_hits: Vec::new(),
         }
     }
 
@@ -1297,6 +1425,20 @@ impl Renderer {
                 self.lyrics.serial += 1;
                 return;
             }
+            // A tile's result changes its state in the status.
+            RenderCommand::Tile(done) => {
+                let (query, result) = *done;
+                self.tiles.results.insert(query, result);
+                self.tiles.serial += 1;
+                self.telemetry_dirty = true;
+                return;
+            }
+            RenderCommand::TilesStopped => {
+                self.tiles.results.clear();
+                self.tiles.serial += 1;
+                self.telemetry_dirty = true;
+                return;
+            }
             _ => {}
         }
         match command {
@@ -1325,7 +1467,11 @@ impl Renderer {
                 }
             }
             RenderCommand::DisplayChanged => self.display_changed(Instant::now()),
-            RenderCommand::Shutdown | RenderCommand::Lyrics(..) | RenderCommand::LyricsStopped => {}
+            RenderCommand::Shutdown
+            | RenderCommand::Lyrics(..)
+            | RenderCommand::LyricsStopped
+            | RenderCommand::Tile(..)
+            | RenderCommand::TilesStopped => {}
         }
         self.telemetry_dirty = true;
     }
@@ -2127,7 +2273,24 @@ impl Renderer {
         for i in 0..self.surfaces.len() {
             contain(self.render_surface(i, now))?;
         }
+        self.publish_hits();
         contain(self.render_canvas(now))
+    }
+
+    /// Hands the drawn status tiles with a link to the UI thread when they changed; it watches
+    /// the mouse only while there are any.
+    fn publish_hits(&mut self) {
+        let hits: Vec<TileHit> = self.surfaces.iter().flat_map(Surface::tile_hits).collect();
+        if hits == self.published_hits {
+            return;
+        }
+        let any = !hits.is_empty();
+        let had = !self.published_hits.is_empty();
+        self.hits.set(hits.clone());
+        self.published_hits = hits;
+        if any != had {
+            post_to_ui(msg::TILES, usize::from(any), 0);
+        }
     }
 
     /// Keeps one player per video of the plan (per file version; a video spanned over several
@@ -2245,8 +2408,22 @@ impl Renderer {
 
     #[allow(clippy::too_many_lines)]
     fn render_surface(&mut self, index: usize, now: Instant) -> Result<(), GpuError> {
-        let Self { gpu, surfaces, programs, plan, canvas, audio, local, images, clocks, epoch, videos, lyrics, .. } =
-            self;
+        let Self {
+            gpu,
+            surfaces,
+            programs,
+            plan,
+            canvas,
+            audio,
+            local,
+            images,
+            clocks,
+            epoch,
+            videos,
+            lyrics,
+            tiles,
+            ..
+        } = self;
         let Some(gpu) = gpu.as_ref() else { return Ok(()) };
         let Some(surface) = surfaces.get_mut(index) else { return Ok(()) };
         let Some(sp) = plan.surfaces.iter().find(|p| p.key == surface.window.key) else { return Ok(()) };
@@ -2267,6 +2444,20 @@ impl Renderer {
             Some("lyrics: the text shader is unavailable (see the log)".to_owned())
         };
         surface.widgets.set_text_problem(text_problem);
+        // The status tiles take the newest results of the tile source (and the time they name, by
+        // the minute).
+        let minute = chrono::Utc::now().timestamp().div_euclid(60);
+        if resynced || surface.tiles_seen != (tiles.serial, minute) {
+            surface.tiles_seen = (tiles.serial, minute);
+            surface.widgets.set_tiles(&tiles.results);
+            surface.tiles_dirty = true;
+        }
+        let tile_problem = if gpu.can_draw_text() {
+            tiles.problem().or_else(|| surface.tile_error.clone())
+        } else {
+            Some("status tiles: the text shader is unavailable (see the log)".to_owned())
+        };
+        surface.widgets.set_tile_problem(tile_problem);
 
         // An image or video: the picture once it is ready; when it cannot be shown, the
         // fallback package (the program switches below) or the background colour.
@@ -2359,6 +2550,22 @@ impl Renderer {
             match surface.layers.as_mut() {
                 Some(layers) => layers.dirty = true,
                 None => surface.needs_frame = true,
+            }
+        }
+        // A tile that shows something new needs one frame, like a new line of lyrics.
+        if surface.tiles_dirty && !sp.paused {
+            surface.tiles_dirty = false;
+            let wanted = if gpu.can_draw_text() && surface.widgets.has_tiles() {
+                tile_requests(&sp.widgets, &tiles.results, chrono::Utc::now())
+            } else {
+                Vec::new()
+            };
+            if wanted != surface.wanted_tiles {
+                surface.wanted_tiles = wanted;
+                match surface.layers.as_mut() {
+                    Some(layers) => layers.dirty = true,
+                    None => surface.needs_frame = true,
+                }
             }
         }
 
@@ -2589,7 +2796,7 @@ impl Renderer {
         } else {
             surface.draw(gpu, sp, target, scale, rgb, &inputs, shared)
         };
-        let drawn = drawn.and_then(|()| match surface.draw_widgets(gpu, &backbuffer, lyrics) {
+        let drawn = drawn.and_then(|()| match surface.draw_widgets(gpu, &backbuffer, lyrics, tiles) {
             Err(GpuError::Failed(e)) => {
                 surface.widgets_failed(&e);
                 Ok(())
@@ -3338,6 +3545,7 @@ mod tests {
             control,
             SharedTelemetry::default(),
             SharedAudio::default(),
+            TileHits::default(),
         );
         let (cache, dir) = temp_cache("render-video-retry");
         renderer.gpu = Some(Gpu::warp(&cache).unwrap());

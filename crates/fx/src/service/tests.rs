@@ -659,7 +659,8 @@ fn lists_status_and_devices() {
     }
     let (Response::Json { value }, _) = f.service.request(FxRequest::ListDevices, &info) else { panic!() };
     assert_eq!(value, serde_json::json!([]));
-    assert!(matches!(f.request(FxRequest::Ping).0, Response::Pong { .. }));
+    let (Response::Pong { version, .. }, _) = f.request(FxRequest::Ping) else { panic!("expected pong") };
+    assert_eq!(version, tessera_common::display_version());
 
     // Devices with known LEDs list their canvas positions (for the layout preview).
     let status = |name: &str, backend| tessera_rgb::DeviceStatus {
@@ -1151,6 +1152,7 @@ fn widgets_are_planned_on_their_monitors() {
                     state: tessera_config::trace::TraceState::Drawing,
                     samples: 400,
                     problem: None,
+                    source_error: None,
                 }],
                 media: None,
             }],
@@ -1212,6 +1214,7 @@ fn lyrics_widgets_run_the_lyrics_source() {
                     state: tessera_config::trace::TraceState::Drawing,
                     samples: 0,
                     problem: problem.map(str::to_owned),
+                    source_error: None,
                 }],
                 media: None,
             }],
@@ -1236,6 +1239,64 @@ fn lyrics_widgets_run_the_lyrics_source() {
         f.input(Input::Config(Ok(Box::new(config(&text.replace("kind = \"lyrics\"\n", "kind = \"audio-trace\"\n"))))));
     assert_eq!(out.lyrics, Some(None));
     assert_eq!(out.audio, Some(true));
+}
+
+/// Status tiles are planned like the other widgets, start the tile source (one query per
+/// distinct system) without audio capture, pause it with their surfaces, report the error of
+/// their system and stop it when the last one goes.
+#[test]
+fn status_tiles_run_the_tile_source() {
+    let text = "[wallpaper]\nenabled = true\ndefault = \"plasma\"\n\
+                [[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"https://gatus.example.internal\"\n\
+                [[wallpaper.widgets]]\nkind = \"argocd\"\nurl = \"https://argo.example.internal\"\n\
+                token = \"credman:tessera/argocd\"\nmonitors = [\"monitor b\"]\n\
+                [[wallpaper.widgets]]\nkind = \"komodo\"\nurl = \"https://k.example.internal\"\nenabled = false\n";
+    let mut f = Fixture::new(text);
+    assert_eq!(f.service.emitted.audio, Some(false), "tiles need no audio capture");
+    let run = f.service.emitted.homelab.clone().flatten().expect("the tile source runs");
+    let kinds: Vec<&str> = run.queries.iter().map(|q| q.kind.as_str()).collect();
+    assert_eq!((kinds, run.paused), (vec!["gatus", "argocd"], false), "the gatus tile on both monitors asks once");
+
+    let telemetry = |source_error: Option<&str>| RuntimeInfo {
+        telemetry: Telemetry {
+            surfaces: vec![SurfaceTelemetry {
+                key: SurfaceKey::Monitor("A".into()),
+                width: 1920,
+                height: 1080,
+                fps: 30.0,
+                frame_ms: 0.4,
+                gpu_ms: None,
+                frames: 10,
+                layer_errors: Vec::new(),
+                widgets: vec![crate::widgets::WidgetTelemetry {
+                    index: 0,
+                    monitor: 0,
+                    state: tessera_config::trace::TraceState::Drawing,
+                    samples: 0,
+                    problem: None,
+                    source_error: source_error.map(str::to_owned),
+                }],
+                media: None,
+            }],
+            ..Telemetry::default()
+        },
+        ..RuntimeInfo::default()
+    };
+    let widget = f.service.status(&telemetry(Some("/api/v1/endpoints/statuses: HTTP 502")))["wallpaper"]["monitors"][0]
+        ["widgets"][0]
+        .clone();
+    assert_eq!(
+        (&widget["kind"], &widget["state"], &widget["source_error"]),
+        (&json!("gatus"), &json!("drawing"), &json!("/api/v1/endpoints/statuses: HTTP 502"))
+    );
+
+    let out = f.ok(FxRequest::SetPaused { paused: true });
+    assert_eq!(out.homelab.flatten().map(|r| r.paused), Some(true));
+    let out = f.ok(FxRequest::SetPaused { paused: false });
+    assert_eq!(out.homelab.flatten().map(|r| r.paused), Some(false));
+
+    let out = f.input(Input::Config(Ok(Box::new(config("[wallpaper]\nenabled = true\ndefault = \"plasma\"\n")))));
+    assert_eq!(out.homelab, Some(None));
 }
 
 #[test]

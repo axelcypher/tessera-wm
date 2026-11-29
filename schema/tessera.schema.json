@@ -3086,6 +3086,11 @@
       },
       "additionalProperties": false
     },
+    "SecretRef": {
+      "description": "Where a secret is kept: \"credman:<name>\" (a generic credential of the Windows Credential Manager) or \"env:<NAME>\" (an environment variable). Never the secret itself.",
+      "type": "string",
+      "pattern": "^\\s*(?i:credman|env):\\s*\\S.*$"
+    },
     "Sides": {
       "description": "Insets or offsets for the four sides of a rectangle.",
       "type": "object",
@@ -3256,6 +3261,76 @@
           "description": "The lines end at the position.",
           "type": "string",
           "const": "right"
+        }
+      ]
+    },
+    "TileAnchor": {
+      "description": "Which point of a status tile sits at its `position`.",
+      "oneOf": [
+        {
+          "description": "The top left corner.",
+          "type": "string",
+          "const": "top-left"
+        },
+        {
+          "description": "The middle of the top edge.",
+          "type": "string",
+          "const": "top"
+        },
+        {
+          "description": "The top right corner.",
+          "type": "string",
+          "const": "top-right"
+        },
+        {
+          "description": "The middle of the left edge.",
+          "type": "string",
+          "const": "left"
+        },
+        {
+          "description": "The centre.",
+          "type": "string",
+          "const": "center"
+        },
+        {
+          "description": "The middle of the right edge.",
+          "type": "string",
+          "const": "right"
+        },
+        {
+          "description": "The bottom left corner.",
+          "type": "string",
+          "const": "bottom-left"
+        },
+        {
+          "description": "The middle of the bottom edge.",
+          "type": "string",
+          "const": "bottom"
+        },
+        {
+          "description": "The bottom right corner.",
+          "type": "string",
+          "const": "bottom-right"
+        }
+      ]
+    },
+    "TileLanguage": {
+      "description": "The language of the labels of a status tile.",
+      "oneOf": [
+        {
+          "description": "German when Windows shows German, English otherwise.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "German (\"frei\", \"im Plan\", \"Fehler\").",
+          "type": "string",
+          "const": "de"
+        },
+        {
+          "description": "English (\"free\", \"on schedule\", \"Error\").",
+          "type": "string",
+          "const": "en"
         }
       ]
     },
@@ -3745,13 +3820,39 @@
           "format": "float",
           "default": 0.11999999731779099
         },
+        "anchor": {
+          "description": "Status tiles: which point of the tile sits at `position`: `\"top-left\"`, `\"top\"`,\n`\"top-right\"`, `\"left\"`, `\"center\"`, `\"right\"`, `\"bottom-left\"`, `\"bottom\"` or\n`\"bottom-right\"`.",
+          "$ref": "#/$defs/TileAnchor"
+        },
+        "api_key": {
+          "description": "`komodo`: the API key (`X-Api-Key`), as `\"credman:<name>\"` or `\"env:<NAME>\"`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "api_secret": {
+          "description": "`komodo`: the API secret (`X-Api-Secret`), as `\"credman:<name>\"` or `\"env:<NAME>\"`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "band": {
           "description": "`audio-trace`: which part of the spectrum drives the line: `\"all\"` (the overall loudness\nand the beat detection of the audio analysis), `\"bass\"`, `\"mid\"` or `\"treble\"` (that\nband's level; in `\"beat\"` mode every clear rise of the band is a beat, so `\"bass\"` pulses\non kick drums, `\"treble\"` on hi-hats; for the treble a `sensitivity` of 0.7-0.8 is\nrecommended).",
           "$ref": "#/$defs/TraceBand",
           "default": "all"
         },
         "color": {
-          "description": "Colour (with alpha). `audio-trace`: of the line and the dot (default a heart monitor\ngreen, `#3dff8b`). `lyrics`: of the text (default white).",
+          "description": "Colour (with alpha). `audio-trace`: of the line and the dot (default a heart monitor\ngreen, `#3dff8b`). `lyrics`: of the text (default white). Status tiles: of the text and\nthe icons; tags, bars and rules are lighter shades of it (default `#e2e8f0`; a dark one\nsuch as `#1e293b` suits a bright wallpaper). A tile has no card behind it.",
           "anyOf": [
             {
               "$ref": "#/$defs/Color"
@@ -3760,6 +3861,11 @@
               "type": "null"
             }
           ]
+        },
+        "critical_at": {
+          "description": "Status tiles: from this load in percent on, bars and values turn red (1–100).",
+          "type": "number",
+          "format": "float"
         },
         "direction": {
           "description": "`audio-trace`: where the line travels: `\"left\"`, `\"right\"`, `\"up\"`, `\"down\"` or an angle in\ndegrees (counterclockwise from right).",
@@ -3814,10 +3920,25 @@
           "$ref": "#/$defs/WidgetKind2",
           "default": "audio-trace"
         },
+        "language": {
+          "description": "Status tiles: the language of the labels: `\"auto\"` (German when Windows shows German),\n`\"de\"` or `\"en\"`.",
+          "$ref": "#/$defs/TileLanguage"
+        },
         "last_word": {
           "description": "`lyrics`: what the last word of every line does once it has been sung: `\"stay\"` or\n`\"break-off\"` (it breaks off the line, tips over and falls away while the rest of the\nline stays; a line of one word stays whole).",
           "$ref": "#/$defs/LastWord",
           "default": "stay"
+        },
+        "link": {
+          "description": "Status tiles: the page a click on the tile opens (`http://` or `https://`; `\"\"` = none).\nWithout the key, `crontab-ui`, `backup-ui`, `gatus`, `argocd` and `komodo` open their `url`;\n`kubernetes` and `glances` open nothing.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "longhorn": {
+          "description": "`kubernetes`: show the free space of Longhorn on the right (read from the Longhorn nodes\nof the cluster, `nodes.longhorn.io` in `longhorn-system`).",
+          "type": "boolean"
         },
         "lyrics_dir": {
           "description": "`lyrics`: a folder with `.lrc` files named `Artist - Title.lrc` or `Title.lrc`; they win\nover the cache and LRCLIB (empty = none).",
@@ -3839,6 +3960,13 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/BarMonitor"
+          }
+        },
+        "mounts": {
+          "description": "`glances`: the mount points to show, in this order (empty = every real disk of at least\n1 GiB, without bind mounts; a `/rootfs` prefix is removed).",
+          "type": "array",
+          "items": {
+            "type": "string"
           }
         },
         "name": {
@@ -3864,6 +3992,17 @@
           "format": "float",
           "default": 1.0
         },
+        "password": {
+          "description": "Status tiles: the password of HTTP basic authentication (with `username`), as\n`\"credman:<name>\"` or `\"env:<NAME>\"`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "position": {
           "description": "Where the widget sits, `[x, y]` as fractions of the monitor (`[0.5, 0.5]` is the\ncentre). `audio-trace`: the dot (default `[0.75, 0.5]`, right of the centre). `lyrics`:\nthe anchor of the text: the vertical centre of its lines and, per `align`, where they\nstart, their centre or where they end (default `[0.5, 0.82]`).",
           "type": [
@@ -3877,10 +4016,20 @@
           "maxItems": 2,
           "minItems": 2
         },
+        "refresh": {
+          "description": "Status tiles: seconds between two fetches (5–3600).",
+          "type": "number",
+          "format": "float"
+        },
         "reveal": {
           "description": "`lyrics`: `\"word\"` builds the line up word by word as it is sung, `\"line\"` shows each\nline whole from its start.",
           "$ref": "#/$defs/LyricsReveal",
           "default": "word"
+        },
+        "scale": {
+          "description": "Status tiles: the size of the tile, on top of the monitor's scaling (0.5–3.0).",
+          "type": "number",
+          "format": "float"
         },
         "sensitivity": {
           "description": "`audio-trace`: 0.0–1.0. Higher values react to weaker beats and make the pulses (or the\nlevel) taller.",
@@ -3922,6 +4071,30 @@
           "type": "number",
           "format": "float",
           "default": 2.5
+        },
+        "token": {
+          "description": "Status tiles: a token sent as `Authorization: Bearer` (`kubernetes`, `argocd`; any tile\nbehind a proxy that takes one), as `\"credman:<name>\"` or `\"env:<NAME>\"`, never the token\nitself.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "description": "Status tiles: the address of the system, `http://` or `https://` with host and optional\nport and path (`kubernetes`: the API server; `glances`: the web server, for example\n`http://host:61208`; the others: the address of their web interface or API).",
+          "type": "string"
+        },
+        "username": {
+          "description": "Status tiles: the user name of HTTP basic authentication (with `password`).",
+          "type": "string"
+        },
+        "warn_at": {
+          "description": "Status tiles: from this load in percent on, bars and values turn yellow (1–100).",
+          "type": "number",
+          "format": "float"
         }
       },
       "additionalProperties": false
@@ -4623,6 +4796,41 @@
           "description": "The current line of the playing song (Windows media session), built up word by word as\nit is sung, with the synchronized lyrics of a local `.lrc` file, the cache or LRCLIB.\nHidden while nothing plays.",
           "type": "string",
           "const": "lyrics"
+        },
+        {
+          "description": "Status tile of a Kubernetes cluster: CPU and memory of all nodes (metrics API), nodes\nthat are not ready, and the free space of Longhorn (`longhorn`).",
+          "type": "string",
+          "const": "kubernetes"
+        },
+        {
+          "description": "Status tile of a host running Glances (API v4): CPU, memory and its disks.",
+          "type": "string",
+          "const": "glances"
+        },
+        {
+          "description": "Status tile of crontab-ui (`/api/upcoming`): three jobs, those that failed or were missed\nfirst (in red), then the next ones.",
+          "type": "string",
+          "const": "crontab-ui"
+        },
+        {
+          "description": "Status tile of backup-ui (`/api/summary`): jobs on schedule, overdue jobs or the last\nsuccess, the fullest target and warnings.",
+          "type": "string",
+          "const": "backup-ui"
+        },
+        {
+          "description": "Status tile of Gatus (`/api/v1/endpoints/statuses`): endpoints up, the names of those\ndown or the mean response time.",
+          "type": "string",
+          "const": "gatus"
+        },
+        {
+          "description": "Status tile of Argo CD (`/api/v1/applications`): applications synced and healthy.",
+          "type": "string",
+          "const": "argocd"
+        },
+        {
+          "description": "Status tile of Komodo (`GetStacksSummary`): stacks running, unhealthy and stopped.",
+          "type": "string",
+          "const": "komodo"
         }
       ]
     },

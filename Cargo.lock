@@ -3293,6 +3293,7 @@ dependencies = [
  "tessera-common",
  "tessera-config",
  "tessera-core",
+ "tessera-homelab",
  "tessera-ipc",
  "tessera-lyrics",
  "tessera-rgb",
@@ -3302,6 +3303,18 @@ dependencies = [
  "tracing",
  "windows 0.62.2",
  "windows-numerics 0.3.1",
+]
+
+[[package]]
+name = "tessera-homelab"
+version = "0.6.0"
+dependencies = [
+ "chrono",
+ "crossbeam-channel",
+ "serde_json",
+ "tessera-config",
+ "tracing",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -3349,6 +3362,7 @@ name = "tessera-settings"
 version = "0.6.0"
 dependencies = [
  "ab_glyph",
+ "chrono",
  "clap",
  "eframe",
  "image",
@@ -3359,6 +3373,7 @@ dependencies = [
  "tessera-common",
  "tessera-config",
  "tessera-core",
+ "tessera-homelab",
  "tessera-ipc",
  "tessera-rgb",
  "thiserror 2.0.21",

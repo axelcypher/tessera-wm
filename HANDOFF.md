@@ -111,6 +111,13 @@ P11v4-N1).
   listet seine Fenster. Neuer Befehl `focus-window <handle>`. Abnahme als Phase 4, Versuch 7.
 - Die Windows-Taskleiste selbst zu ersetzen (wie TranslucentTB) ist gestrichen, der Auftraggeber
   bleibt bei TranslucentTB.
+- **Homelab-Statuskacheln** (Wunsch vom 28.11.2026, Vorlage: Infoleiste der Homepage): sieben
+  Wallpaper-Widgets `kubernetes`, `glances`, `crontab-ui`, `backup-ui`, `gatus`, `argocd` und
+  `komodo`, jede Kachel frei platzierbar (kein Kombi-Widget). Neue Crate `tessera-homelab`
+  (Abfragen über WinHTTP, Auswertung, Layout); fx rastert mit Direct2D und öffnet bei Klick die
+  App (Raw Input nur, solange eine Kachel mit Link sichtbar ist). Zugangsdaten nur als
+  `credman:`/`env:`-Verweis. Doku: `docs/wallpapers.md`, Abschnitt „Widgets: homelab status
+  tiles“. Abnahme als Nachtrag zu Phase 9.
 
 ## Nächste Schritte (in dieser Reihenfolge)
 
@@ -204,6 +211,14 @@ waren dort noch nicht installiert.
   - [ ] ein lokal gebautes MSI über einem CI-Build derselben Version (Dateiversionsregeln).
 
   Bis das geprüft ist, Tessera vor dem Upgrade stoppen.
+- [ ] **Homelab-Statuskacheln:** je Kachel `url` eintragen; die Zugänge `tessera/…` legt Castellan
+  aus Vault in der Anmeldeinformationsverwaltung ab (ohne Castellan: `cmdkey /generic:tessera/…
+  /user:tessera /pass`), k3s-CA in „Vertrauenswürdige Stammzertifizierungsstellen“ des Benutzers.
+  Zeigen alle sieben Kacheln Werte (alle 15 s neu), gelb ab 85 %, rot ab 95 %? Sehen sie aus wie
+  die Info-Leiste der Homepage (keine Karte, Trennstriche gleich hoch)? Öffnet ein Klick
+  die App, aber nicht bei einem Fenster oder Desktop-Icon über der Kachel, und bei Doppelklick
+  nur einmal? Pausiert die Abfrage bei Vollbild? `tesserac fx status` zeigt `source_error` bei
+  abgeschaltetem Dienst.
 
 ## Lokal bauen und testen (Windows)
 

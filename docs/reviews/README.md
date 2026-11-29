@@ -88,6 +88,8 @@ abgelegt und begründet die vergebene Note.
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: P7v3-N1 bis N5) | 4 | 9.0 | **bestanden** | [phase-7-attempt-4.md](phase-7-attempt-4.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachprüfung: P7v4-N1/N2) | 5 | 9.2 | **bestanden** | [phase-7-attempt-5.md](phase-7-attempt-5.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachtrag: Buildnummer in der angezeigten Version) | 6 | 8.9 | **bestanden** | [phase-7-attempt-6.md](phase-7-attempt-6.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachprüfung: P7v6-N1 bis N3) | 7 | 9.0 | **bestanden** | [phase-7-attempt-7.md](phase-7-attempt-7.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Release-Ablauf dev → main, Testbuilds, automatische Releases) | 8 | 8.7 | **bestanden** | [phase-7-attempt-8.md](phase-7-attempt-8.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
@@ -110,6 +112,11 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v9-N1 bis N5) | 10 | 9.2 | **bestanden** | [phase-9-attempt-10.md](phase-9-attempt-10.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: letztes Wort bricht ab) | 11 | 8.9 | **bestanden** | [phase-9-attempt-11.md](phase-9-attempt-11.md) |
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v11-N1 bis N3) | 12 | 9.1 | **bestanden** | [phase-9-attempt-12.md](phase-9-attempt-12.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: Homelab-Statuskacheln) | 13 | 8.4 | nicht bestanden | [phase-9-attempt-13.md](phase-9-attempt-13.md) |
+| 9 – Wallpaper-Widgets (Nachprüfung: P9v13-N1 bis N11) | 14 | 8.9 | **bestanden** | [phase-9-attempt-14.md](phase-9-attempt-14.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: Kacheln wie die Info-Leiste der Homepage, ohne Karte) | 15 | 8.9 | **bestanden** | [phase-9-attempt-15.md](phase-9-attempt-15.md) |
+| 9 – Wallpaper-Widgets (Nachprüfung P9v15-N1 bis N5; Nachtrag: Striche so hoch wie der Inhalt, Kacheln eines Monitors gleich hoch) | 16 | 9.0 | **bestanden** | [phase-9-attempt-16.md](phase-9-attempt-16.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: kurze Striche innerhalb einer Kachel, 24 px, mittig) | 17 | 9.1 | **bestanden** | [phase-9-attempt-17.md](phase-9-attempt-17.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
@@ -149,6 +156,44 @@ abgelegt und begründet die vergebene Note.
   nicht zu automatischen Releases aus `main`), P7v8-N3 (nach Abbruch von `publish` und „Re-run all jobs“
   fehlt das Release), P7v8-N4 (Testbuild von Hand kann einen `dev`-Testbuild im Buildordner
   überschreiben), P7v8-N5 (kein regulärer Test für `.github/scripts/release.sh`).
+- **Phase 9, Nachtrag Homelab-Statuskacheln (Versuche 13/14):** Sieben Kacheln (`kubernetes`,
+  `glances`, `crontab-ui`, `backup-ui`, `gatus`, `argocd`, `komodo`) als freie Wallpaper-Widgets,
+  mit 8.4 nicht bestanden. Danach behoben: P9v13-N1 (mittel: `source_error` nannte die Adresse;
+  jetzt Pfad und Grund), P9v13-N2 (mittel: eine fehlgeschlagene Aufgabe nach den nächsten drei war
+  unsichtbar; jetzt stehen Probleme vorn), P9v13-N3 (eine Adresse, die der Transport nicht
+  zerlegen kann, ist ein Fehler der Prüfung; die Kachel wird nicht gezeichnet), N4 (Farbe nach dem
+  gerundeten Wert), N5 (backup-ui-Zeit als Text statt erfundener Uhrzeit), N6 (ein geleertes Feld
+  entfernt den Schlüssel; „Open nothing“ für keinen Link), N7 (Doku: 32 Widgets, Standardtitel,
+  Zeitlimit je Schritt), N8 (Desktop-Prüfung auch beim Drücken), N9 (Header und Secret werden
+  gelöscht), N10 (Kommentar und Doku zu Vollbild auf einem anderen Monitor), N11 (`opacity = 0`
+  zählt als unsichtbar). Die Review-Tests sind als `crates/fx/src/review_p9a13.rs` übernommen und
+  prüfen jetzt die Korrekturen. In Versuch 14 mit 8.9 nachgeprüft, alle Befunde behoben.
+  P9v14-N1 bis N5 (alle niedrig: Tabelle der Anfragen durch einen Absatz geteilt; eine Kachel mit
+  `opacity = 0` wurde weiter abgefragt und als `drawing` gemeldet; Schema nannte noch „the next
+  three jobs“; Kommentar zu `ago_en`; Host in Fehlern nur in gleicher Schreibweise entfernt)
+  danach behoben, nicht nachgeprüft; die Tests sind als `crates/fx/src/review_p9a14.rs`
+  übernommen. Am echten Bildschirm und gegen die echten Systeme nicht geprüft.
+- **Phase 9, Nachtrag Kacheln wie die Info-Leiste (Versuch 15):** Auf die Rückmeldung des
+  Auftraggebers („sieht nicht aus wie in dem Dashboard“, „nie von Hintergrundkarten die Rede“,
+  Trennstriche einheitlich) zeichnen die Kacheln die Gruppen der Homepage-Info-Leiste nach: keine
+  Karte, Spalten von 104 px, Wert, Tag, Mini-Icon und Balken, jeder Trennstrich zwei Zeilen hoch.
+  Mit 8.9 bestanden. P9v15-N1 bis N5 (alle niedrig: fehlendes Longhorn ließ die Spalte wortlos
+  wegfallen; Trennstrich nicht auf ganzen Pixeln; Vorschau mit dunkler Schrift kaum sichtbar;
+  englische Wochentage zu breit für die Zeitspalte; Doku „two or three rows“ und Höhe der
+  Crontab-Liste) danach behoben, nicht nachgeprüft; die Tests sind als
+  `crates/fx/src/review_p9a15.rs` übernommen und prüfen die Korrekturen. In Versuch 16 mit 9.0
+  nachgeprüft, alle Befunde behoben. Versuch 16 prüft auch den Nachtrag nach Homelabs Änderung
+  der Info-Leiste (gitops-homelab #129): jeder Strich so hoch wie der Körper, die Kacheln einer
+  Oberfläche teilen die Körperhöhe der höchsten. P9v16-N1 und N2 (niedrig: Doku „gleich lang“
+  ohne „bei gleicher `scale`“; veraltete Kommentare zu `BODY` und `MAX_BODY`, zwei lange
+  Doku-Zeilen) danach behoben, nicht nachgeprüft; die Tests sind als
+  `crates/fx/src/review_p9a16.rs` übernommen. Versuch 17 prüft den Nachtrag nach Homelabs
+  nächster Änderung (gitops-homelab #144): die Striche innerhalb einer Kachel sind fest 24 px
+  hoch und mittig zum Körper. Mit 9.1 bestanden. P9v17-N1 (niedrig: veraltete Doku von
+  `layout_in`, „half of two rows“) danach behoben, nicht nachgeprüft; die Tests sind als
+  `crates/fx/src/review_p9a17.rs` übernommen. Offen, niedrig und optional: P9v17-N2 (y und Höhe
+  des Strichs nicht gerundet, bei 125 % und 150 % liegen die Enden zwischen zwei Pixeln). Der
+  Direct2D-Renderer ist nur gebaut, nicht am echten Bildschirm geprüft.
 - **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
   (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
   8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in
@@ -603,6 +648,24 @@ abgelegt und begründet die vergebene Note.
   Alle drei in `9ebf1d0` behoben, nachgeprüft in Versuch 5 (9.2; die Einstellungen können beim
   Abmelden oder Herunterfahren nicht hängen bleiben, der Ablauf Ablehnung → Speichern → neuer
   Versuch ist über echte Frames belegt), ohne neue Befunde.
+
+  Nachtrag Versuch 6 (Buildnummer in der angezeigten Version, `a80ce4d`; Anlass: der
+  Auftraggeber sah nach der Installation von 0.6.0.25 nur „0.6.0“) mit 8.9 bestanden. Tray,
+  `--version`, `tesserac update status` und die Seite Updates zeigen `0.6.0 (build 25)`;
+  `UpdateStatus` hat dafür das Feld `build`. Behoben in `ea8149b`, nachgeprüft in Versuch 7
+  (9.0):
+  - P7v6-N1 (Mittel): `pong` meldete die Version ohne Buildnummer, die Titelleiste der
+    Einstellungen und `tesserac ping` zeigten weiter „0.6.0“. Jetzt antworten Daemon und fx mit
+    `display_version()`.
+  - P7v6-N2 (Niedrig): Der Update-Dialog des Trays nennt die Buildnummer.
+  - P7v6-N3 (Niedrig): `build` ist in `docs/ipc.md` beschrieben.
+
+  Die Review-Tests laufen als `crates/common/src/review_p7a6.rs`. Die niedrigen Befunde aus
+  Versuch 7 sind danach behoben, nicht nachgeprüft: P7v7-N1 (Aufzählung der Stellen in
+  `releasing.md` und CHANGELOG), P7v7-N2 (doppelte Klammern im Status-Badge der Einstellungen,
+  jetzt „Tessera is running: 0.6.0 (build 25)“), P7v7-N3 (die fx-Tests zu `ping` prüfen die
+  Version; die Review-Tests prüfen den Text an `confirm` und laufen als
+  `crates/daemon/src/updater/review_p7a7.rs`).
 - **Phase 8:** Versuch 2 mit 8.6 bestanden, Versuch 3 (Korrekturen `682d9c1`) mit 8.7.
   P8v2-M1 (Release-Bedingung), N2 und N3 sind behoben, N1 weitgehend. Die Befunde P8v3-N1 bis
   N6 sind in `7d197cb` behoben, nachgeprüft in Versuch 4 (8.9; `overridden_by` für die

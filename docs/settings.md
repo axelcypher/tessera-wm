@@ -279,7 +279,7 @@ your file.
 | **Devices** (RGB) | A tile per device with its backend and its status (a coloured dot and a few words: working, not reachable, …), and **New device**: it asks for the backend first (and a name, the backend's name if none is typed), then **Add device** adds it and opens it. A device's subpage shows its status with the cause and **Retry now**, its name, backend and switch, the fields of its backend (`host` and `port` for WLED, `match` for the USB devices, …), its LEDs and placement (a link opens it on the Device layout page), its colour correction, and the keys that it does not use but that are set under *Set, but not used* with the reason and **Remove** (`tesserac check` warns about them too). A QMK keyboard's layout file has **Browse…**. When a device uses OpenRGB, the page asks the FX service once for the controllers it found, so that `match` offers them. Its ⋯ menu moves or removes the device. |
 | **Device layout** (RGB) | The devices on a canvas of the monitors, see below. |
 | **Tessera** (System) | Whether Tessera is running, with **Start**, **Stop** and the log folder; tiles for *Start at sign-in* (the switch **Start Tessera when I sign in**, see [Start at sign-in](#start-at-sign-in)), and the groups of `[daemon]`, each a subpage: *Logs* (level and retention), *Session* (session restore, configuration watching), *Tray and notifications*, *Companion programs* (starting the bar and the FX service); **More options** for newer settings, and *Machine configuration* (which machine files apply) when there are any. |
-| **Updates** (System) | Which new versions Tessera offers as a quick choice: **Off**, **Releases**, **Prereleases** (`[update] enabled` and `channel`; choosing the default removes the value from the file), the status (the installed version, a new one, **Check now**, **Install …**, whether the token for the private repository is used and how to store it) and how often Tessera looks. |
+| **Updates** (System) | Which new versions Tessera offers as a quick choice: **Off**, **Releases**, **Prereleases** (`[update] enabled` and `channel`; choosing the default removes the value from the file), the status (the installed version with the build number of a numbered build, a new one, **Check now**, **Install …**, whether the token for the private repository is used and how to store it) and how often Tessera looks. |
 | **Other settings** (File) | Shown only when the configuration has sections without a dedicated page (for example after an update). |
 | **All settings** (File) | Every key of the file, generated from the configuration schema. Nothing is missing here, even keys that are newer than the pages above. |
 | **Text editor** (File) | The complete file as text, see [Text editor](#text-editor). |
@@ -327,18 +327,21 @@ kept) and the wallpaper service shows the result a moment later.
 ### Widgets
 
 The **Widgets** subpage of the Wallpaper page edits `[[wallpaper.widgets]]`: widgets drawn over the
-wallpaper on chosen monitors. There are two kinds: the **audio trace** that jumps with the music
-like a heart monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monitor))
-and **lyrics**, the current line of the playing song built up word by word as it is sung (like
+wallpaper on chosen monitors. The kinds: the **audio trace** that jumps with the music
+like a heart monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monitor)),
+**lyrics**, the current line of the playing song built up word by word as it is sung (like
 the bar's [lyrics widget](bar.md#lyrics-05-s), see [wallpapers.md](wallpapers.md#widgets-lyrics);
-hidden while nothing plays or the song is paused).
-The description of the subpage names both.
+hidden while nothing plays or the song is paused), and seven **status tiles** of homelab systems
+(Kubernetes cluster, host with Glances, cron jobs, backups, Gatus, Argo CD, Komodo; each tile is
+a widget of its own, see [wallpapers.md](wallpapers.md#widgets-homelab-status-tiles)).
+The description of the subpage names them.
 
 * **List**: one line per widget (its name, or kind and number, and its monitors). Click a line to
   edit the widget below; its **⋯** menu duplicates it, moves it up or down or removes it.
 * **New widget** row: choose the kind and the monitor (or all monitors), then **Add widget**.
-  The list of kinds shows below each kind, in grey, what it shows (also its tooltip), and the
-  line below the row repeats it for the chosen kind. The widget starts with just its `kind` (and
+  The list of kinds shows below the audio trace and lyrics, in grey, what they show (also their
+  tooltip); the status tiles follow under a heading of their own, with what they show as their
+  tooltip. The line below the row repeats it for the chosen kind. The widget starts with just its `kind` (and
   the monitor) and is selected; everything else, position and colour included, uses the
   defaults of its kind.
 * **Preview** of an audio trace: a stand-in monitor (the size of the first monitor the widget is on, or 1920×1080)
@@ -355,6 +358,11 @@ The description of the subpage names both.
   the settings app), wrapped at its max width onto two lines and drawn smaller when it does not
   fit, with the shadow when it is on. Click or drag in it to place the text. It does not
   animate.
+* **Preview** of a status tile: the same stand-in monitor with the tile at its position (a small
+  ring marks the position, `anchor` says which point of the tile sits there), laid out with
+  example figures like on the wallpaper (the same layout, drawn in the font of the settings
+  app), and below it the tile at its real size on a dark ground. Click or drag in the monitor to
+  place the tile. It asks no system: the settings app never connects to the homelab.
 * **Warnings** above the preview: wallpapers are off (`[wallpaper] enabled = false`), or audio
   capture is off (`[wallpaper] audio = false`, the audio trace never draws a line; only for an
   audio trace).
@@ -378,6 +386,16 @@ The description of the subpage names both.
   monitor of the **New widget** row lists the connected monitors only. The explanation of
   **Reacts to** suggests the
   loudness for music whose pulses do not match the beat (trap, trance with an off-beat bass).
+* **Settings of a status tile** in two groups. *Tile*: position, anchor, size (on top of the
+  monitor's scaling), colour (text, icons and bars), opacity, language of the labels and, for the cluster,
+  the host and the backups, the levels for yellow and red. *Source*: the address, the page a
+  click opens (empty: the address, or nothing for the cluster and the host; **Open nothing** for
+  no page), the interval, and
+  the credentials as references (`credman:<name>` or `env:<NAME>`; the help names Castellan,
+  which writes them from Vault, and `cmdkey` without it): the
+  token, or user and password, and for Komodo the API key and secret (an emptied field removes
+  its key); then **Longhorn** for the
+  cluster and the disks (`mounts`) for the host.
 * **Settings of a lyrics widget** in two groups. *Text*: the position (x and y like the dot of a
   trace; unset they show the default, the lower centre), the alignment (the lines start at the
   position, are centred on it or end there), the font (a text field with *Segoe UI* in grey

@@ -50,7 +50,7 @@ pub(crate) struct Host {
 }
 
 /// The class name of a window.
-fn class_name(hwnd: HWND) -> String {
+pub(crate) fn class_name(hwnd: HWND) -> String {
     let mut buf = [0u16; 64];
     // SAFETY: `buf` is a writable buffer; the function writes at most its length (with NUL).
     let len = unsafe { GetClassNameW(hwnd, &mut buf) };

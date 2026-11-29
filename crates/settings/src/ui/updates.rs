@@ -179,7 +179,7 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     if let Some(version) = ctx.state.update_confirm.clone() {
         let release = status.as_ref().and_then(|s| s.available.clone()).filter(|r| r.version == version);
         match release {
-            Some(r) => confirm(ui, ctx, &r, status.as_ref().map_or("", |s| s.current.as_str())),
+            Some(r) => confirm(ui, ctx, &r, &status.as_ref().map(UpdateStatus::installed).unwrap_or_default()),
             None => ctx.state.update_confirm = None,
         }
     }
@@ -199,7 +199,7 @@ fn status(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             ui.label(RichText::new(text).weak());
             return;
         };
-        ui.label(format!("Installed: Tessera {}", s.current));
+        ui.label(format!("Installed: Tessera {}", s.installed()));
         let available = available_line(s, unix_now());
         if s.available.is_some() {
             ui.label(RichText::new(available).strong().color(widgets::ok()));
