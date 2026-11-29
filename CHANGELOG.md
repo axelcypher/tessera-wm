@@ -52,11 +52,23 @@ such as `-rc.1`.
   update token, after every applied configuration change and only when it changes (a failed
   write is tried again after 5 seconds and at the next change), so that Castellan can create
   them from Vault
-  ([docs/wallpapers.md](docs/wallpapers.md#widgets-homelab-status-tiles)).
+  ([docs/wallpapers.md](docs/wallpapers.md#widgets-homelab-status-tiles)). A `credman:` name
+  under the naming rule (`credman:apps/<path>/<FIELD>`) counts as `vault:apps/<path>#<FIELD>`:
+  it is in the app list with that Vault field, a missing entry gets the same text, and one that
+  is exactly the field's standard entry counts as the empty field; another name under `apps/`
+  (another case, or the Vault field as the empty field shows it, `apps/<path>#<FIELD>`) is
+  refused with a message naming both forms that work; other `credman:` names stay kept by hand
+  and outside the list. A test checks for every credential field of every kind (empty, `vault:`,
+  `credman:` under the rule, and the fields without a standard) and for the update token that
+  the entry the tile reads is in the app list with the same name and Vault field. A `kubernetes`
+  tile without a `name` reads the standard entry of the name it shows from the host of its `url`
+  (`apps/server/<host>/api-tessera/TOKEN`), like Komodo or Argo CD without anything written; only
+  an IP address still needs a `name`.
 * Settings: **System › Credentials** lists these entries with their purpose, their Vault field
   and whether they hold a value, and stores a value by hand (masked, without undo history, only
   for names of the list); empty
-  credential fields of a tile show the standard entry they read (*Default: …*)
+  credential fields of a tile show the Vault field of the standard entry they read
+  (*Default: apps/server/argocd/api-tessera#TOKEN*)
   ([docs/settings.md](docs/settings.md#credentials)).
 * Homelab status tiles on the wallpaper: a Kubernetes cluster, a host with Glances, crontab-ui,
   backup-ui, Gatus, Argo CD and Komodo, each a widget of its own that you place freely, refreshed

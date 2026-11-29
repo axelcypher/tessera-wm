@@ -15,7 +15,7 @@
 use std::fmt;
 
 use tessera_config::credentials::{Authorization, BasicUser, Credential, TileAuth, missing_entry_text};
-use tessera_config::secret::{SecretRef, VaultSource};
+use tessera_config::secret::{SecretRef, SecretRefError, VaultSource};
 use tessera_config::widget::{WallpaperWidget, WidgetKind};
 
 use crate::data::{self, ParseError, TileData};
@@ -202,9 +202,34 @@ impl fmt::Display for SecretError {
     }
 }
 
+/// Where a secret store looks a reference up ([`lookup`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lookup {
+    /// The generic credential of the Credential Manager with this name.
+    Entry(String),
+    /// The environment variable with this name.
+    Env(String),
+    /// Not a reference.
+    Invalid(SecretRefError),
+}
+
+/// Where the secret of `reference` is read, the one mapping of the store on Windows: a `vault:`
+/// reference (also a standard entry, and a `credman:` name under the naming rule, which
+/// [`tessera_config::credentials::tile_auth`] turns into one) is the entry named after its Vault
+/// field ([`VaultSource::target`]), another `credman:` name is that entry, `env:` the variable.
+#[must_use]
+pub fn lookup(reference: &SecretRef) -> Lookup {
+    match reference {
+        SecretRef::Vault(source) => Lookup::Entry(source.target()),
+        SecretRef::CredMan(name) => Lookup::Entry(name.clone()),
+        SecretRef::Env(name) => Lookup::Env(name.clone()),
+        SecretRef::Invalid(e) => Lookup::Invalid(*e),
+    }
+}
+
 /// Reads secrets (the Credential Manager and the environment on Windows; a fake in tests). A
 /// `vault:` reference and a standard entry are read from the Credential Manager entry named
-/// after the Vault field ([`VaultSource::target`]), never from Vault.
+/// after the Vault field ([`VaultSource::target`], see [`lookup`]), never from Vault.
 pub trait Secrets: Send + Sync {
     /// The secret `reference` names.
     ///
