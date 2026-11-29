@@ -99,7 +99,8 @@ fn vault_references_follow_the_rule() {
 
 /// Everything an enabled tile reads under the rule, and nothing else: a written token or a written
 /// user with password replaces the standard, `credman:`/`env:` are not listed, disabled tiles
-/// and a disabled wallpaper read nothing, a Kubernetes tile needs its own `name`.
+/// and a disabled wallpaper read nothing, a Kubernetes tile without a `name` reads the standard of
+/// the name it shows from its host (`k`).
 #[test]
 fn the_list_is_exactly_what_the_enabled_tiles_read() {
     let c = config(
@@ -121,6 +122,7 @@ fn the_list_is_exactly_what_the_enabled_tiles_read() {
         [
             "apps/server/argocd/api-tessera/TOKEN",
             "apps/server/crontab-ui/api-tessera/PASSWORD",
+            "apps/server/k/api-tessera/TOKEN",
             "apps/server/k3s/api-tessera/TOKEN",
             "apps/server/komodo/api-reader/API_KEY",
             "apps/server/komodo/api-tessera/API_SECRET",
@@ -129,9 +131,12 @@ fn the_list_is_exactly_what_the_enabled_tiles_read() {
     );
     // Two Argo CD tiles share one entry; both are named in the purpose.
     assert_eq!(n[0].purpose, "Argo CD: token; Argo CD \"second\": token");
-    // A tile named like its kind is not a Kubernetes name.
+    // A Kubernetes tile without a name reads the standard of its host's name; with an address
+    // (IP) it has none.
     let mut k = c.clone();
     k.wallpaper.widgets.retain(|w| w.kind == WidgetKind::Kubernetes && w.name.is_empty());
+    assert_eq!(targets(&needed(&k, false)), ["apps/server/k/api-tessera/TOKEN", "latinum/github/releases"]);
+    k.wallpaper.widgets[0].url = "https://192.0.2.10:6443".into();
     assert_eq!(targets(&needed(&k, false)), ["latinum/github/releases"]);
     // The wallpaper switched off: the update token alone, and the file is not empty.
     let mut off = c.clone();

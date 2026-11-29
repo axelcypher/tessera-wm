@@ -35,21 +35,25 @@ const LANGUAGE_CHOICES: [(&str, &str); 3] =
 /// The help on secret references.
 const REFERENCE_HELP: &str = "A reference, never the secret itself: vault:<mount>/<path>#<FIELD> for a field in \
      Vault (read from the Credential Manager entry <mount>/<path>/<FIELD>, which Castellan creates), credman:<name> \
-     for any generic credential of the Windows Credential Manager, or env:<NAME> for an environment variable. Left \
-     empty, the tile reads its standard entry (shown in the empty field); without Castellan, store its value under \
-     System › Credentials. An empty field removes the key.";
+     for any generic credential of the Windows Credential Manager (a name apps/<path>/<FIELD> counts as \
+     vault:apps/<path>#<FIELD>, another name under apps/ is refused), or env:<NAME> for an environment variable. Left empty, the tile reads its standard \
+     entry (the empty field shows its field in Vault); without Castellan, store its value under System › \
+     Credentials. An empty field removes the key.";
+
+/// The placeholder of the token of a `kubernetes` tile whose standard entry needs a name: neither
+/// a name written nor a host name in its address (an IP), or a name that is no path segment.
+const KUBERNETES_HINT: &str = "Default: apps/server/<name>/api-tessera#TOKEN (give the tile a name)";
 
 /// The placeholder of a credential field without a standard entry.
 const REFERENCE_HINT: &str = "vault:…, credman:… or env:…";
 
-/// The placeholder of the empty credential field `key` of `w`: the standard entry it reads
-/// ("Default: apps/server/argocd/api-tessera/TOKEN"), else an example of a reference.
+/// The placeholder of the empty credential field `key` of `w`: the Vault field of the standard
+/// entry it reads ("Default: apps/server/argocd/api-tessera#TOKEN"; the entry's name with `/` is
+/// shown only under System › Credentials), else an example of a reference.
 pub(crate) fn credential_hint(w: &WallpaperWidget, key: &str) -> String {
-    match tessera_config::credentials::standard_target(w, key) {
-        Some(target) => format!("Default: {target}"),
-        None if w.kind == WidgetKind::Kubernetes && key == "token" => {
-            "Name the tile to read its default entry".to_owned()
-        }
+    match tessera_config::credentials::empty_field_source(w, key) {
+        Some(source) => format!("Default: {}", source.display()),
+        None if w.kind == WidgetKind::Kubernetes && key == "token" => KUBERNETES_HINT.to_owned(),
         None => REFERENCE_HINT.to_owned(),
     }
 }
@@ -384,8 +388,8 @@ pub(super) fn tile_settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &
                     };
                     secret_row(ui, ctx, path, "token", "Token", token_help, &credential_hint(w, "token"));
                     let p = path.key("username");
-                    let user_hint = tessera_config::credentials::standard_target(w, "username")
-                        .map(|t| format!("Default: {t}"))
+                    let user_hint = tessera_config::credentials::empty_field_source(w, "username")
+                        .map(|s| format!("Default: {}", s.display()))
                         .unwrap_or_default();
                     widgets::row(
                         ui,
@@ -466,8 +470,8 @@ mod tests {
         assert!(!shows(&texts, "API key"), "{texts:?}");
     }
 
-    /// An empty credential field shows the standard entry it reads; a written reference is shown
-    /// as it is.
+    /// An empty credential field shows the Vault field of the standard entry it reads; a written
+    /// reference is shown as it is.
     #[test]
     fn empty_credential_fields_name_their_standard_entry() {
         let mut d = doc("[[wallpaper.widgets]]\nkind = \"argocd\"\nurl = \"https://argocd.example.internal\"\n\
@@ -478,27 +482,38 @@ mod tests {
         let mut state = UiState::default();
         state.widget_editor.selected = Some(0);
         let texts = render(&mut d, &mut state, &Live::default(), editor);
-        assert!(shows(&texts, "Default: apps/server/argocd/api-tessera/TOKEN"), "{texts:?}");
+        assert!(shows(&texts, "Default: apps/server/argocd/api-tessera#TOKEN"), "{texts:?}");
+        assert!(!shows(&texts, "Default: apps/server/argocd/api-tessera/TOKEN"), "{texts:?}");
         state.widget_editor.selected = Some(1);
         let texts = render(&mut d, &mut state, &Live::default(), editor);
         for text in [
-            "Default: apps/server/backup-ui/api-tessera/USERNAME",
-            "Default: apps/server/backup-ui/api-tessera/PASSWORD",
+            "Default: apps/server/backup-ui/api-tessera#USERNAME",
+            "Default: apps/server/backup-ui/api-tessera#PASSWORD",
         ] {
             assert!(shows(&texts, text), "{text}: {texts:?}");
         }
+        // Without a name, the name the tile shows from its host fills the standard (as Komodo or
+        // Argo CD, the field reads from Vault without anything written).
         state.widget_editor.selected = Some(2);
         let texts = render(&mut d, &mut state, &Live::default(), editor);
-        assert!(shows(&texts, "Name the tile to read its default entry"), "{texts:?}");
+        assert!(shows(&texts, "Default: apps/server/k3s/api-tessera#TOKEN"), "{texts:?}");
         state.widget_editor.selected = Some(3);
         let texts = render(&mut d, &mut state, &Live::default(), editor);
         assert!(shows(&texts, "vault:apps/server/k3s/api-reader#TOKEN"), "{texts:?}");
         assert!(!d.is_dirty());
 
         let komodo = WallpaperWidget { kind: WidgetKind::Komodo, ..WallpaperWidget::default() };
-        assert_eq!(credential_hint(&komodo, "api_secret"), "Default: apps/server/komodo/api-tessera/API_SECRET");
+        assert_eq!(credential_hint(&komodo, "api_secret"), "Default: apps/server/komodo/api-tessera#API_SECRET");
         let glances = WallpaperWidget { kind: WidgetKind::Glances, ..WallpaperWidget::default() };
         assert_eq!(credential_hint(&glances, "token"), REFERENCE_HINT);
+        // An address (IP) names no system: the field says what the standard needs.
+        let k8s = WallpaperWidget {
+            kind: WidgetKind::Kubernetes,
+            url: "https://192.0.2.10:6443".into(),
+            ..WallpaperWidget::default()
+        };
+        assert_eq!(credential_hint(&k8s, "token"), KUBERNETES_HINT);
+        assert!(KUBERNETES_HINT.starts_with("Default: apps/server/<name>/api-tessera#TOKEN"));
         assert!(!REFERENCE_HELP.contains("cmdkey"));
     }
 

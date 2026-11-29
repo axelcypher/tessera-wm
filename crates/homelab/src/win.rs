@@ -26,7 +26,8 @@ use windows::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CREDENTIALW, Cred
 use windows::core::{PCWSTR, w};
 
 use crate::fetch::{
-    Fetch, FetchError, HttpRequest, HttpResponse, Method, SecretError, Secrets, Target, Unusable, credential_value,
+    Fetch, FetchError, HttpRequest, HttpResponse, Lookup, Method, SecretError, Secrets, Target, Unusable,
+    credential_value, lookup,
 };
 use crate::view::Lang;
 
@@ -256,21 +257,20 @@ fn read_body(request: &Handle) -> Result<Vec<u8>, FetchError> {
 
 /// Secrets from the Windows Credential Manager (generic credentials as `cmdkey` and Castellan
 /// store them: `credman:` by their name, `vault:` references and standard entries by the name
-/// the shared rule gives their Vault field) and from environment variables (`env:`). Vault itself
-/// is never asked.
+/// the shared rule gives their Vault field, see [`lookup`]) and from environment variables
+/// (`env:`). Vault itself is never asked.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemSecrets;
 
 impl Secrets for SystemSecrets {
     fn read(&self, reference: &SecretRef) -> Result<String, SecretError> {
-        match reference {
-            SecretRef::Vault(source) => read_credential(&source.target()),
-            SecretRef::CredMan(name) => read_credential(name),
-            SecretRef::Env(name) => match std::env::var(name) {
+        match lookup(reference) {
+            Lookup::Entry(name) => read_credential(&name),
+            Lookup::Env(name) => match std::env::var(&name) {
                 Ok(value) if !value.is_empty() => Ok(value),
                 _ => Err(SecretError::Missing(format!("the environment variable {name} is not set"))),
             },
-            SecretRef::Invalid(e) => Err(SecretError::Unreadable(e.to_string())),
+            Lookup::Invalid(e) => Err(SecretError::Unreadable(e.to_string())),
         }
     }
 }

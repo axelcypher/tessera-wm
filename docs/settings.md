@@ -417,9 +417,12 @@ list in one column.
   click opens (empty: the address, or nothing for the cluster and the host; **Open nothing** for
   no page), the interval, and
   the credentials: the token, or user and password, and for Komodo the API key and secret. An
-  empty field reads the kind's standard entry and shows it as its placeholder (*Default:
-  apps/server/argocd/api-tessera/TOKEN*; the cluster needs a name for it); a field can also
-  hold a reference (`vault:<mount>/<path>#<FIELD>`, `credman:<name>` or `env:<NAME>`; the help
+  empty field reads the kind's standard entry and shows its field in Vault as its placeholder
+  (*Default: apps/server/argocd/api-tessera#TOKEN*; the cluster's under its name, else the first
+  part of the host of its address, and an IP address needs a name); a field can
+  also hold a reference (`vault:<mount>/<path>#<FIELD>`, `credman:<name>` or `env:<NAME>`; a
+  `credman:` name under the naming rule, `apps/<path>/<FIELD>`, counts as
+  `vault:apps/<path>#<FIELD>`, another name under `apps/` is refused; the help
   explains them and points to [Credentials](#credentials)). An emptied field removes its key,
   so the tile reads the standard entry again; then **Longhorn** for the
   cluster and the disks (`mounts`) for the host.
@@ -688,8 +691,10 @@ needs: *Tessera needs these entries in the Windows Credential Manager. Castellan
 from Vault when its automatic sync is on. Without Castellan you can store a value here by hand.*
 The list is Tessera's app list for Castellan
 ([wallpapers.md](wallpapers.md#widgets-homelab-status-tiles)) of the saved configuration: one
-row per credential that an enabled status tile reads from its standard entry or a `vault:`
-reference, and the token of the automatic updates. Each row shows what the entry is for, its
+row per credential that an enabled status tile reads from its standard entry, a `vault:`
+reference or a `credman:` name under the naming rule (`apps/<path>/<FIELD>`), and the token of
+the automatic updates. Only this page shows the entry's name with `/`; the empty credential fields
+of a tile show the field in Vault (*Default: apps/server/argocd/api-tessera#TOKEN*). Each row shows what the entry is for, its
 name (monospace), its field in Vault (dimmed, `<mount>/<path>#<FIELD>`) and its state:
 **Present** (accent colour) or **Missing** (warning colour; *Unknown* with the reason when the
 Credential Manager cannot be asked or the value is not text). An entry whose value is empty, or
