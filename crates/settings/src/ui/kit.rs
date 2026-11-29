@@ -766,7 +766,7 @@ pub(crate) fn card<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
         .inner_margin(theme::SECTION_MARGIN)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            // Cut at the card's inner edge (P9v21-N3): the help lines of the rows reach up to the
+            // Cut at the card's inner edge (P9v22-N3): the help lines of the rows reach up to the
             // clip rect, so in a clipped column (the widgets tab) the card would otherwise grow
             // by its margin past the column.
             let mut clip = ui.clip_rect();

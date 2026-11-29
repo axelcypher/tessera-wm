@@ -1,7 +1,5 @@
-//! Review tests, phase 9, attempt 21: the areas of the wallpaper widgets
-//! (`tessera_settings::widget_area`). Run them by copying this file to
-//! `crates/settings/tests/review_p9a21_area.rs` and `cargo test -p tessera-settings --test
-//! review_p9a21_area`.
+//! Review tests, phase 9, attempt 22: the areas of the wallpaper widgets
+//! (`tessera_settings::widget_area`), taken over from `review-tests/tessera-phase-9-attempt-22/`.
 #![allow(clippy::unwrap_used, clippy::float_cmp)]
 
 use chrono::Utc;
@@ -131,8 +129,8 @@ fn lyrics_block_follows_the_renderer_rules() {
 }
 
 /// A tile at the right edge with its top left at the position: moving the position does not move
-/// the tile until the position is a tile width inside. (Background for P9v21-N1: the drag works
-/// on the stored position, not on where the tile is drawn.)
+/// the tile until the position is a tile width inside. (Background for P9v22-N1: so a drag holds
+/// on to where the tile is drawn, `Footprint::at`, not to the stored position.)
 #[test]
 fn a_tile_at_the_edge_ignores_small_moves_of_its_position() {
     let now = Utc::now();

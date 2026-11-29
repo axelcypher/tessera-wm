@@ -1,7 +1,8 @@
-//! Review tests, phase 9, attempt 21: the preview of the widgets tab
-//! (`crates/settings/src/ui/widget_editor.rs`), taken over from
-//! `review-tests/tessera-phase-9-attempt-21/`; the tests of the findings P9v21-N1 to N3 check
-//! the fixed behaviour.
+//! Review tests, phase 9, attempt 22: the preview of the widgets tab
+//! (`crates/settings/src/ui/widget_editor.rs`). Run them by copying this file to
+//! `crates/settings/src/ui/widget_editor/review_p9a22_ui.rs`, adding
+//! `#[cfg(test)] mod review_p9a22_ui;` at the end of `widget_editor.rs` and
+//! `cargo test -p tessera-settings --lib review_p9a22_ui`.
 #![allow(clippy::unwrap_used)]
 
 use chrono::Utc;
@@ -108,12 +109,12 @@ const AT_THE_EDGE: &str = "[wallpaper]\nenabled = true\n\
     [[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"https://gatus.example.internal\"\nposition = [1.0, 0.5]\n\
     [[wallpaper.widgets]]\nkind = \"argocd\"\nurl = \"https://argocd.example.internal\"\nposition = [0.1, 0.1]\n";
 
-/// P9v21-N1: a drag keeps the offset between the pointer and the point where the position lies
-/// as drawn. A tile pushed against the right edge (position 1.0, top left anchor: the tile is
-/// moved inside the monitor) follows the pointer at once: dragged 40 points to the left, it
-/// moves as far.
+/// FINDING P9v22-N1: a drag keeps the offset between the pointer and the stored `position`, not
+/// the point of the tile that was grabbed. A tile pushed against the right edge (position 1.0,
+/// top left anchor: the tile is moved inside the monitor) does not follow the pointer: dragged
+/// 40 points to the left, it stays where it is.
 #[test]
-fn a_tile_at_the_edge_follows_the_drag() {
+fn finding_a_tile_at_the_edge_does_not_follow_the_drag() {
     let c = context();
     let mut d = doc(AT_THE_EDGE);
     let mut state = UiState::default();
@@ -127,16 +128,17 @@ fn a_tile_at_the_edge_follows_the_drag() {
     let after = tile_corner(&d, 0);
     let moved_px = before[0] - after[0];
     let pointer_px = 40.0 / k;
-    assert!((moved_px - pointer_px).abs() < 2.0, "pointer {pointer_px} px, tile {moved_px} px");
-    assert!(position(&d, 0)[0] < 1.0);
-    assert!(d.undo());
-    assert_eq!(position(&d, 0), [1.0, 0.5], "one undo step");
+    eprintln!("pointer moved {pointer_px:.0} px, tile moved {moved_px:.0} px, position {:?}", position(&d, 0));
+    // Expected per docs/settings.md ("it keeps the point where it was grabbed"): about
+    // `pointer_px`. Today: the stored position moved, the tile did not.
+    assert!(moved_px.abs() < 1.0, "today the tile stays: moved {moved_px}");
+    assert!(position(&d, 0)[0] < 1.0, "only the stored position moved");
 }
 
-/// P9v21-N2: a click (without moving) on the selected tile leaves it where it is; only a click
-/// on the free area places the selected widget.
+/// FINDING P9v22-N2: a click (without moving) on the selected tile moves it: its anchor jumps
+/// to the pointer. docs/settings.md says a click on the free area places the selected widget.
 #[test]
-fn a_click_on_the_selected_tile_leaves_it() {
+fn finding_a_click_on_the_selected_tile_moves_it() {
     let c = context();
     let mut d = doc(AT_THE_EDGE);
     let mut state = UiState::default();
@@ -150,9 +152,9 @@ fn a_click_on_the_selected_tile_leaves_it() {
     }
     settled(&c, 1600.0, &mut d, &mut state);
     let after = tile_corner(&d, 1);
-    assert!(!d.is_dirty(), "the click writes nothing");
-    assert_eq!(after, before);
-    assert_eq!(state.widget_editor.selected, Some(1));
+    eprintln!("tile corner {before:?} -> {after:?}");
+    assert!(d.is_dirty(), "today the click writes a new position");
+    assert!(after[0] > before[0] + 50.0, "the top left corner jumped to the pointer: {after:?}");
 }
 
 /// A drag that starts on the free area moves the selected widget's position with the pointer,
@@ -204,18 +206,31 @@ fn left_overflow(width: f32, kind: &str) -> (f32, Vec<String>) {
     (over, cut)
 }
 
-/// Beside the preview, the settings of every kind stay inside the left column (650 points at
-/// the narrowest split, 1084 points wide window), no text is cut at its edge (P9v21-N3: the
-/// cards of a trace, of lyrics and of a host reached 3 to 12 points past it).
+/// Beside the preview, the settings of a status tile stay inside the left column (650 points
+/// at the narrowest split, 1084 points wide window) and the preview column inside the window.
 #[test]
-fn the_settings_of_every_kind_fit_the_left_column() {
+fn tile_settings_fit_the_left_column() {
     for width in [1084.0_f32, 1200.0, 1400.0] {
-        for kind in
-            ["audio-trace", "lyrics", "kubernetes", "glances", "crontab-ui", "backup-ui", "gatus", "argocd", "komodo"]
-        {
+        for kind in ["kubernetes", "crontab-ui", "backup-ui", "gatus", "argocd", "komodo"] {
             let (over, cut) = left_overflow(width, kind);
-            assert!(over <= 1.0 && cut.is_empty(), "{width} {kind}: {over} {cut:?}");
+            assert!(over <= 1.0, "{width} {kind}: {over} {cut:?}");
         }
+    }
+}
+
+/// FINDING P9v22-N3: the cards of an audio trace and of a lyrics widget are about 11 points
+/// wider than the left column at every split (also at 1400 points), so their right edge is cut
+/// off by the clip of the column, and the intro of the lyrics group ("Shows the current line
+/// ...") wraps at the widened width and loses about 7 points at the end of its lines. The
+/// host tile (glances) reaches 3 points past it.
+#[test]
+fn finding_trace_and_lyrics_cards_reach_past_the_left_column() {
+    for width in [1084.0_f32, 1200.0, 1400.0] {
+        let (trace, _) = left_overflow(width, "audio-trace");
+        let (lyrics, cut) = left_overflow(width, "lyrics");
+        eprintln!("{width}: trace {trace:.1}, lyrics {lyrics:.1}, cut {cut:?}");
+        assert!(trace > 5.0 && lyrics > 5.0, "today both reach past: {trace} {lyrics}");
+        assert!(cut.iter().any(|t| t.starts_with("Shows the current line")), "{cut:?}");
     }
 }
 
