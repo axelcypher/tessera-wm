@@ -11,7 +11,7 @@
 //! | [`lrclib`] | LRCLIB requests and the reading of the answers |
 //! | [`store`] | local `.lrc` files and the cache in `%LOCALAPPDATA%\Tessera\lyrics` |
 //! | [`https`] | percent encoding and (on Windows) a small HTTPS GET client over WinHTTP |
-//! | `source` (Windows) | [`LyricsThread`]: the media session reader thread and LRCLIB requests |
+//! | `source` (Windows) | `LyricsThread`: the media session reader thread and LRCLIB requests |
 //!
 //! The lyrics thread reads the current media session (title, artist, album, length, position,
 //! playing or not) a few times per second and hands each reading to the [`Engine`] as a

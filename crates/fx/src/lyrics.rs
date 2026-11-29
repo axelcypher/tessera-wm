@@ -3,7 +3,7 @@
 //! monitor ([`TextLayout`], [`fit_font`], [`place`]) and the picture of the text with its soft
 //! shadow ([`compose`]).
 //!
-//! The lyrics source of `tessera-lyrics` (on Windows a [`tessera_lyrics::LyricsThread`] that the
+//! The lyrics source of `tessera-lyrics` (on Windows a `tessera_lyrics::LyricsThread` that the
 //! controller runs while a lyrics widget is visible, see [`crate::service`]) hands the render
 //! thread one [`LyricsInfo`] per [`LyricsQuery`] whenever it changes: at the next word, line or
 //! track. The render thread turns it into a [`ShownText`] per widget ([`crate::widgets`]); only
@@ -475,7 +475,7 @@ pub struct BreakPose {
 
 /// The pose of a word `age` seconds after it broke off, at a font size of `font_px` (`None` once
 /// it has fallen away, after [`BREAK_SECONDS`]): a quick crack, then it sags around the corner
-/// where it joined the line, faster and faster, comes loose after [`DETACH_SECONDS`] and falls,
+/// where it joined the line, faster and faster, comes loose after `DETACH_SECONDS` and falls,
 /// turning on and drifting away from the line while it fades out.
 #[must_use]
 pub fn break_pose(age: f32, font_px: f32, rtl: bool) -> Option<BreakPose> {

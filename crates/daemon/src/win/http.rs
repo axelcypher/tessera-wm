@@ -5,7 +5,10 @@
 //! against the Windows certificate store (including certificates an organisation deploys for
 //! its TLS inspection), and the system's proxy configuration is used
 //! (`WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY`: the configured proxy, WPAD and PAC scripts). Only
-//! `https://` addresses are requested; WinHTTP follows redirects but never from HTTPS to HTTP.
+//! `https://` addresses are requested; WinHTTP follows redirects but never from HTTPS to HTTP,
+//! and not at all for a request with [`HttpRequest::no_redirects`] or a token (the updater: the
+//! `Authorization` header must not reach the next host; a token is only sent to
+//! [`crate::community::TOKEN_HOST`], see [`request_headers`]).
 //! Every step has a timeout, the whole request a deadline ([`REQUEST_DEADLINE`], or the one a
 //! download names: a server that sends slowly cannot hold the updater thread), and bodies larger than the request's limit are
 //! not read. Errors name WinHTTP's message for the code (`FormatMessage` with `winhttp.dll`).
@@ -14,10 +17,11 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
 use windows::Win32::Networking::WinHttp::{
-    ERROR_WINHTTP_HEADER_NOT_FOUND, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
-    WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_ETAG, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LAST_MODIFIED,
-    WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    ERROR_WINHTTP_HEADER_NOT_FOUND, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS,
+    WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_ETAG,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LAST_MODIFIED, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
+    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
     WinHttpSetTimeouts,
 };
 use windows::Win32::System::Diagnostics::Debug::{
@@ -26,7 +30,7 @@ use windows::Win32::System::Diagnostics::Debug::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::core::{HRESULT, PCWSTR, PWSTR, w};
 
-use crate::community::{Http, HttpRequest, HttpResponse};
+use crate::community::{Http, HttpRequest, HttpResponse, request_headers};
 
 /// Timeouts of name resolution, connecting, sending and each receive (milliseconds).
 const TIMEOUT_MS: i32 = 30_000;
@@ -173,12 +177,12 @@ impl WinHttp {
             },
             "WinHttpOpenRequest",
         )?;
-        let mut headers = String::new();
-        if let Some(etag) = &req.etag {
-            headers.push_str(&format!("If-None-Match: {etag}\r\n"));
-        }
-        if let Some(date) = &req.last_modified {
-            headers.push_str(&format!("If-Modified-Since: {date}\r\n"));
+        let headers = request_headers(req, &url.host)?;
+        if req.no_redirects || req.token.is_some() {
+            let option = WINHTTP_DISABLE_REDIRECTS.to_ne_bytes();
+            // SAFETY: valid request handle; the option's value is a DWORD passed with its length.
+            unsafe { WinHttpSetOption(Some(request.0.cast_const()), WINHTTP_OPTION_DISABLE_FEATURE, Some(&option)) }
+                .map_err(|e| format!("WinHttpSetOption: {}", error_text(&e)))?;
         }
         let headers: Vec<u16> = headers.encode_utf16().collect();
         let headers = (!headers.is_empty()).then_some(headers.as_slice());
@@ -196,6 +200,7 @@ impl WinHttp {
             status,
             etag: query_text(&request, WINHTTP_QUERY_ETAG)?,
             last_modified: query_text(&request, WINHTTP_QUERY_LAST_MODIFIED)?,
+            location: if (300..400).contains(&status) { query_text(&request, WINHTTP_QUERY_LOCATION)? } else { None },
             body: Vec::new(),
         };
         if status == 200 {

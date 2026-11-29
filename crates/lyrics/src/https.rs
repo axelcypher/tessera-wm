@@ -1,5 +1,5 @@
 //! A small HTTPS client: percent encoding of query values and, on Windows, GET requests over
-//! WinHTTP ([`Session`]). The bar's weather widget uses it as well as the lyrics.
+//! WinHTTP (`Session`). The bar's weather widget uses it as well as the lyrics.
 //!
 //! WinHTTP uses the system's proxy configuration (`WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY`) and
 //! certificate store. Every request has timeouts ([`TIMEOUT_MS`]), so a dead network delays
