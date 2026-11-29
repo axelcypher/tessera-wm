@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tessera_config::update::{DOWNLOAD_PREFIX, installer_name};
+use tessera_config::update::{ASSET_API_PREFIX, DOWNLOAD_PREFIX, installer_name};
 use tessera_ipc::{PROTOCOL_VERSION, Response};
 
 use super::*;
@@ -56,7 +56,7 @@ impl System for Dialog {
 }
 
 fn ok(body: &[u8]) -> HttpResponse {
-    HttpResponse { status: 200, etag: None, last_modified: None, body: body.to_vec() }
+    HttpResponse { status: 200, body: body.to_vec(), ..HttpResponse::default() }
 }
 
 fn serve(net: &Net, tag: &str) {
@@ -69,8 +69,10 @@ fn serve(net: &Net, tag: &str) {
         "tag_name": tag, "name": format!("Tessera {version}"), "body": "x", "prerelease": false,
         "html_url": format!("https://github.com/axelcypher/tessera-wm/releases/tag/{tag}"),
         "assets": [
-            {"name": msi, "browser_download_url": format!("{base}{msi}"), "size": data.len()},
-            {"name": "SHA256SUMS.txt", "browser_download_url": format!("{base}SHA256SUMS.txt"), "size": 1},
+            {"name": msi, "browser_download_url": format!("{base}{msi}"),
+             "url": format!("{ASSET_API_PREFIX}1"), "size": data.len()},
+            {"name": "SHA256SUMS.txt", "browser_download_url": format!("{base}SHA256SUMS.txt"),
+             "url": format!("{ASSET_API_PREFIX}2"), "size": 1},
         ],
     }]);
     let mut map = net.0.lock().unwrap();
