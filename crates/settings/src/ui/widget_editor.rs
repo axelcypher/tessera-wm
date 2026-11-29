@@ -648,7 +648,8 @@ struct Item {
 /// is on none of the monitors) and where they overlap.
 struct Scene {
     monitor: Monitor,
-    /// The selected widget (its position in the list), drawn also when it is off.
+    /// The selected widget (its position in the list), drawn also when the monitor does not
+    /// show it (a widget that is off is not drawn).
     selected: usize,
     widget: WallpaperWidget,
     items: Vec<Item>,
@@ -884,10 +885,12 @@ fn scene_canvas(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor, scene
     }
 }
 
-/// Clicks and drags on the preview. A click on another widget selects it, a click elsewhere
-/// places the selected widget there. A drag that starts on a widget selects it and moves it
-/// where the pointer takes it; one that starts elsewhere moves the selected widget's position
-/// with the pointer. A drag is one undo step; a locked position does not move.
+/// Clicks and drags on the preview. A click on another widget selects it, a click on the free
+/// area places the selected widget there (a click on the selected widget leaves it). A drag that
+/// starts on a widget selects it and moves it with the pointer, keeping the offset to where its
+/// position lies as drawn ([`Footprint::at`], also when the widget was moved into the monitor);
+/// one that starts elsewhere moves the selected widget's position with the pointer. A drag is
+/// one undo step; a locked position does not move.
 fn canvas_input(
     ui: &Ui,
     ctx: &mut Ctx<'_>,
@@ -901,15 +904,11 @@ fn canvas_input(
     let k = rect.width() / size[0];
     let to_px = |p: Pos2| [(p.x - rect.left()) / k, (p.y - rect.top()) / k];
     let (slack, min) = (GRIP_SLACK / k, GRIP_MIN / k);
-    let position_px = |index: usize| {
-        let [x, y] = scene.item(index).map_or_else(|| scene.widget.position(), |i| i.widget.position());
-        [x * size[0], y * size[1]]
-    };
     let place = |ctx: &mut Ctx<'_>, index: usize, p: Point| {
         let path = list.index(index).key("position");
-        if !ctx.locked(&path) {
-            let (x, y) = ((p[0] / size[0]).clamp(0.0, 1.0), (p[1] / size[1]).clamp(0.0, 1.0));
-            ctx.set(&path, Value::Array(vec![rounded(x, 3), rounded(y, 3)]));
+        let (x, y) = (p[0] / size[0], p[1] / size[1]);
+        if !ctx.locked(&path) && x.is_finite() && y.is_finite() {
+            ctx.set(&path, Value::Array(vec![rounded(x.clamp(0.0, 1.0), 3), rounded(y.clamp(0.0, 1.0), 3)]));
         }
     };
     let select = |editor: &mut WidgetEditor, index: usize| {
@@ -926,8 +925,8 @@ fn canvas_input(
             match scene.hit(p, slack, min) {
                 Some(index) => {
                     select(editor, index);
-                    let anchor = position_px(index);
-                    Drag { index, grab: Some([anchor[0] - p[0], anchor[1] - p[1]]) }
+                    let grab = scene.item(index).map(|i| [i.area.at[0] - p[0], i.area.at[1] - p[1]]);
+                    Drag { index, grab }
                 }
                 None => Drag { index: scene.selected, grab: None },
             }
@@ -950,7 +949,8 @@ fn canvas_input(
         let p = to_px(pos);
         match scene.hit(p, slack, min) {
             Some(index) if index != scene.selected => select(editor, index),
-            _ => {
+            Some(_) => {}
+            None => {
                 place(ctx, scene.selected, p);
                 ctx.doc.end_edit();
             }
@@ -1119,11 +1119,14 @@ fn paint_lyrics(painter: &Painter, rect: Rect, m: &Monitor, widget: &WallpaperWi
     if opacity <= 0.0 {
         return;
     }
-    let scale = rect.width() / m.size[0] * m.scale;
-    let [x, y] = widget.position();
-    let anchor = Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
+    let k = rect.width() / m.size[0];
+    let scale = k * m.scale;
+    // Where the renderer puts the lines: the block moved into the monitor.
+    let block = widget_area::lyrics_block(widget, m);
+    let [x, y] = widget_area::lyrics_anchor(widget, block);
+    let anchor = rect.min + Vec2::new(x * k, y * k);
     let size = widget.font_size.clamp(FONT_SIZE_RANGE.0, FONT_SIZE_RANGE.1) * scale;
-    let max_width = widget.max_width.clamp(MAX_WIDTH_RANGE.0, MAX_WIDTH_RANGE.1) * rect.width();
+    let max_width = block[2] * k;
     let color = color32(widget.color().to_f32(), opacity);
     let galley = lyrics_galley(painter, SAMPLE_LINE, size, max_width, widget.align, color);
     // The anchor is the vertical centre of the lines.
@@ -2036,12 +2039,18 @@ mod tests {
         assert_eq!(widget.map(|w| toml::to_string(&w).unwrap()).as_deref(), Some("kind = \"lyrics\"\n"));
         assert!(added.iter().any(|(t, _)| t == SAMPLE_LINE), "{added:?}");
 
+        // A click on the selected widget leaves it; one on the free area above puts it there.
         click(&added, SAMPLE_LINE, &mut d);
+        assert_eq!(d.user_value(&KeyPath::parse("wallpaper.widgets[0].position")), None);
+        let text = at(&added, SAMPLE_LINE);
+        for events in crate::ui::test_support::click(text - Vec2::new(0.0, 60.0)) {
+            tab_frame(&c, events, &mut d, &mut state);
+        }
         let position = d.user_value(&KeyPath::parse("wallpaper.widgets[0].position")).cloned();
         let position = position.and_then(|p| p.as_array().cloned()).unwrap();
         assert_eq!(position.len(), 2);
-        let y = position[1].as_float().unwrap();
-        assert!((y - 0.82).abs() < 0.05, "clicked on the text at its default height: {y}");
+        let (x, y) = (position[0].as_float().unwrap(), position[1].as_float().unwrap());
+        assert!((0.2..0.8).contains(&x) && (0.3..0.75).contains(&y), "above the text: {x} {y}");
     }
 
     /// One frame of the widgets tab `width` points wide (4000 high).
@@ -2240,3 +2249,6 @@ mod tests {
         assert_eq!(back, Some(Value::Array(vec![Value::Float(0.6), Value::Float(0.6)])), "one undo step");
     }
 }
+
+#[cfg(test)]
+mod review_p9a21_ui;

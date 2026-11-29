@@ -11,11 +11,11 @@
 //! (vertically centred on the position, horizontally per `align`, moved into the monitor). An
 //! audio trace is the band its line sweeps: from the dot to the edge of the monitor in its
 //! direction, as wide as the dot jumps (`amplitude` of the monitor height to both sides) plus the
-//! dot. Every area is cut to the monitor.
+//! dot or the line with its glow, whichever is wider. Every area is cut to the monitor.
 
 use chrono::{DateTime, Utc};
 use tessera_config::bar::{BarMonitor, MonitorFacts};
-use tessera_config::trace::TraceSettings;
+use tessera_config::trace::{TraceSettings, glow_radius};
 use tessera_config::widget::{
     DOT_SIZE_RANGE, FONT_SIZE_RANGE, MAX_WIDTH_RANGE, POSITION_RANGE, THICKNESS_RANGE, TextAlign, WallpaperWidget,
     WidgetKind,
@@ -71,6 +71,10 @@ pub struct Footprint {
     /// Where a click takes the widget, `[x, y, width, height]`: the tile, the text block, the
     /// dot of a trace.
     pub grip: [f32; 4],
+    /// Where its `position` lies as drawn, after the widget was moved into the monitor: the
+    /// anchor of a tile, the point the lyrics align to, the dot of a trace. A drag keeps the
+    /// pointer's offset to it.
+    pub at: Point,
 }
 
 impl Footprint {
@@ -113,7 +117,8 @@ pub fn tile_origin(w: &WallpaperWidget, monitor: &Monitor, size: [f32; 2]) -> Po
 pub fn tile_footprint(w: &WallpaperWidget, monitor: &Monitor, size: [f32; 2]) -> Footprint {
     let [x, y] = tile_origin(w, monitor, size);
     let grip = [x, y, size[0], size[1]];
-    Footprint { outline: inside(monitor, grip), grip }
+    let [fx, fy] = w.anchor.fraction();
+    Footprint { outline: inside(monitor, grip), grip, at: [x + fx * size[0], y + fy * size[1]] }
 }
 
 /// The block a lyrics widget's text may take, `[x, y, width, height]`.
@@ -145,7 +150,20 @@ pub fn lyrics_block(w: &WallpaperWidget, monitor: &Monitor) -> [f32; 4] {
 #[must_use]
 pub fn lyrics_footprint(w: &WallpaperWidget, monitor: &Monitor) -> Footprint {
     let grip = lyrics_block(w, monitor);
-    Footprint { outline: inside(monitor, grip), grip }
+    Footprint { outline: inside(monitor, grip), grip, at: lyrics_anchor(w, grip) }
+}
+
+/// The point the lines of a lyrics widget align to in its `block` (see [`lyrics_block`]): the
+/// left end, the centre or the right end per `align`, in the vertical middle.
+#[must_use]
+pub fn lyrics_anchor(w: &WallpaperWidget, block: [f32; 4]) -> Point {
+    let [x, y, width, height] = block;
+    let ax = match w.align {
+        TextAlign::Left => x,
+        TextAlign::Center => x + width / 2.0,
+        TextAlign::Right => x + width,
+    };
+    [ax, y + height / 2.0]
 }
 
 /// The dot of an audio trace in pixels and its radius (at least half the line).
@@ -154,8 +172,12 @@ pub fn trace_dot(w: &WallpaperWidget, monitor: &Monitor) -> (Point, f32) {
     let s = TraceSettings::from_widget(w);
     let [mw, mh] = monitor.size;
     let dot = w.dot_size.clamp(DOT_SIZE_RANGE.0, DOT_SIZE_RANGE.1).max(0.0) * monitor.scale / 2.0;
-    let line = w.thickness.clamp(THICKNESS_RANGE.0, THICKNESS_RANGE.1) * monitor.scale / 2.0;
-    ([s.position[0] * mw, s.position[1] * mh], dot.max(line))
+    ([s.position[0] * mw, s.position[1] * mh], dot.max(trace_line(w, monitor)))
+}
+
+/// Half the width of the line of an audio trace in pixels.
+fn trace_line(w: &WallpaperWidget, monitor: &Monitor) -> f32 {
+    w.thickness.clamp(THICKNESS_RANGE.0, THICKNESS_RANGE.1) * monitor.scale / 2.0
 }
 
 /// The area of an audio trace: the band its line sweeps from the dot to the edge.
@@ -166,7 +188,10 @@ pub fn trace_footprint(w: &WallpaperWidget, monitor: &Monitor) -> Footprint {
     let [mw, mh] = monitor.size;
     let d = s.direction;
     let n = [-d[1], d[0]];
-    let half = s.amplitude * mh + radius;
+    // The glow reaches beyond the line like in the renderer.
+    let thickness = w.thickness.clamp(THICKNESS_RANGE.0, THICKNESS_RANGE.1);
+    let glow = trace_line(w, monitor) + glow_radius(thickness, w.glow, monitor.scale);
+    let half = s.amplitude * mh + radius.max(glow);
     // Far enough to leave the monitor from any dot.
     let length = 2.0 * (mw + mh);
     let start = [p[0] - d[0] * radius, p[1] - d[1] * radius];
@@ -178,7 +203,7 @@ pub fn trace_footprint(w: &WallpaperWidget, monitor: &Monitor) -> Footprint {
         [start[0] + n[0] * half, start[1] + n[1] * half],
     ];
     let grip = [p[0] - radius, p[1] - radius, 2.0 * radius, 2.0 * radius];
-    Footprint { outline: intersection(&band, &corners(monitor.area())), grip }
+    Footprint { outline: intersection(&band, &corners(monitor.area())), grip, at: p }
 }
 
 /// The area of a widget on a monitor; a status tile is laid out with its example figures.
@@ -452,10 +477,12 @@ mod tests {
         let centred = WallpaperWidget { anchor: TileAnchor::Center, ..w.clone() };
         let f = footprint(&centred, &FULL_HD, now);
         assert!((f.grip[0] + size[0] / 2.0 - 960.0).abs() <= 0.5, "{f:?}");
-        // At the right edge it stays inside the monitor.
+        assert!((f.at[0] - 960.0).abs() <= 0.5 && (f.at[1] - 540.0).abs() <= 0.5, "the anchor: {f:?}");
+        // At the right edge it stays inside the monitor; its anchor is where it is drawn.
         let edge = tile(WidgetKind::Gatus, [1.0, 1.0]);
         let f = footprint(&edge, &FULL_HD, now);
         assert_eq!([f.grip[0] + f.grip[2], f.grip[1] + f.grip[3]], [1920.0, 1080.0]);
+        assert_eq!(f.at, [f.grip[0], f.grip[1]], "the top left corner, moved in");
         // Twice the scale, twice the size.
         let big = footprint(&w, &Monitor { scale: 2.0, ..FULL_HD }, now);
         assert!(big.grip[2] > 1.9 * size[0], "{big:?}");
@@ -474,9 +501,13 @@ mod tests {
         assert!((lyrics_block(&left, &FULL_HD)[0] - 192.0).abs() < 1e-3);
         let right = WallpaperWidget { align: TextAlign::Right, position: Some([0.1, 0.5]), ..w };
         assert!(lyrics_block(&right, &FULL_HD)[0].abs() < 1e-3, "moved into the monitor");
+        // The lines align to the right end of the moved block, not to the position.
+        let f = lyrics_footprint(&right, &FULL_HD);
+        assert!((f.at[0] - f.grip[2]).abs() < 1e-3 && (f.at[1] - 540.0).abs() < 1e-3, "{f:?}");
     }
 
-    /// A trace is the band from the dot to the edge in its direction, as high as it jumps.
+    /// A trace is the band from the dot to the edge in its direction, as high as it jumps plus
+    /// the line with its glow (or the dot, when that is larger).
     #[test]
     fn traces_sweep_a_band_to_the_edge() {
         let w =
@@ -489,9 +520,17 @@ mod tests {
         let (min_y, max_y) = (ys.iter().copied().fold(f32::MAX, f32::min), ys.iter().copied().fold(f32::MIN, f32::max));
         let (_, radius) = trace_dot(&left, &FULL_HD);
         assert!(min_x.abs() < 1e-3 && (max_x - (960.0 + radius)).abs() < 1e-3, "{min_x} {max_x}");
-        let half = w.amplitude * 1080.0 + radius;
+        let glow = w.thickness / 2.0 + glow_radius(w.thickness, w.glow, 1.0);
+        assert!(glow > radius, "the default glow reaches beyond the dot: {glow} {radius}");
+        let half = w.amplitude * 1080.0 + glow;
         assert!((min_y - (540.0 - half)).abs() < 1e-2 && (max_y - (540.0 + half)).abs() < 1e-2, "{min_y} {max_y}");
         assert!(f.grips([960.0, 540.0]) && !f.grips([100.0, 540.0]), "only the dot takes a click");
+        assert_eq!(f.at, [960.0, 540.0], "a drag holds on to the dot");
+        // Without glow the dot sets the width.
+        let plain = WallpaperWidget { glow: 0.0, ..left.clone() };
+        let ys: Vec<f32> = footprint(&plain, &FULL_HD, Utc::now()).outline.iter().map(|p| p[1]).collect();
+        let min_y = ys.iter().copied().fold(f32::MAX, f32::min);
+        assert!((min_y - (540.0 - w.amplitude * 1080.0 - radius)).abs() < 1e-2, "{min_y}");
         // A diagonal band stays a convex polygon inside the monitor.
         let diagonal = WallpaperWidget { direction: TraceDirection::Degrees(45.0), ..w };
         let f = footprint(&diagonal, &FULL_HD, Utc::now());

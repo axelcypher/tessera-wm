@@ -361,11 +361,13 @@ list in one column.
   both outlines turn red; the line below the preview names the overlaps (*Overlaps Gatus on this
   monitor.*), or says there are none, or which other widgets overlap each other. The areas are
   worked out like on the wallpaper: a tile is its rectangle laid out with example figures (a
-  real tile can be taller: a host with three disks, a long list of jobs), the lyrics take two lines of their max width at their font size, the trace the band from the dot
-  to the edge in its direction, as high as its height. Click another widget to edit it; drag a
-  widget to move it (it keeps the point where it was grabbed; one step in the undo history);
-  click or drag on the free area to put the selected widget there. A locked position (the
-  config file sets it) is not moved. Right below the preview are the rows that place the widget:
+  real tile can be taller: a host with three disks, a long list of jobs), the lyrics take two
+  lines of their max width at their font size, the trace the band from the dot to the edge in
+  its direction, as high as its height plus the line with its glow. Click another widget to edit
+  it; drag a widget to move it (it keeps the point where it was grabbed, also when it was pushed
+  against the edge; one step in the undo history); click or drag on the free area to put the
+  selected widget there. A click on the selected widget leaves it where it is. A locked position
+  (the config file sets it) is not moved. Right below the preview are the rows that place the widget:
   dot position, direction and height of a trace; position, alignment and max width of the
   lyrics; position, anchor and size of a tile.
 * **Preview** of an audio trace: the selected trace is driven by a made-up beat: 9 seconds of
