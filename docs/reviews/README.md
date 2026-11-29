@@ -121,6 +121,7 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Nachtrag: kurze Striche innerhalb einer Kachel, 24 px, mittig) | 17 | 9.1 | **bestanden** | [phase-9-attempt-17.md](phase-9-attempt-17.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: Zugangsdaten der Kacheln aus Standardpfaden, App-Liste für Castellan) | 18 | 9.1 | **bestanden** | [phase-9-attempt-18.md](phase-9-attempt-18.md) |
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v18-N1 bis N5) | 19 | 9.3 | **bestanden** | [phase-9-attempt-19.md](phase-9-attempt-19.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: Zugangsdaten der Kacheln, `credman:`-Namen nach der Regel, Platzhalter mit Vault-Quelle, Abgleichstest) | 20 | 9.2 | **bestanden** | [phase-9-attempt-20.md](phase-9-attempt-20.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
@@ -235,6 +236,19 @@ abgelegt und begründet die vergebene Note.
   Review-Tests aus Versuch 19 sind als `crates/homelab/src/review_p9a19.rs`,
   `crates/daemon/src/review_p9a19.rs` und `crates/settings/src/ui/review_p9a19_ui.rs` übernommen
   (der Enter-Test prüft jetzt die Behebung). Windows-Laufzeit (echter Tresor) nur gebaut.
+- **Phase 9, Nachtrag Zugangsdaten-Regel der Latinum-Apps (Versuch 20):** `credman:`-Namen nach
+  der Regel (`apps/<pfad>/<FELD>`) gelten als `vault:`-Verweis, leere Felder zeigen die
+  Vault-Quelle (`apps/<pfad>#<FELD>`), Abgleichstest über den Leser. Mit 9.2 bestanden. Danach
+  behoben, nicht nachgeprüft: P9v20-N1 (niedrig: der Abgleichstest prüft jetzt auch Felder ohne
+  Standard; Test `fields_without_a_standard_are_listed_as_read` aus
+  `review-tests/tessera-phase-9-attempt-20/homelab_review_p9a20.rs` in `crates/homelab/src/app_list_match.rs`
+  übernommen) und P9v20-N2 (niedrig: Regel bei `password`, `api_key`/`api_secret` in
+  configuration.md, in den Feld-Kommentaren und im Schema). Im selben Zug, auf die Rückmeldung des
+  Auftraggebers („Komodo kommt aus Vault, k3s nicht“): eine `kubernetes`-Kachel ohne `name` liest
+  den Standard unter dem Namen, den sie aus dem Host ihrer Adresse zeigt (nur eine IP braucht
+  weiter einen Namen), und ein `credman:`-Name unter `apps/`, der der Regel nicht folgt (etwa der
+  abgetippte Platzhalter `apps/<pfad>#<FELD>`), ist ein Fehler mit beiden richtigen
+  Schreibweisen. Nachtrags-Review dazu steht aus.
 - **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
   (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
   8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in

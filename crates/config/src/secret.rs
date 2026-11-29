@@ -145,7 +145,8 @@ pub enum SecretRef {
     Vault(VaultSource),
     /// A generic credential of the Windows Credential Manager, by its name (target). A name under
     /// the naming rule (`apps/<path>/<FIELD>`) is read like the `vault:` reference it stands for
-    /// ([`VaultSource::from_rule_target`]).
+    /// ([`VaultSource::from_rule_target`]); another name under `apps/` is no reference
+    /// ([`SecretRefError::CredManApps`]).
     CredMan(String),
     /// An environment variable of the user.
     Env(String),
@@ -173,6 +174,15 @@ pub enum SecretRefError {
     /// `credman:` without a name, or a name that is too long.
     #[error("credman: needs the name of a credential (1-32767 characters)")]
     CredManName,
+    /// `credman:` with a name under `apps/` (any case) that does not follow the naming rule: such
+    /// an entry is Castellan's, and only `apps/<path>/<FIELD>` names one it fills (the Vault
+    /// source as the empty field shows it, `apps/<path>#<FIELD>`, names none).
+    #[error(
+        "credman: a name under apps/ is an entry Castellan fills from Vault and follows the naming rule \
+         apps/<path>/<FIELD>; for the field in Vault write \"vault:apps/<path>#<FIELD>\", or leave the field empty \
+         for its standard entry"
+    )]
+    CredManApps,
     /// `env:` without a valid variable name.
     #[error("env: needs the name of an environment variable (no spaces or '=')")]
     EnvName,
@@ -194,6 +204,9 @@ impl SecretRef {
             let name = name.trim();
             if name.is_empty() || name.encode_utf16().count() > MAX_CREDMAN_TARGET || name.contains('\0') {
                 return Err(SecretRefError::CredManName);
+            }
+            if under_rule_mount(name) && VaultSource::from_rule_target(name).is_none() {
+                return Err(SecretRefError::CredManApps);
             }
             return Ok(Self::CredMan(name.to_owned()));
         }
@@ -230,6 +243,14 @@ impl SecretRef {
             _ => None,
         }
     }
+}
+
+/// Whether a Credential Manager name starts with the mount of the naming rule (`apps/` or
+/// `apps#`, in any case, as the Credential Manager compares names).
+fn under_rule_mount(name: &str) -> bool {
+    let mount = crate::credentials::MOUNT;
+    name.get(..mount.len()).is_some_and(|head| head.eq_ignore_ascii_case(mount))
+        && matches!(name.as_bytes().get(mount.len()), Some(b'/' | b'#'))
 }
 
 fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
@@ -285,8 +306,9 @@ impl JsonSchema for SecretRef {
             "type": "string",
             "description": "Where a secret is kept: \"vault:<mount>/<path>#<FIELD>\" (read from the Windows \
                             Credential Manager entry <mount>/<path>/<FIELD>, which Castellan fills from that field in \
-                            Vault), \"credman:<name>\" (a generic credential of the Windows Credential Manager) or \
-                            \"env:<NAME>\" (an environment variable). Never the secret itself; leave the key out to \
+                            Vault), \"credman:<name>\" (a generic credential of the Windows Credential Manager; a name \
+                            apps/<path>/<FIELD> counts as \"vault:apps/<path>#<FIELD>\", another name under apps/ is \
+                            refused) or \"env:<NAME>\" (an environment variable). Never the secret itself; leave the key out to \
                             read the standard entry.",
             "pattern": "^\\s*(?i:vault|credman|env):\\s*\\S.*$"
         })
@@ -307,6 +329,27 @@ mod tests {
         assert_eq!(SecretRef::parse("env:A=B"), Err(SecretRefError::EnvName));
         assert_eq!(SecretRef::parse("eyJhbGciOiJIUzI1NiJ9.secret"), Err(SecretRefError::Plaintext));
         assert_eq!(SecretRef::parse(""), Err(SecretRefError::Plaintext));
+    }
+
+    /// A name under `apps/` follows the naming rule or is refused: the Vault source as the empty
+    /// field shows it (`apps/<path>#<FIELD>`), another case or too few segments name an entry
+    /// Castellan never fills. Names that only begin like it stay `credman:` names.
+    #[test]
+    fn credman_names_under_apps_follow_the_naming_rule() {
+        for name in [
+            "apps/server/argocd/api-tessera#TOKEN",
+            "Apps/server/argocd/api-tessera/TOKEN",
+            "APPS#TOKEN",
+            "apps/TOKEN",
+            "apps//x/TOKEN",
+        ] {
+            assert_eq!(SecretRef::parse(&format!("credman:{name}")), Err(SecretRefError::CredManApps), "{name}");
+        }
+        for name in ["apps/server/argocd/api-tessera/TOKEN", "applications/x", "apps-old/x#y", "tessera/apps/x#y"] {
+            assert_eq!(SecretRef::parse(&format!("credman:{name}")), Ok(SecretRef::CredMan(name.into())), "{name}");
+        }
+        let message = SecretRefError::CredManApps.to_string();
+        assert!(message.contains("vault:apps/<path>#<FIELD>") && message.contains("apps/<path>/<FIELD>"), "{message}");
     }
 
     #[test]

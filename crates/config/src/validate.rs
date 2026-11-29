@@ -1518,7 +1518,9 @@ fn status_tile(c: &mut Checker, base: &str, x: &crate::widget::WallpaperWidget) 
     if x.kind == WidgetKind::Kubernetes && x.token.is_none() && auth.credentials().is_empty() {
         let name = x.name.trim();
         let why = if name.is_empty() {
-            "give the tile a name to read the standard entry apps/server/<name>/api-tessera/TOKEN".to_owned()
+            "give the tile a name (or an address with a host name) to read the standard entry \
+             apps/server/<name>/api-tessera/TOKEN"
+                .to_owned()
         } else {
             format!(
                 "its name '{name}' cannot be part of the standard entry apps/server/<name>/api-tessera/TOKEN (only \
@@ -2492,7 +2494,7 @@ icon_size = 64"
         assert_eq!(e.len(), 11, "{e:?}");
         assert!(!e.iter().any(|x| x.contains("s3cr3t")), "the secret is never quoted: {e:?}");
         let w = warnings(
-            "[[wallpaper.widgets]]\nkind = \"kubernetes\"\nurl = \"http://k.example.internal\"\nusername = \"u\"\n\
+            "[[wallpaper.widgets]]\nkind = \"kubernetes\"\nurl = \"http://192.0.2.10\"\nusername = \"u\"\n\
              warn_at = 99\n[[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"http://g\"\ntoken = \"env:T\"\n",
         );
         for key in [
@@ -2525,12 +2527,16 @@ icon_size = 64"
         assert_eq!(w.len(), 1, "{w:?}");
         assert!(w[0].contains("widgets[4].url: http://"), "{w:?}");
 
+        // Without a name, the host of the address names the standard (`k`): no warning; an IP
+        // names no system.
         let w = warnings(
-            "[[wallpaper.widgets]]\nkind = \"kubernetes\"\nurl = \"https://k.example.internal\"\n\
-             [[wallpaper.widgets]]\nkind = \"kubernetes\"\nname = \"my cluster\"\nurl = \"https://k.example.internal\"\n",
+            "[[wallpaper.widgets]]\nkind = \"kubernetes\"\nurl = \"https://192.0.2.10:6443\"\n\
+             [[wallpaper.widgets]]\nkind = \"kubernetes\"\nname = \"my cluster\"\nurl = \"https://k.example.internal\"\n\
+             [[wallpaper.widgets]]\nkind = \"kubernetes\"\nurl = \"https://k.example.internal\"\n",
         );
         assert!(w.iter().any(|x| x.contains("widgets[0].token") && x.contains("give the tile a name")), "{w:?}");
         assert!(w.iter().any(|x| x.contains("widgets[1].token") && x.contains("'my cluster' cannot be part")), "{w:?}");
+        assert!(!w.iter().any(|x| x.contains("widgets[2].token")), "{w:?}");
 
         let e = errors(
             "[wallpaper]\nenabled = true\n\

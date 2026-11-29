@@ -159,10 +159,26 @@ pub fn default_source(kind: WidgetKind, name: &str, key: &str) -> Option<VaultSo
     VaultSource::new(MOUNT, &path.replace(NAME_PLACEHOLDER, name), field)
 }
 
-/// The standard source of `key` of the tile `w` (its `name` fills [`NAME_PLACEHOLDER`]).
+/// The standard source of `key` of the tile `w` ([`standard_name`] fills [`NAME_PLACEHOLDER`]).
 #[must_use]
 pub fn standard_source(w: &WallpaperWidget, key: &str) -> Option<VaultSource> {
-    default_source(w.kind, w.name.trim(), key)
+    default_source(w.kind, &standard_name(w), key)
+}
+
+/// The name that fills [`NAME_PLACEHOLDER`] for the tile `w`: its written `name`, else the name
+/// the tile shows from the host of its `url` (`k3s-a` of `https://k3s-a.example.internal:6443`,
+/// as [`WallpaperWidget::tile_name`]). An address (IP) gives none (empty): it names no system.
+#[must_use]
+pub fn standard_name(w: &WallpaperWidget) -> String {
+    let name = w.name.trim();
+    if !name.is_empty() {
+        return name.to_owned();
+    }
+    let host = crate::widget::url_host(&w.url);
+    if host.starts_with('[') || host.parse::<std::net::IpAddr>().is_ok() {
+        return String::new();
+    }
+    host.split('.').next().unwrap_or_default().to_owned()
 }
 
 /// Whether the kind's standard path needs the tile's name (`kubernetes`).

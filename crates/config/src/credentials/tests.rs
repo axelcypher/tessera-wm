@@ -179,7 +179,22 @@ fn placeholders_name_the_standard_source() {
         empty_field_source(&k8s, "token").map(|s| s.target()).as_deref(),
         Some("apps/server/k3s/api-tessera/TOKEN")
     );
-    assert_eq!(shown(&widget(WidgetKind::Kubernetes, |_| {}), "token"), None);
+    assert_eq!(shown(&widget(WidgetKind::Kubernetes, |w| w.url = String::new()), "token"), None);
+    // Without a name: the name the tile shows from the host of its address, never an IP.
+    let host = widget(WidgetKind::Kubernetes, |w| w.url = "https://k3s-a.example.internal:6443".into());
+    assert_eq!(shown(&host, "token").as_deref(), Some("apps/server/k3s-a/api-tessera#TOKEN"));
+    assert_eq!(standard_name(&host), host.tile_name());
+    for ip in ["https://192.0.2.10:6443", "https://[2001:db8::1]:6443"] {
+        let k8s = widget(WidgetKind::Kubernetes, |w| w.url = ip.into());
+        assert_eq!(shown(&k8s, "token"), None, "{ip}");
+        assert_eq!(standard_name(&k8s), "", "{ip}");
+    }
+    // A written name wins over the host, also when it cannot be part of a path.
+    let named = widget(WidgetKind::Kubernetes, |w| {
+        w.name = "my cluster".into();
+        w.url = "https://k3s-a.example.internal:6443".into();
+    });
+    assert_eq!(shown(&named, "token"), None);
     assert_eq!(shown(&widget(WidgetKind::Glances, |_| {}), "token"), None);
 }
 
@@ -216,12 +231,7 @@ fn credman_names_under_the_rule_count_as_vault_references() {
     assert!(!c.standard && !auth.may_skip(c));
     assert_eq!(c.reference, SecretRef::lenient("vault:apps/server/other/api#TOKEN"));
     // Outside the rule: kept by hand, no source.
-    for name in [
-        "credman:tessera/argocd",
-        "credman:Apps/server/x/TOKEN",
-        "credman:apps/TOKEN",
-        "credman:latinum/github/releases",
-    ] {
+    for name in ["credman:tessera/argocd", "credman:applications/x/TOKEN", "credman:latinum/github/releases"] {
         let w = widget(WidgetKind::ArgoCd, |w| w.token = Some(SecretRef::lenient(name)));
         let auth = tile_auth(&w);
         assert_eq!(auth.credentials()[0].source(), None, "{name}");

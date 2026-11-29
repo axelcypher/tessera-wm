@@ -394,7 +394,8 @@ The description of the subpage names them.
   no page), the interval, and
   the credentials: the token, or user and password, and for Komodo the API key and secret. An
   empty field reads the kind's standard entry and shows its field in Vault as its placeholder
-  (*Default: apps/server/argocd/api-tessera#TOKEN*; the cluster needs a name for it); a field can
+  (*Default: apps/server/argocd/api-tessera#TOKEN*; the cluster's under its name, else the first
+  part of the host of its address, and an IP address needs a name); a field can
   also hold a reference (`vault:<mount>/<path>#<FIELD>`, `credman:<name>` or `env:<NAME>`; a
   `credman:` name under the naming rule, `apps/<path>/<FIELD>`, counts as
   `vault:apps/<path>#<FIELD>`; the help

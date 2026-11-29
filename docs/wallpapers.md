@@ -1318,8 +1318,8 @@ at `warn_at` and `critical_at`; names of what is down or failed are red.
 kind = "kubernetes"
 name = "k3s"                                    # the title of the tile (default: see below)
 url = "https://k3s.example.internal:6443"       # the API server
-# token: empty reads apps/server/k3s/api-tessera/TOKEN (from the name), a service account that
-# may read nodes and metrics
+# token: empty reads apps/server/k3s/api-tessera/TOKEN (from the name; without one from the
+# host of url), a service account that may read nodes and metrics
 monitors = ["primary"]
 position = [0.02, 0.05]                         # fractions of the monitor
 anchor = "top-left"                             # which point of the tile sits at position
@@ -1385,7 +1385,7 @@ The standard entries (Vault mount `apps`):
 | Kind | Field → entry | Without the entry |
 |---|---|---|
 | `argocd` | `token` → `apps/server/argocd/api-tessera/TOKEN` | the tile shows *entry "…" missing* |
-| `kubernetes` | `token` → `apps/server/<name>/api-tessera/TOKEN` (`<name>`: the `name` written for the tile; without one, or with one that is not a single path segment, there is no standard entry: the tile asks without a token and the configuration check warns) | the tile shows *entry "…" missing* |
+| `kubernetes` | `token` → `apps/server/<name>/api-tessera/TOKEN` (`<name>`: the `name` written for the tile, else the name it shows from its address, the first part of the host of `url`; with an IP address and no name, or a name that is not a single path segment, there is no standard entry: the tile asks without a token, the configuration check warns and the empty field says *give the tile a name*) | the tile shows *entry "…" missing* |
 | `komodo` | `api_key` → `apps/server/komodo/api-tessera/API_KEY`, `api_secret` → `…/API_SECRET` | the tile shows *entry "…" missing* |
 | `gatus` | `token` → `apps/server/gatus/api-tessera/TOKEN` | asked without authentication |
 | `backup-ui`, `crontab-ui` | `username` → `apps/server/<kind>/api-tessera/USERNAME`, `password` → `…/PASSWORD` (a user written in the file as plain text is used as it is) | asked without authentication while both fields are empty; with one of them written, the tile shows *entry "…" missing* for the other |
@@ -1418,8 +1418,10 @@ from `apps/extern/github/latinum-releases-read#TOKEN`). A `credman:` name under 
 (`credman:apps/server/k3s/api-reader/TOKEN`) counts like the `vault:` reference it stands for
 (`vault:apps/server/k3s/api-reader#TOKEN`): it is read from that entry, listed with that Vault
 field, a missing entry gets the same text, and it conflicts like a `vault:` reference; one that
-is exactly the field's standard entry counts as the empty field. Other `credman:` names and
-`env:` references are not listed: Tessera cannot know where their values come from. The daemon writes the list at its start
+is exactly the field's standard entry counts as the empty field. Another name under `apps/`
+(another case, too few segments, or the Vault field as the empty field shows it,
+`apps/<path>#<FIELD>`) is refused with a message that names both forms that work: it would name
+an entry Castellan never fills. Other `credman:` names and `env:` references are not listed: Tessera cannot know where their values come from. The daemon writes the list at its start
 and after every configuration it applies (a refused configuration leaves it as it is), only when
 its content changes, atomically (a temporary file in the same folder, then a rename; one more
 attempt after a failure); errors are only logged. A list that still could not be written is

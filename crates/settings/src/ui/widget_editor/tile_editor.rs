@@ -40,6 +40,10 @@ const REFERENCE_HELP: &str = "A reference, never the secret itself: vault:<mount
      entry (the empty field shows its field in Vault); without Castellan, store its value under System › \
      Credentials. An empty field removes the key.";
 
+/// The placeholder of the token of a `kubernetes` tile whose standard entry needs a name: neither
+/// a name written nor a host name in its address (an IP), or a name that is no path segment.
+const KUBERNETES_HINT: &str = "Default: apps/server/<name>/api-tessera#TOKEN (give the tile a name)";
+
 /// The placeholder of a credential field without a standard entry.
 const REFERENCE_HINT: &str = "vault:…, credman:… or env:…";
 
@@ -49,9 +53,7 @@ const REFERENCE_HINT: &str = "vault:…, credman:… or env:…";
 pub(crate) fn credential_hint(w: &WallpaperWidget, key: &str) -> String {
     match tessera_config::credentials::empty_field_source(w, key) {
         Some(source) => format!("Default: {}", source.display()),
-        None if w.kind == WidgetKind::Kubernetes && key == "token" => {
-            "Name the tile to read its default entry".to_owned()
-        }
+        None if w.kind == WidgetKind::Kubernetes && key == "token" => KUBERNETES_HINT.to_owned(),
         None => REFERENCE_HINT.to_owned(),
     }
 }
@@ -529,9 +531,11 @@ mod tests {
         ] {
             assert!(shows(&texts, text), "{text}: {texts:?}");
         }
+        // Without a name, the name the tile shows from its host fills the standard (as Komodo or
+        // Argo CD, the field reads from Vault without anything written).
         state.widget_editor.selected = Some(2);
         let texts = render(&mut d, &mut state, &Live::default(), editor);
-        assert!(shows(&texts, "Name the tile to read its default entry"), "{texts:?}");
+        assert!(shows(&texts, "Default: apps/server/k3s/api-tessera#TOKEN"), "{texts:?}");
         state.widget_editor.selected = Some(3);
         let texts = render(&mut d, &mut state, &Live::default(), editor);
         assert!(shows(&texts, "vault:apps/server/k3s/api-reader#TOKEN"), "{texts:?}");
@@ -541,6 +545,14 @@ mod tests {
         assert_eq!(credential_hint(&komodo, "api_secret"), "Default: apps/server/komodo/api-tessera#API_SECRET");
         let glances = WallpaperWidget { kind: WidgetKind::Glances, ..WallpaperWidget::default() };
         assert_eq!(credential_hint(&glances, "token"), REFERENCE_HINT);
+        // An address (IP) names no system: the field says what the standard needs.
+        let k8s = WallpaperWidget {
+            kind: WidgetKind::Kubernetes,
+            url: "https://192.0.2.10:6443".into(),
+            ..WallpaperWidget::default()
+        };
+        assert_eq!(credential_hint(&k8s, "token"), KUBERNETES_HINT);
+        assert!(KUBERNETES_HINT.starts_with("Default: apps/server/<name>/api-tessera#TOKEN"));
         assert!(!REFERENCE_HELP.contains("cmdkey"));
     }
 

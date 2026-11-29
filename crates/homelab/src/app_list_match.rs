@@ -8,7 +8,9 @@
 //! uses to turn a reference into an entry name. It covers every kind of [`DEFAULTS`] and every
 //! credential key of it (a kind added there is covered without a change here), each as the empty
 //! field (standard), as a `vault:` reference and as `credman:` names under the naming rule, and
-//! the update token.
+//! the update token. Fields without a standard (`token` of `glances`, and of `backup-ui`,
+//! `crontab-ui` and `komodo` behind a proxy) are covered as `vault:` references and `credman:`
+//! names under the naming rule.
 //!
 //! Exceptions, named in [`EXCEPTIONS`] and checked as such: references Castellan cannot fill
 //! (`credman:` names outside the naming rule, `env:`) are read but not in the list, and
@@ -26,11 +28,11 @@ use crate::fetch::{ErrorKind, Lookup, SecretError, Secrets, TileQuery, fetch_til
 
 /// The references the app list leaves out on purpose: Castellan cannot fill them. Each is read by
 /// the tile and checked not to be in the list.
-const EXCEPTIONS: [&str; 4] = [
-    // Kept by hand: names outside the naming rule.
+const EXCEPTIONS: [&str; 3] = [
+    // Kept by hand: names outside the naming rule (a name under `apps/` that does not follow it
+    // is no reference at all, see `SecretRef::parse`).
     "credman:tessera/argocd",
-    "credman:Apps/server/argocd/api-tessera/TOKEN",
-    "credman:apps/TOKEN",
+    "credman:apps-old/server/argocd/TOKEN",
     // Environment variables.
     "env:TESSERA_TOKEN",
 ];
@@ -242,5 +244,26 @@ fn references_castellan_cannot_fill_are_read_but_not_listed() {
         assert_eq!(asked, [(reference.clone(), lookup(&reference))], "{text}");
         let list = needed(&config_of(&w), false);
         assert!(list.iter().all(|n| n.is_update_token()), "{text}: {list:#?}");
+    }
+}
+
+/// Fields without a standard, written as a `vault:` reference or as a `credman:` name under the
+/// naming rule: listed with their source, read from that entry, and a missing entry names it
+/// (adopted from the review test of phase 9, attempt 20).
+#[test]
+fn fields_without_a_standard_are_listed_as_read() {
+    let source = VaultSource::new("apps", "server/proxy/api", "TOKEN").unwrap();
+    for kind in [WidgetKind::Glances, WidgetKind::BackupUi, WidgetKind::CrontabUi, WidgetKind::Komodo] {
+        assert!(tessera_config::credentials::field_default(kind, "token").is_none(), "{kind:?} has a standard token");
+        for text in [format!("vault:{}", source.display()), format!("credman:{}", source.target())] {
+            let what = format!("{} token {text}", kind.as_str());
+            let mut w = tile(kind);
+            w.token = Some(SecretRef::parse(&text).unwrap());
+            let names = assert_read_entries_are_listed(&w, &what);
+            assert!(names.contains(&source.target()), "{what}: {names:?}");
+            let store = Recording { missing: Some(source.target()), ..Recording::default() };
+            let e = asked(&w, &store).expect_err(&what);
+            assert_eq!(e.entry.as_ref(), Some(&source), "{what}: {e:?}");
+        }
     }
 }
