@@ -289,18 +289,24 @@ cancel the administrator prompt, nothing changes and the update stays offered.
   application runs with normal rights and its *Install* button is off. The installer is then kept
   in `C:\ProgramData\Tessera\updates` (only administrators can change it) and its log in your
   temporary folder.
-* **The repository is private:** GitHub shows its releases only with a token. Create a
-  fine-grained personal access token on GitHub (*Settings › Developer settings › Fine-grained
-  tokens*) for the repository `axelcypher/tessera-wm` with the permission *Contents: Read-only*
-  (GitHub adds *Metadata: Read-only*), and store it for your Windows account as the generic
-  credential `latinum/github/releases`:
+* **The repository is private:** GitHub shows its releases only with a token, read from the
+  generic credential `latinum/github/releases` of your Windows account. With Castellan and its
+  automatic sync switched on, Castellan creates it from Vault
+  (`apps/extern/github/latinum-releases-read#TOKEN`; the entry is always on Tessera's app list for
+  Castellan). Without Castellan, create a fine-grained personal access token on GitHub
+  (*Settings › Developer settings › Fine-grained tokens*) for the repository
+  `axelcypher/tessera-wm` with the permission *Contents: Read-only* (GitHub adds *Metadata:
+  Read-only*) and store it in the settings under **System › Credentials** (*Store value…*), or in
+  a terminal:
 
   ```powershell
-  cmdkey /generic:latinum/github/releases /user:token /pass
+  cmdkey /generic:latinum/github/releases /user:latinum /pass
   ```
 
   `cmdkey` then asks for the password: paste the token there. That way it is neither on the
-  command line, where other programs could read it, nor in the history of the shell.
+  command line, where other programs could read it, nor in the history of the shell. An entry
+  stored earlier with another user name (`/user:token`) keeps working: only the name of the
+  entry and its value count.
 
   The other Latinum applications (Scry, Cavea, Castellan) read the same entry, so one token with
   read access to their repositories serves all of them. Tessera reads it for every check and

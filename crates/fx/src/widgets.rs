@@ -644,8 +644,8 @@ mod tests {
         }
         struct NoSecrets;
         impl Secrets for NoSecrets {
-            fn read(&self, _: &tessera_config::secret::SecretRef) -> Result<String, String> {
-                Err("none".into())
+            fn read(&self, _: &tessera_config::secret::SecretRef) -> Result<String, tessera_homelab::SecretError> {
+                Err(tessera_homelab::SecretError::Missing("none".into()))
             }
         }
         let area = [0.0, 0.0, 1920.0, 1080.0];

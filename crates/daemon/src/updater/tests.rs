@@ -651,6 +651,7 @@ fn a_missing_repository_is_explained() {
     u.check();
     let error = lock(&u.shared).last_error.clone().unwrap_or_default();
     assert!(error.contains("404") && error.contains("private") && error.contains(CREDENTIAL), "{error}");
+    assert!(error.contains("apps/extern/github/latinum-releases-read#TOKEN"), "the Vault source: {error}");
     assert!(!lock(&u.shared).token);
 }
 
@@ -1092,5 +1093,6 @@ fn a_401_without_a_token_asks_for_one() {
     u.check();
     let error = lock(&u.shared).last_error.clone().unwrap_or_default();
     assert!(error.contains("store a token") && error.contains(CREDENTIAL), "{error}");
+    assert!(error.contains("apps/extern/github/latinum-releases-read#TOKEN"), "the Vault source: {error}");
     assert!(!error.contains("invalid or expired"), "{error}");
 }

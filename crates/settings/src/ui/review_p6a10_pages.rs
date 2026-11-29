@@ -63,6 +63,7 @@ fn draw_of(page: pages::Page) -> Option<PageFn> {
         P::Devices => fx::devices,
         P::DeviceLayout => fx::device_layout,
         P::Updates => super::updates::page,
+        P::Credentials => super::credentials_page::page,
         P::All => pages::all,
         P::Other => pages::other,
         P::Daemon | P::Advanced => return None,

@@ -308,8 +308,9 @@ With the default `[update] enabled = true`, the window manager asks GitHub's API
 every `interval_hours` (default six hours), through the same WinHTTP client as the community
 rules (system proxy, Windows certificate store, `tessera/<version>` user agent, an ETag so that
 an unchanged list is a "304 Not Modified"). The repository is private: the requests to
-`api.github.com` carry the token with read access that the user stored in the credential manager
-(`latinum/github/releases`, see [installation.md](installation.md#automatic-updates)), and they
+`api.github.com` carry the token with read access from the user's credential manager
+(`latinum/github/releases`, created by Castellan from Vault, `apps/extern/github/latinum-releases-read#TOKEN`,
+or stored by hand, see [installation.md](installation.md#automatic-updates)), and they
 never follow a redirect; the download of an installer is sent on to GitHub's storage
 (`objects.githubusercontent.com`, `release-assets.githubusercontent.com` or
 `github-releases.githubusercontent.com`), which Tessera follows itself, without the token. Nothing is downloaded or installed without a
@@ -1565,10 +1566,10 @@ font_size = 32
 | `fallback` | `"title"` or `"hide"` | `"title"` | *lyrics*: without synchronized lyrics artist and title (dimmed), or nothing. |
 | `url` | string | `""` | *tile*: the address of the system, `http://` or `https://` with host and optional port and path, without credentials (`kubernetes`: the API server; `glances`: its web server, e.g. `http://host:61208`). A tile without a usable `url` is not drawn. |
 | `link` | string | the `url` | *tile*: the page a click opens (`http://` or `https://`, without credentials; `""` = none). Without the key, `kubernetes` and `glances` open nothing. |
-| `token` | secret reference |  | *tile*: sent as `Authorization: Bearer`, as `"credman:<name>"` (Windows Credential Manager) or `"env:<NAME>"`, never the token itself. |
-| `username` | string | `""` | *tile*: user name of HTTP basic authentication (with `password`). |
-| `password` | secret reference |  | *tile*: password of HTTP basic authentication, as `"credman:<name>"` or `"env:<NAME>"`. |
-| `api_key`, `api_secret` | secret reference |  | *komodo*: the API key and secret of a read-only key, as `"credman:<name>"` or `"env:<NAME>"`. |
+| `token` | secret reference | the standard entry | *tile*: sent as `Authorization: Bearer`, as `"vault:<mount>/<path>#<FIELD>"` (the Credential Manager entry `<mount>/<path>/<FIELD>`), `"credman:<name>"` (Windows Credential Manager) or `"env:<NAME>"`, never the token itself. Empty: `argocd`, `gatus` and `kubernetes` (with a `name`) read their standard entry, e.g. `apps/server/argocd/api-tessera/TOKEN` (see [wallpapers.md](wallpapers.md#widgets-homelab-status-tiles)). |
+| `username` | string | `""` | *tile*: user name of HTTP basic authentication (with `password`). Empty: `backup-ui` and `crontab-ui` read `apps/server/<kind>/api-tessera/USERNAME`. |
+| `password` | secret reference | the standard entry | *tile*: password of HTTP basic authentication, as `"vault:…"`, `"credman:<name>"` or `"env:<NAME>"`. Empty: `backup-ui` and `crontab-ui` read `apps/server/<kind>/api-tessera/PASSWORD`. |
+| `api_key`, `api_secret` | secret reference | the standard entries | *komodo*: the API key and secret of a read-only key, as `"vault:…"`, `"credman:<name>"` or `"env:<NAME>"`. Empty: `apps/server/komodo/api-tessera/API_KEY` and `…/API_SECRET`. |
 | `refresh` | number | `15` | *tile*: seconds between two requests (5–3600). |
 | `warn_at`, `critical_at` | number | `85`, `95` | *tile*: from this load in percent on, bars and values turn yellow or red (1–100). |
 | `anchor` | `"top-left"`, `"top"`, `"top-right"`, `"left"`, `"center"`, `"right"`, `"bottom-left"`, `"bottom"` or `"bottom-right"` | `"top-left"` | *tile*: which point of the tile sits at `position`. |
@@ -1697,7 +1698,8 @@ only logged and tried again later. When it finds one:
   release notes.
 
 The repository is private: the checks and downloads need a token with read access in your
-credential manager (`latinum/github/releases`, how to store it:
+credential manager (`latinum/github/releases`; Castellan creates it from Vault,
+`apps/extern/github/latinum-releases-read#TOKEN`; how to store it by hand:
 [installation.md](installation.md#automatic-updates)); without it GitHub answers with 404, and
 `tesserac update status` and the settings application say so.
 

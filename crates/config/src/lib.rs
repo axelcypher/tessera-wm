@@ -10,11 +10,15 @@
 //! * [`policy::locked_setting_for`] tells the daemon which runtime commands would change a
 //!   setting that the machine policy locks.
 //! * [`migrate`] converts a komorebi configuration.
+//! * [`credentials`] holds the standard entries of the status tiles' credentials and the app
+//!   list for Castellan (the rule shared by the Latinum applications); [`secret`] the references
+//!   to secrets.
 
 #![warn(missing_docs)]
 
 pub mod bar;
 pub mod community;
+pub mod credentials;
 pub mod desktop_icons;
 pub mod desktop_space;
 pub mod fx;

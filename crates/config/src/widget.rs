@@ -656,22 +656,33 @@ pub struct WallpaperWidget {
     /// `kubernetes` and `glances` open nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
-    /// Status tiles: a token sent as `Authorization: Bearer` (`kubernetes`, `argocd`; any tile
-    /// behind a proxy that takes one), as `"credman:<name>"` or `"env:<NAME>"`, never the token
-    /// itself.
+    /// Status tiles: a token sent as `Authorization: Bearer` (`kubernetes`, `argocd`, `gatus`; any
+    /// tile behind a proxy that takes one), as `"vault:<mount>/<path>#<FIELD>"`,
+    /// `"credman:<name>"` or `"env:<NAME>"`, never the token itself. Without the key, `argocd`,
+    /// `gatus` and a `kubernetes` tile with a `name` read their standard entry of the Windows
+    /// Credential Manager (`apps/server/argocd/api-tessera/TOKEN`,
+    /// `apps/server/gatus/api-tessera/TOKEN`, `apps/server/<name>/api-tessera/TOKEN`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<SecretRef>,
-    /// Status tiles: the user name of HTTP basic authentication (with `password`).
+    /// Status tiles: the user name of HTTP basic authentication (with `password`). Empty,
+    /// `backup-ui` and `crontab-ui` read it from their standard entry
+    /// (`apps/server/<kind>/api-tessera/USERNAME`).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub username: String,
     /// Status tiles: the password of HTTP basic authentication (with `username`), as
-    /// `"credman:<name>"` or `"env:<NAME>"`.
+    /// `"vault:<mount>/<path>#<FIELD>"`, `"credman:<name>"` or `"env:<NAME>"`. Without the key,
+    /// `backup-ui` and `crontab-ui` read their standard entry
+    /// (`apps/server/<kind>/api-tessera/PASSWORD`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub password: Option<SecretRef>,
-    /// `komodo`: the API key (`X-Api-Key`), as `"credman:<name>"` or `"env:<NAME>"`.
+    /// `komodo`: the API key (`X-Api-Key`), as `"vault:<mount>/<path>#<FIELD>"`,
+    /// `"credman:<name>"` or `"env:<NAME>"`. Without the key, the standard entry
+    /// `apps/server/komodo/api-tessera/API_KEY`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<SecretRef>,
-    /// `komodo`: the API secret (`X-Api-Secret`), as `"credman:<name>"` or `"env:<NAME>"`.
+    /// `komodo`: the API secret (`X-Api-Secret`), as `"vault:<mount>/<path>#<FIELD>"`,
+    /// `"credman:<name>"` or `"env:<NAME>"`. Without the key, the standard entry
+    /// `apps/server/komodo/api-tessera/API_SECRET`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_secret: Option<SecretRef>,
     /// Status tiles: seconds between two fetches (5–3600).

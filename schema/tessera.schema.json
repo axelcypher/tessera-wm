@@ -3087,9 +3087,9 @@
       "additionalProperties": false
     },
     "SecretRef": {
-      "description": "Where a secret is kept: \"credman:<name>\" (a generic credential of the Windows Credential Manager) or \"env:<NAME>\" (an environment variable). Never the secret itself.",
+      "description": "Where a secret is kept: \"vault:<mount>/<path>#<FIELD>\" (read from the Windows Credential Manager entry <mount>/<path>/<FIELD>, which Castellan fills from that field in Vault), \"credman:<name>\" (a generic credential of the Windows Credential Manager) or \"env:<NAME>\" (an environment variable). Never the secret itself; leave the key out to read the standard entry.",
       "type": "string",
-      "pattern": "^\\s*(?i:credman|env):\\s*\\S.*$"
+      "pattern": "^\\s*(?i:vault|credman|env):\\s*\\S.*$"
     },
     "Sides": {
       "description": "Insets or offsets for the four sides of a rectangle.",
@@ -3825,7 +3825,7 @@
           "$ref": "#/$defs/TileAnchor"
         },
         "api_key": {
-          "description": "`komodo`: the API key (`X-Api-Key`), as `\"credman:<name>\"` or `\"env:<NAME>\"`.",
+          "description": "`komodo`: the API key (`X-Api-Key`), as `\"vault:<mount>/<path>#<FIELD>\"`,\n`\"credman:<name>\"` or `\"env:<NAME>\"`. Without the key, the standard entry\n`apps/server/komodo/api-tessera/API_KEY`.",
           "anyOf": [
             {
               "$ref": "#/$defs/SecretRef"
@@ -3836,7 +3836,7 @@
           ]
         },
         "api_secret": {
-          "description": "`komodo`: the API secret (`X-Api-Secret`), as `\"credman:<name>\"` or `\"env:<NAME>\"`.",
+          "description": "`komodo`: the API secret (`X-Api-Secret`), as `\"vault:<mount>/<path>#<FIELD>\"`,\n`\"credman:<name>\"` or `\"env:<NAME>\"`. Without the key, the standard entry\n`apps/server/komodo/api-tessera/API_SECRET`.",
           "anyOf": [
             {
               "$ref": "#/$defs/SecretRef"
@@ -3993,7 +3993,7 @@
           "default": 1.0
         },
         "password": {
-          "description": "Status tiles: the password of HTTP basic authentication (with `username`), as\n`\"credman:<name>\"` or `\"env:<NAME>\"`.",
+          "description": "Status tiles: the password of HTTP basic authentication (with `username`), as\n`\"vault:<mount>/<path>#<FIELD>\"`, `\"credman:<name>\"` or `\"env:<NAME>\"`. Without the key,\n`backup-ui` and `crontab-ui` read their standard entry\n(`apps/server/<kind>/api-tessera/PASSWORD`).",
           "anyOf": [
             {
               "$ref": "#/$defs/SecretRef"
@@ -4073,7 +4073,7 @@
           "default": 2.5
         },
         "token": {
-          "description": "Status tiles: a token sent as `Authorization: Bearer` (`kubernetes`, `argocd`; any tile\nbehind a proxy that takes one), as `\"credman:<name>\"` or `\"env:<NAME>\"`, never the token\nitself.",
+          "description": "Status tiles: a token sent as `Authorization: Bearer` (`kubernetes`, `argocd`, `gatus`; any\ntile behind a proxy that takes one), as `\"vault:<mount>/<path>#<FIELD>\"`,\n`\"credman:<name>\"` or `\"env:<NAME>\"`, never the token itself. Without the key, `argocd`,\n`gatus` and a `kubernetes` tile with a `name` read their standard entry of the Windows\nCredential Manager (`apps/server/argocd/api-tessera/TOKEN`,\n`apps/server/gatus/api-tessera/TOKEN`, `apps/server/<name>/api-tessera/TOKEN`).",
           "anyOf": [
             {
               "$ref": "#/$defs/SecretRef"
@@ -4088,7 +4088,7 @@
           "type": "string"
         },
         "username": {
-          "description": "Status tiles: the user name of HTTP basic authentication (with `password`).",
+          "description": "Status tiles: the user name of HTTP basic authentication (with `password`). Empty,\n`backup-ui` and `crontab-ui` read it from their standard entry\n(`apps/server/<kind>/api-tessera/USERNAME`).",
           "type": "string"
         },
         "warn_at": {

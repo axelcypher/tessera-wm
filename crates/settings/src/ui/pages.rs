@@ -47,7 +47,7 @@ impl Area {
             Self::Windows => &[Page::General, Page::Layout, Page::Monitors, Page::Rules, Page::Hotkeys],
             Self::Look => &[Page::Appearance, Page::Bar, Page::Wallpaper],
             Self::Rgb => &[Page::Rgb, Page::Devices, Page::DeviceLayout],
-            Self::System => &[Page::Daemon, Page::Updates],
+            Self::System => &[Page::Daemon, Page::Updates, Page::Credentials],
             Self::File => &[Page::All, Page::Advanced, Page::Other],
         }
     }
@@ -73,6 +73,8 @@ pub(crate) enum Page {
     /// System › Tessera (the daemon).
     Daemon,
     Updates,
+    /// System › Credentials (the Credential Manager entries Tessera reads).
+    Credentials,
     All,
     /// File › Text editor.
     Advanced,
@@ -130,7 +132,7 @@ pub(crate) fn locate_in(defs: &[SubDef], path: &KeyPath) -> Option<Sub> {
 }
 
 impl Page {
-    pub(crate) const ALL: [Self; 16] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::General,
         Self::Layout,
         Self::Monitors,
@@ -144,6 +146,7 @@ impl Page {
         Self::DeviceLayout,
         Self::Daemon,
         Self::Updates,
+        Self::Credentials,
         Self::All,
         Self::Advanced,
         Self::Other,
@@ -165,6 +168,7 @@ impl Page {
             Self::DeviceLayout => s::PAGE_DEVICE_LAYOUT,
             Self::Daemon => s::PAGE_DAEMON,
             Self::Updates => s::PAGE_UPDATES,
+            Self::Credentials => s::PAGE_CREDENTIALS,
             Self::Other => s::PAGE_OTHER,
             Self::All => s::PAGE_ALL,
             Self::Advanced => s::PAGE_ADVANCED,
@@ -200,6 +204,7 @@ impl Page {
             Self::DeviceLayout => "device-layout",
             Self::Daemon => "daemon",
             Self::Updates => "updates",
+            Self::Credentials => "credentials",
             Self::Other => "other",
             Self::All => "all",
             Self::Advanced => "advanced",
@@ -234,6 +239,9 @@ impl Page {
             Self::DeviceLayout => "rgb canvas arrange position devices wallpaper",
             Self::Daemon => "logs logging session tray icon startup autostart sign in login boot notifications daemon",
             Self::Updates => "updates new version upgrade release prerelease channel",
+            Self::Credentials => {
+                "credentials credential manager vault castellan secrets tokens passwords api keys sign in"
+            }
             Self::Other => "newer settings",
             Self::All => "every key schema",
             Self::Advanced => "text editor toml file raw",
@@ -254,7 +262,7 @@ impl Page {
             Self::Rgb => &["rgb"],
             Self::Daemon => &["daemon"],
             Self::Updates => &["update"],
-            Self::Devices | Self::DeviceLayout | Self::Other | Self::All => &[],
+            Self::Devices | Self::DeviceLayout | Self::Credentials | Self::Other | Self::All => &[],
             Self::Advanced => &[""],
         }
     }
@@ -286,7 +294,13 @@ impl Page {
             Self::Rgb => super::fx::RGB_SUBPAGES,
             Self::Daemon => DAEMON_SUBPAGES,
             // The Devices page has a subpage per device only (`rgb_locate`).
-            Self::Devices | Self::DeviceLayout | Self::Updates | Self::All | Self::Advanced | Self::Other => &[],
+            Self::Devices
+            | Self::DeviceLayout
+            | Self::Updates
+            | Self::Credentials
+            | Self::All
+            | Self::Advanced
+            | Self::Other => &[],
         }
     }
 

@@ -136,6 +136,22 @@ pub enum Job {
         /// The version (`0.2.1`).
         version: String,
     },
+    /// The entries of Tessera's app list for Castellan and whether each one is in the Credential
+    /// Manager (the area "Credentials").
+    Credentials {
+        /// The configuration file the list is built from.
+        config: PathBuf,
+    },
+    /// Store a value typed for an entry of the app list (only a name of the list of `config` is
+    /// written, see [`crate::credentials::store`]); the rows are checked again afterwards.
+    StoreCredential {
+        /// The configuration file the list is built from.
+        config: PathBuf,
+        /// The entry's name.
+        target: String,
+        /// The value (never shown, wiped when dropped).
+        value: crate::credentials::SecretValue,
+    },
     /// Convert a komorebi configuration and/or a yasb bar.
     Migrate {
         /// The komorebi and yasb files (boxed: they are large).
@@ -208,6 +224,15 @@ pub enum Event {
     UpdateStatus(Result<Box<tessera_config::update::UpdateStatus>, String>),
     /// Result of [`Job::CheckForUpdate`] or [`Job::InstallUpdate`].
     UpdateRequest(Result<Option<String>, String>),
+    /// Result of [`Job::Credentials`] (and of [`Job::StoreCredential`], after its outcome).
+    Credentials(Vec<crate::credentials::Row>),
+    /// The outcome of [`Job::StoreCredential`].
+    CredentialStored {
+        /// The entry.
+        target: String,
+        /// Whether it was stored.
+        result: Result<(), String>,
+    },
 }
 
 /// Wakes the user interface.
@@ -444,6 +469,21 @@ fn handle(job: Job, status: &mut DaemonStatus) -> Vec<Event> {
         }
         Job::ElevatedTask => {
             vec![Event::ElevatedTask(tessera_common::autostart::find_elevated_task().map_err(|e| e.to_string()))]
+        }
+        Job::Credentials { config } => {
+            let store = crate::platform::SystemCredentials;
+            vec![Event::Credentials(crate::credentials::rows(&store, &crate::credentials::app_list_of_file(&config)))]
+        }
+        Job::StoreCredential { config, target, value } => {
+            let store = crate::platform::SystemCredentials;
+            // The list of the saved file now: only its names are written.
+            let list = crate::credentials::app_list_of_file(&config);
+            let result = crate::credentials::store(&store, &list, &target, &value).map_err(|e| e.to_string());
+            drop(value);
+            vec![
+                Event::CredentialStored { target, result },
+                Event::Credentials(crate::credentials::rows(&store, &list)),
+            ]
         }
         Job::Command { command, reason } => {
             let result = ipc::command(&command);

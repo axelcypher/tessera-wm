@@ -39,6 +39,11 @@ commands, and able to migrate a komorebi setup in one step.
   direction = "left"     # the line travels left and out over the edge
   silence_timeout = 4.0  # flat in silence, stops after 4 s
   ```
+
+  Status tiles show systems of a homelab (Kubernetes, Glances, Gatus, Argo CD, Komodo,
+  backup-ui, crontab-ui); their credentials come from the Windows Credential Manager under the
+  standard names the Latinum applications share (e.g. `apps/server/argocd/api-tessera/TOKEN`),
+  which Castellan creates from Vault, or from `vault:`, `credman:` and `env:` references.
 * **Desktop icons:** translucent (say 40 %), hidden with a hotkey without touching Windows' own
   "Show desktop icons" setting, or faded out after a few seconds without activity over the
   desktop and back as soon as the mouse moves over it (`[desktop_icons]`); given back when

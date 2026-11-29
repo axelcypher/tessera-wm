@@ -1318,7 +1318,8 @@ at `warn_at` and `critical_at`; names of what is down or failed are red.
 kind = "kubernetes"
 name = "k3s"                                    # the title of the tile (default: see below)
 url = "https://k3s.example.internal:6443"       # the API server
-token = "credman:tessera/k3s"                   # a service account that may read nodes and metrics
+# token: empty reads apps/server/k3s/api-tessera/TOKEN (from the name), a service account that
+# may read nodes and metrics
 monitors = ["primary"]
 position = [0.02, 0.05]                         # fractions of the monitor
 anchor = "top-left"                             # which point of the tile sits at position
@@ -1333,21 +1334,19 @@ position = [0.02, 0.17]
 
 [[wallpaper.widgets]]
 kind = "backup-ui"
-url = "https://backup.example.internal"
-token = "credman:tessera/backup-ui"             # only when backup-ui wants a token
+url = "https://backup.example.internal"         # basic authentication from the standard entries, if they exist
 position = [0.98, 0.05]
 anchor = "top-right"
 
 [[wallpaper.widgets]]
 kind = "argocd"
-url = "https://argocd.example.internal"
-token = "credman:tessera/argocd"                # a read-only account of Argo CD
+url = "https://argocd.example.internal"         # token: apps/server/argocd/api-tessera/TOKEN
 
 [[wallpaper.widgets]]
 kind = "komodo"
 url = "https://komodo.example.internal"
-api_key = "credman:tessera/komodo-key"          # a read-only API key and its secret
-api_secret = "credman:tessera/komodo-secret"
+api_key = "vault:apps/server/komodo/api-reader#API_KEY"   # another Vault field than the standard one
+api_secret = "vault:apps/server/komodo/api-reader#API_SECRET"
 ```
 
 The other keys and their defaults:
@@ -1361,28 +1360,72 @@ The other keys and their defaults:
 | `scale` | `1.0` | The size on top of the monitor's scaling (0.5–3.0); at 1.0 and 100 % a tile with one column is 136 pixels wide, with two 252 (`crontab-ui` 214). |
 | `color`, `opacity` | `#e2e8f0`, `1.0` | The colour of text, icons and bars (bars at half, their tracks at a fifth of it), light like the info bar on a dark wallpaper; a dark one such as `#1e293b` suits a light wallpaper. Yellow and red stay as they are. `opacity` is that of the whole tile. |
 | `language` | `"auto"` | The labels: German when Windows shows German, else English; `"de"` or `"en"`. |
-| `username`, `password` | none | HTTP basic authentication, for a tile behind a proxy that asks for it. |
+| `username`, `password` | none (`backup-ui`, `crontab-ui`: the standard entries) | HTTP basic authentication, for a tile behind a proxy that asks for it. |
 | `longhorn` | `true` | `kubernetes`: the free space of Longhorn on the right. |
 
-**Credentials.** The configuration never holds a secret, only where it is kept:
-`"credman:<name>"` is a generic credential of the Windows Credential Manager, `"env:<NAME>"` an
-environment variable. Tessera only reads the credentials, at every request. On the author's
-machine, Castellan writes them from Vault into the Credential Manager of the user (generic
-credentials `tessera/k3s`, `tessera/argocd`, `tessera/komodo-key`, `tessera/komodo-secret` and,
-when needed, `tessera/backup-ui`, `tessera/gatus`, `tessera/crontab-ui`, user `tessera`, the
-secret as the password): each entry is listed in `credentials.json` of Castellan's configuration
-repository with its Vault path, and Castellan writes them on start, every 6 hours and with *Jetzt
-abgleichen* on its Vault page. Without Castellan, create a credential once in a terminal; `cmdkey`
-asks for the secret, so it does not land in the command history:
+**Credentials.** The configuration never holds a secret. A credential field is left empty (the
+usual case: the tile reads its *standard entry*) or names where the secret is kept:
 
-```text
-cmdkey /generic:tessera/argocd /user:tessera /pass
-```
+| Reference | Read from |
+|---|---|
+| empty | the standard entry of the kind (table below) |
+| `"vault:<mount>/<path>#<FIELD>"` | the Credential Manager entry `<mount>/<path>/<FIELD>`: the field of Vault that Castellan copies there (`vault:apps/server/argocd/api-tessera#TOKEN` reads `apps/server/argocd/api-tessera/TOKEN`) |
+| `"credman:<name>"` | any generic credential of the Windows Credential Manager, by its name |
+| `"env:<NAME>"` | an environment variable |
 
-Either way, write `token = "credman:tessera/argocd"`. An address with a user and password in it
-(`https://user:pw@…`) is refused, for `url` and for `link`. Tessera never logs a secret and
-never shows it in an error or in `tesserac fx status`; a request never follows a redirect, so a
-token cannot reach another server.
+Tessera never asks Vault itself: every reference is read from the Windows Credential Manager of
+the user (or the environment), at every request. The names follow the rule all Latinum
+applications share: the Vault field `<mount>/<path>#<FIELD>` is the generic credential
+`<mount>/<path>/<FIELD>` with the user `latinum` and the value as the password (UTF-16LE, read
+as UTF-16LE or UTF-8; a line ending at the end is dropped). Mount, path segments and field are
+letters, digits, `_`, `.` and `-` (path: 1–8 segments; field: at most 64 characters).
+
+The standard entries (Vault mount `apps`):
+
+| Kind | Field → entry | Without the entry |
+|---|---|---|
+| `argocd` | `token` → `apps/server/argocd/api-tessera/TOKEN` | the tile shows *entry "…" missing* |
+| `kubernetes` | `token` → `apps/server/<name>/api-tessera/TOKEN` (`<name>`: the `name` written for the tile; without one, or with one that is not a single path segment, there is no standard entry: the tile asks without a token and the configuration check warns) | the tile shows *entry "…" missing* |
+| `komodo` | `api_key` → `apps/server/komodo/api-tessera/API_KEY`, `api_secret` → `…/API_SECRET` | the tile shows *entry "…" missing* |
+| `gatus` | `token` → `apps/server/gatus/api-tessera/TOKEN` | asked without authentication |
+| `backup-ui`, `crontab-ui` | `username` → `apps/server/<kind>/api-tessera/USERNAME`, `password` → `…/PASSWORD` (a user written in the file as plain text is used as it is) | asked without authentication |
+| `glances` | none | — |
+
+A written field always wins: a `token`, or a `username` with a `password`, replaces the
+standard authentication of the kind. Empty fields are never filled in the file; the settings
+show the standard entry as the placeholder of the empty field (*Default: …*).
+
+When an entry is missing that a tile needs, the tile says *entry "…" missing* with its name (in
+the tile's language), and `tesserac fx status` gives the uniform text of the Latinum
+applications, in English like the rest of the status: *The entry
+"apps/server/argocd/api-tessera/TOKEN" is missing from the Windows Credential Manager. Castellan
+creates it from Vault (apps/server/argocd/api-tessera#TOKEN); without Castellan, store it by hand
+under Settings › Credentials.*
+
+**The app list for Castellan.** So that Castellan knows which entries to create, Tessera keeps
+its app list in `%LOCALAPPDATA%\Latinum\credentials\tessera.json` (format 1, app `tessera`,
+UTF-8 without byte order mark): one entry for each credential that the enabled tiles read from a
+standard entry or a `vault:` reference (on a wallpaper that is switched on), and always the token
+of the automatic updates (`latinum/github/releases` from
+`apps/extern/github/latinum-releases-read#TOKEN`). `credman:` and `env:` references are not
+listed: Tessera cannot know where their values come from. The daemon writes the list at its start
+and after every configuration it applies (a refused configuration leaves it as it is), only when
+its content changes, atomically (a temporary file in the same folder, then a rename; one more
+attempt after a failure); errors are only logged. The entries are sorted by name (ordinal), at
+most 128 entries and 64 KB (the entries at the end are left out and logged, never the update
+token). Two fields whose entries differ only in upper and lower case are refused by the
+configuration check (the Credential Manager does not tell them apart), and so is a field that
+names the update token's entry. Castellan creates the entries from Vault when its automatic sync
+is switched on there; without Castellan, store a value under **System › Credentials** in the
+settings (see [settings.md](settings.md#credentials)). The list holds names and Vault paths,
+never values; it needs no protection of its own, because whoever can change it runs as the same
+user and could read the Credential Manager directly, and what Castellan copies stays limited by
+the Vault policy of its role ([SECURITY.md](../SECURITY.md#credentials)).
+
+Configurations that use `credman:` or `env:` keep working unchanged. An address with a user and
+password in it (`https://user:pw@…`) is refused, for `url` and for `link`. Tessera never logs a
+secret and never shows it in an error or in `tesserac fx status`; a request never follows a
+redirect, so a token cannot reach another server.
 
 **What each tile asks.** All requests only read:
 
@@ -1412,7 +1455,8 @@ Until then the tile says *certificate refused*.
 
 **What a tile shows when it has no figures.** *…* until the first answer; when a request
 fails, a red *–* with *Error* and below it the reason (*no answer*, *certificate refused*, *access denied*, *HTTP 503*, *unreadable
-answer*, *credential missing*) and since when. The last figures are not kept on the tile while
+answer*, *entry "…" missing* for a standard entry or a `vault:` reference, *credential missing* for
+`credman:` and `env:`) and since when. The last figures are not kept on the tile while
 the system does not answer, so a stale figure never looks current. A tile whose `url` cannot be
 used (no host, a port outside 1–65535, another scheme) is refused by the configuration check and,
 should it reach the service anyway, is neither asked nor drawn.

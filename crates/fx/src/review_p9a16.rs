@@ -137,6 +137,7 @@ fn loading_error_and_list_tiles_share_the_height() {
             data: Err(tessera_homelab::TileError {
                 kind: tessera_homelab::fetch::ErrorKind::Http(500),
                 detail: "HTTP 500".into(),
+                entry: None,
             }),
             at: now(),
             failing_since: Some(now() - Duration::minutes(3)),

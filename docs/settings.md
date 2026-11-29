@@ -14,7 +14,7 @@ tessera-settings.exe [--config <file>] [--page <page>]
 | Option | Meaning |
 |---|---|
 | `--config <file>` | Edit this file instead of `%USERPROFILE%\.config\tessera\tessera.toml`. The tray menu passes the file the daemon uses. |
-| `--page <page>` | Open a page: `general`, `layout`, `monitors`, `rules`, `hotkeys`, `appearance`, `bar`, `wallpaper`, `rgb` (lighting), `devices`, `device-layout`, `daemon` (System › Tessera), `updates`, `all`, `advanced` (text editor), `other`. |
+| `--page <page>` | Open a page: `general`, `layout`, `monitors`, `rules`, `hotkeys`, `appearance`, `bar`, `wallpaper`, `rgb` (lighting), `devices`, `device-layout`, `daemon` (System › Tessera), `updates`, `credentials`, `all`, `advanced` (text editor), `other`. |
 | `--help`, `--version` | Print help or the version (to the terminal it was started from). |
 
 The settings window does not stay attached to the terminal it was started from: only `--help`,
@@ -61,7 +61,7 @@ opening every page). With a hardware OpenGL driver the amount depends on the dri
   | Windows | General · Layout & gaps · Monitors · App rules · Hotkeys |
   | Look | Borders & effects · Bar · Wallpaper |
   | RGB | Lighting · Devices · Device layout |
-  | System | Tessera (the process: start, sign-in, logs, session, tray, companions) · Updates |
+  | System | Tessera (the process: start, sign-in, logs, session, tray, companions) · Updates · Credentials |
   | File | All settings · Text editor · Other settings (only when there are any) |
 
   An area's tab opens the page of it you looked at last. Every page starts with its title, one
@@ -280,6 +280,7 @@ your file.
 | **Device layout** (RGB) | The devices on a canvas of the monitors, see below. |
 | **Tessera** (System) | Whether Tessera is running, with **Start**, **Stop** and the log folder; tiles for *Start at sign-in* (the switch **Start Tessera when I sign in**, see [Start at sign-in](#start-at-sign-in)), and the groups of `[daemon]`, each a subpage: *Logs* (level and retention), *Session* (session restore, configuration watching), *Tray and notifications*, *Companion programs* (starting the bar and the FX service); **More options** for newer settings, and *Machine configuration* (which machine files apply) when there are any. |
 | **Updates** (System) | Which new versions Tessera offers as a quick choice: **Off**, **Releases**, **Prereleases** (`[update] enabled` and `channel`; choosing the default removes the value from the file), the status (the installed version with the build number of a numbered build, a new one, **Check now**, **Install …**, whether the token for the private repository is used and how to store it) and how often Tessera looks. |
+| **Credentials** (System) | The entries of the Windows Credential Manager that Tessera reads, see [Credentials](#credentials). |
 | **Other settings** (File) | Shown only when the configuration has sections without a dedicated page (for example after an update). |
 | **All settings** (File) | Every key of the file, generated from the configuration schema. Nothing is missing here, even keys that are newer than the pages above. |
 | **Text editor** (File) | The complete file as text, see [Text editor](#text-editor). |
@@ -391,10 +392,12 @@ The description of the subpage names them.
   the host and the backups, the levels for yellow and red. *Source*: the address, the page a
   click opens (empty: the address, or nothing for the cluster and the host; **Open nothing** for
   no page), the interval, and
-  the credentials as references (`credman:<name>` or `env:<NAME>`; the help names Castellan,
-  which writes them from Vault, and `cmdkey` without it): the
-  token, or user and password, and for Komodo the API key and secret (an emptied field removes
-  its key); then **Longhorn** for the
+  the credentials: the token, or user and password, and for Komodo the API key and secret. An
+  empty field reads the kind's standard entry and shows it as its placeholder (*Default:
+  apps/server/argocd/api-tessera/TOKEN*; the cluster needs a name for it); a field can also
+  hold a reference (`vault:<mount>/<path>#<FIELD>`, `credman:<name>` or `env:<NAME>`; the help
+  explains them and points to [Credentials](#credentials)). An emptied field removes its key,
+  so the tile reads the standard entry again; then **Longhorn** for the
   cluster and the disks (`mounts`) for the host.
 * **Settings of a lyrics widget** in two groups. *Text*: the position (x and y like the dot of a
   trace; unset they show the default, the lower centre), the alignment (the lines start at the
@@ -653,6 +656,27 @@ amber dot while there is such text):
 
 If `tessera.toml` cannot be parsed when the settings open, only this page is available until
 the syntax error is fixed.
+
+### Credentials
+
+**System › Credentials** lists the entries of the Windows Credential Manager that Tessera
+needs: *Tessera needs these entries in the Windows Credential Manager. Castellan creates them
+from Vault when its automatic sync is on. Without Castellan you can store a value here by hand.*
+The list is Tessera's app list for Castellan
+([wallpapers.md](wallpapers.md#widgets-homelab-status-tiles)) of the saved configuration: one
+row per credential that an enabled status tile reads from its standard entry or a `vault:`
+reference, and the token of the automatic updates. Each row shows what the entry is for, its
+name (monospace), its field in Vault (dimmed, `<mount>/<path>#<FIELD>`) and its state:
+**Present** (accent colour) or **Missing** (warning colour; *Unknown* with the reason when the
+Credential Manager cannot be asked). Values are never shown.
+
+**Store value…** opens a dialog with a masked field: **Store** writes the generic credential
+with that name, the user `latinum` and the value in UTF-16LE (a line ending at the end of a
+pasted value is dropped), for this Windows user on this computer. Only names of the current
+list are written; the check is in the code that writes, against the list of the saved file.
+Castellan overwrites the value with the one from Vault at its next sync when its automatic sync
+is on. **Check again** reads the states again; they are also read when the page opens, after a
+value was stored and after the configuration was saved.
 
 ### Import settings
 

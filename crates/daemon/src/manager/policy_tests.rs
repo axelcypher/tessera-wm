@@ -92,6 +92,7 @@ fn options(dir: &Path) -> Options {
         community_cache: dir.join("community-rules.json"),
         community_updates: false,
         updates: None,
+        credential_list: None,
     }
 }
 

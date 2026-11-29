@@ -159,7 +159,7 @@ mod tests {
         let shown = texts(&tile_layout(&w, Some(&ok), 1.0, now));
         assert!(shown.contains("17") && shown.contains("Komodo"), "{shown}");
         let failed = TileResult {
-            data: Err(TileError { kind: ErrorKind::Refused, detail: "/read: HTTP 401".into() }),
+            data: Err(TileError { kind: ErrorKind::Refused, detail: "/read: HTTP 401".into(), entry: None }),
             at: now,
             failing_since: Some(now),
         };

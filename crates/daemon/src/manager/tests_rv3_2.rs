@@ -324,6 +324,7 @@ impl Env {
             community_cache: self.dir.join("community-rules.json"),
             community_updates: false,
             updates: None,
+            credential_list: None,
         }
     }
 

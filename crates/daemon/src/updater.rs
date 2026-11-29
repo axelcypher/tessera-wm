@@ -50,9 +50,9 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tessera_config::update::{
-    CHECKSUM_FILE, CREDENTIAL, MAX_API_SIZE, MAX_CHECKSUM_SIZE, MAX_INSTALLER_SIZE, RELEASES_API_URL, RELEASES_PAGE,
-    REPOSITORY, ReleaseInfo, UpdateActivity, UpdateChannel, UpdateConfig, UpdateStatus, Version, expected_sha256,
-    is_storage_redirect, select_release,
+    CHECKSUM_FILE, CREDENTIAL, CREDENTIAL_SOURCE, MAX_API_SIZE, MAX_CHECKSUM_SIZE, MAX_INSTALLER_SIZE,
+    RELEASES_API_URL, RELEASES_PAGE, REPOSITORY, ReleaseInfo, UpdateActivity, UpdateChannel, UpdateConfig,
+    UpdateStatus, Version, expected_sha256, is_storage_redirect, select_release,
 };
 
 use crate::community::{self, Clock, Http, HttpRequest, HttpResponse, Schedule, Token};
@@ -260,7 +260,7 @@ fn refused(status: u16, signed_in: bool, what: &str) -> Option<String> {
         ),
         401 => format!(
             "GitHub asks for a sign-in (status 401); store a token with read access in the credential manager as \
-             {CREDENTIAL}"
+             {CREDENTIAL} (Castellan creates it from Vault, {CREDENTIAL_SOURCE})"
         ),
         403 | 429 if signed_in => format!(
             "GitHub refused the request (status {status}); the limit of requests per hour may be reached, or the \
@@ -275,7 +275,7 @@ fn refused(status: u16, signed_in: bool, what: &str) -> Option<String> {
         ),
         404 => format!(
             "GitHub does not show {what} (status 404): the repository is private; store a token with read access in \
-             the credential manager as {CREDENTIAL}"
+             the credential manager as {CREDENTIAL} (Castellan creates it from Vault, {CREDENTIAL_SOURCE})"
         ),
         _ => return None,
     })
