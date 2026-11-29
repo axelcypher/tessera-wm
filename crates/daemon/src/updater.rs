@@ -101,7 +101,8 @@ pub trait System: Send {
     /// Whether this copy of Tessera was installed with the installer (only then it is replaced).
     fn installable(&self) -> bool;
     /// Asks whether to install `release` (`installable`: or whether to open its page). Blocks
-    /// until the user answered.
+    /// until the user answered. `current` is the installed version as shown to people, with the
+    /// build number of a numbered build (`0.6.0 (build 25)`).
     fn confirm(&mut self, release: &ReleaseInfo, current: &str, installable: bool) -> Choice;
     /// Opens a web page in the default browser.
     fn open_page(&mut self, url: &str);
@@ -331,6 +332,7 @@ impl Updater {
         let now = clock.now();
         let status = UpdateStatus {
             current: current.to_owned(),
+            build: tessera_common::build_number(),
             installable: system.installable(),
             releases_page: RELEASES_PAGE.to_owned(),
             // Read once at the start, so the status does not say "no token" until the first
@@ -580,7 +582,7 @@ impl Updater {
             self.status.install_error = None;
         } else {
             self.set_activity(UpdateActivity::Asking);
-            let choice = self.system.confirm(&release, &self.status.current, installable);
+            let choice = self.system.confirm(&release, &self.status.installed(), installable);
             self.set_activity(UpdateActivity::Idle);
             match choice {
                 Choice::Later => return,
@@ -840,3 +842,6 @@ pub fn spawn(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod review_p7a7;

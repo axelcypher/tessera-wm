@@ -1,16 +1,17 @@
 name: Release
 
-# Builds the Windows release artifacts: a portable zip, an MSI installer and SHA-256 checksums.
-# Pushing a tag `vX.Y.Z` on `main` (the release channel) publishes a GitHub release; a tag on a
-# commit that is not on `main` fails. Running the workflow manually only builds the artifacts
-# (a dry run of the packaging), also when it is started on a tag or another branch. The steps
-# of a release are described in docs/releasing.md.
+# Publishes a release of `main`, the release channel (docs/releasing.md):
 #
-# Code signing is optional: with the repository secrets WINDOWS_CERT_PFX (the .pfx file,
-# base64 encoded) and WINDOWS_CERT_PASSWORD the executables and the MSI are signed with
-# Authenticode (packaging/sign.ps1); without them the artifacts are built unsigned. A .pfx only
-# works for certificates of an internal CA: publicly trusted code signing certificates keep
-# their key in hardware or a signing service (docs/releasing.md, "Code signing").
+# * a push to `main` (the merged release pull request from `dev`): if the tag v<version> of the
+#   version in Cargo.toml does not exist yet, the run tests, builds and packs the release
+#   (package.yml, channel `release`), sets the tag on the pushed commit and publishes the GitHub
+#   release. If the tag exists, the run ends with a notice. A tag created with GITHUB_TOKEN
+#   starts no further workflow, so this run publishes itself.
+# * a tag v<version> pushed by hand: it must be on `main` and match the version in Cargo.toml;
+#   then the same build and release (unless that release exists already).
+# * a manual run (any branch or tag): a dry run that only builds the release artifacts.
+#
+# The checks are in .github/scripts/release.sh (check-release).
 #
 # A published release of a public repository also gets build provenance attestations for the
 # zip and the MSI (job `attest`, verified with `gh attestation verify`). GitHub offers them for
@@ -21,6 +22,7 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -28,178 +30,47 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  # Runs that may publish (a push to main, a pushed tag) wait for each other, so that one
+  # version is published once; dry runs are grouped by their ref.
+  group: ${{ github.event_name == 'push' && 'release' || format('release-dry-run-{0}', github.ref) }}
   cancel-in-progress: false
 
-env:
-  # The toolchain the code is verified with; new compiler lints are adopted deliberately.
-  RUST_TOOLCHAIN: "1.97.0"
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
-  # cargo-about generates THIRD-PARTY-NOTICES.html (about.toml); the archive is checked against
-  # this SHA-256 (the one published with the release).
-  CARGO_ABOUT_VERSION: "0.9.2"
-  CARGO_ABOUT_SHA256: "1c03e5890238562497c2d89a3b75b02560af349c1fc3e713d3284f532a5cd748"
-
 jobs:
-  package:
-    name: Build and package (Windows x64)
-    runs-on: ${{ fromJSON(vars.CI_RUNNER == 'helen' && '["self-hosted","windows","helen"]' || '"windows-latest"') }}
-    timeout-minutes: 120
-    env:
-      SIGNING: ${{ secrets.WINDOWS_CERT_PFX != '' && secrets.WINDOWS_CERT_PASSWORD != '' }}
+  check:
+    name: Release or not
+    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
+    timeout-minutes: 10
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      prerelease: ${{ steps.version.outputs.prerelease }}
+      publish: ${{ steps.check.outputs.publish }}
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          # The whole history: a release tag must be on `main` (checked below).
+          # The whole history and the tags: the latest tag, and whether a tag is on main.
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1 (master, 2026-10)
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      # No build cache: release builds start from a clean state.
-
-      - name: Releases come from main
-        # Only for a pushed tag, the only run that publishes.
-        if: github.event_name == 'push' && github.ref_type == 'tag'
-        shell: pwsh
-        run: |
-          git merge-base --is-ancestor HEAD origin/main
-          if ($LASTEXITCODE -eq 1) { throw "Tag $env:GITHUB_REF_NAME is not on main, the release channel" }
-          if ($LASTEXITCODE -ne 0) { throw "cannot compare $env:GITHUB_REF_NAME with main" }
-
-      - name: Determine the version
-        id: version
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $cargo = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $tag = $env:GITHUB_REF_NAME.TrimStart('v')
-            if ($tag -ne $cargo) { throw "Tag v$tag does not match the workspace version $cargo in Cargo.toml" }
-          }
-          # Windows Installer versions are numeric: major.minor.patch (at most 255.255.65535)
-          # plus a fourth field, here the run number, that only tells builds apart. A
-          # prerelease (0.2.0-rc.1) and its release (0.2.0) share major.minor.patch; the MSI
-          # lets such builds replace each other (AllowSameVersionUpgrades in Tessera.wxs).
-          if ($cargo -notmatch '^(\d+)\.(\d+)\.(\d+)([-+].*)?$') { throw "Version $cargo is not major.minor.patch" }
-          $major = [int]$Matches[1]; $minor = [int]$Matches[2]; $patch = [int]$Matches[3]
-          if ($major -gt 255 -or $minor -gt 255 -or $patch -gt 65535) { throw "Version $cargo does not fit a Windows Installer version" }
-          $build = [int]$env:GITHUB_RUN_NUMBER % 65536
-          $prerelease = if ($cargo -match '^[^+]*-') { 'true' } else { 'false' }
-          "version=$cargo" >> $env:GITHUB_OUTPUT
-          "msi=$major.$minor.$patch.$build" >> $env:GITHUB_OUTPUT
-          "prerelease=$prerelease" >> $env:GITHUB_OUTPUT
-          # The same fourth field in the version resource of the executables (crates/build).
-          "TESSERA_BUILD_NUMBER=$build" >> $env:GITHUB_ENV
-          "Version $cargo, MSI version $major.$minor.$patch.$build, prerelease: $prerelease"
-
-      - name: Test
-        run: cargo test --workspace --locked
-
-      - name: Build
-        run: cargo build --workspace --release --locked
-
-      - name: Check the version resources
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          foreach ($exe in 'tessera', 'tesserac', 'tessera-bar', 'tessera-fx', 'tessera-settings') {
-            $info = (Get-Item "target/release/$exe.exe").VersionInfo
-            "{0}: {1} {2}, file version {3}, {4}" -f $exe, $info.ProductName, $info.ProductVersion, $info.FileVersion, $info.FileDescription
-            if ($info.ProductName -ne 'Tessera' -or $info.ProductVersion -ne '${{ steps.version.outputs.version }}' -or $info.FileVersion -ne '${{ steps.version.outputs.msi }}') {
-              throw "$exe.exe has no or a wrong version resource"
-            }
-          }
-
-      - name: Sign the executables
-        if: env.SIGNING == 'true'
-        shell: pwsh
+      - name: Check
+        id: check
         env:
-          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-        run: >-
-          ./packaging/sign.ps1 target/release/tessera.exe target/release/tesserac.exe
-          target/release/tessera-bar.exe target/release/tessera-fx.exe target/release/tessera-settings.exe
+          GH_TOKEN: ${{ github.token }}
+        run: ./.github/scripts/release.sh check-release
 
-      - name: Note unsigned build
-        if: env.SIGNING != 'true'
-        shell: pwsh
-        run: Write-Output "::notice::No signing certificate configured (WINDOWS_CERT_PFX, WINDOWS_CERT_PASSWORD); the artifacts are not signed."
-
-      - name: Third-party notices
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $name = "cargo-about-$env:CARGO_ABOUT_VERSION-x86_64-pc-windows-msvc"
-          $archive = Join-Path $env:RUNNER_TEMP "$name.tar.gz"
-          Invoke-WebRequest "https://github.com/EmbarkStudios/cargo-about/releases/download/$env:CARGO_ABOUT_VERSION/$name.tar.gz" -OutFile $archive
-          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:CARGO_ABOUT_SHA256) { throw "$name.tar.gz does not match its pinned SHA-256" }
-          & "$env:SystemRoot\System32\tar.exe" -xzf $archive -C $env:RUNNER_TEMP
-          if ($LASTEXITCODE -ne 0) { throw "cannot extract $name.tar.gz" }
-          & (Join-Path $env:RUNNER_TEMP "$name\cargo-about.exe") generate --locked --fail packaging/licenses/about.hbs -o target/THIRD-PARTY-NOTICES.html
-          if ($LASTEXITCODE -ne 0) { throw "cargo about failed" }
-
-      - name: Portable zip
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $name = "Tessera-${{ steps.version.outputs.version }}-windows-x64"
-          $stage = "dist/$name"
-          New-Item -ItemType Directory -Force -Path $stage, "$stage/docs", "$stage/firmware/qmk" | Out-Null
-          foreach ($exe in 'tessera', 'tesserac', 'tessera-bar', 'tessera-fx', 'tessera-settings') {
-            Copy-Item "target/release/$exe.exe" $stage
-          }
-          Copy-Item LICENSE, README.md, CHANGELOG.md, SECURITY.md, target/THIRD-PARTY-NOTICES.html "$stage/"
-          Copy-Item schema/tessera.schema.json "$stage/"
-          Copy-Item docs/*.md "$stage/docs/"
-          # docs/rgb.md links ../firmware/qmk/tessera_rgb.c and .h.
-          Copy-Item firmware/qmk/tessera_rgb.c, firmware/qmk/tessera_rgb.h "$stage/firmware/qmk/"
-          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$name.zip"
-          Remove-Item -Recurse -Force $stage
-
-      - name: MSI installer
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          dotnet tool install --global wix --version 5.0.2
-          if ($LASTEXITCODE -ne 0) { throw "cannot install wix" }
-          wix build packaging/wix/Tessera.wxs -arch x64 `
-            -d Version=${{ steps.version.outputs.msi }} -d FullVersion=${{ steps.version.outputs.version }} `
-            -d BinDir=target\release -d RootDir=. -d NoticesFile=target\THIRD-PARTY-NOTICES.html `
-            -o "dist/Tessera-${{ steps.version.outputs.version }}-windows-x64.msi"
-          if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
-
-      - name: Sign the installer
-        if: env.SIGNING == 'true'
-        shell: pwsh
-        env:
-          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-        run: ./packaging/sign.ps1 "dist/Tessera-${{ steps.version.outputs.version }}-windows-x64.msi"
-
-      - name: Checksums
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Get-ChildItem dist -File | Where-Object Name -ne 'SHA256SUMS.txt' | ForEach-Object {
-            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
-          } | Set-Content -Encoding ascii dist/SHA256SUMS.txt
-          Get-Content dist/SHA256SUMS.txt
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: Tessera-${{ steps.version.outputs.version }}-windows-x64
-          path: dist/*
-          if-no-files-found: error
+  package:
+    needs: check
+    # A push to main whose version was released already builds nothing.
+    if: needs.check.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/package.yml
+    with:
+      channel: release
+    secrets: inherit
 
   attest:
     name: Attest build provenance
-    needs: package
-    # Only for a pushed tag (a release) of a public repository; `publish` does not wait for it.
-    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.repository.private == false
+    needs: [check, package]
+    # Only for a release that is published, of a public repository; `publish` does not wait
+    # for it.
+    if: needs.check.outputs.publish == 'true' && github.event.repository.private == false
     runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
@@ -210,7 +81,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: Tessera-${{ needs.package.outputs.version }}-windows-x64
+          name: ${{ needs.package.outputs.artifact }}
           path: dist
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -220,21 +91,50 @@ jobs:
 
   publish:
     name: Publish GitHub release
-    needs: package
-    # Only for a pushed tag: a manual run is a dry run, also on a tag.
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [check, package]
+    if: needs.check.outputs.publish == 'true'
     runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Tag the release
+        # A pushed tag exists already and must name this commit; otherwise the tag is set here,
+        # annotated like one made by hand (git tag -a).
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          head=$(git rev-parse HEAD)
+          rc=0
+          git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            git fetch -q --no-tags origin "+refs/tags/$TAG:refs/tags/$TAG"
+            commit=$(git rev-parse "$TAG^{commit}")
+            if [ "$commit" != "$head" ]; then
+              echo "::error::tag $TAG names $commit, not the built commit $head"
+              exit 1
+            fi
+            echo "Tag $TAG exists on $head."
+          elif [ "$rc" -eq 2 ]; then
+            git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              tag -a "$TAG" -m "Tessera $VERSION" "$head"
+            git push origin "refs/tags/$TAG"
+            echo "Tagged $head as $TAG."
+          else
+            echo "::error::cannot list the tags of origin"
+            exit 1
+          fi
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: Tessera-${{ needs.package.outputs.version }}-windows-x64
+          name: ${{ needs.package.outputs.artifact }}
           path: dist
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
+          tag_name: ${{ needs.check.outputs.tag }}
           files: dist/*
           generate_release_notes: true
-          prerelease: ${{ needs.package.outputs.prerelease == 'true' }}
+          prerelease: ${{ needs.check.outputs.prerelease == 'true' }}
           fail_on_unmatched_files: true

@@ -24,8 +24,11 @@ Die Doku liegt in `docs/`. Eine Funktionsliste steht im README.
 ## Branches
 
 - **Release-Kanal:** `main`, der Standard-Branch (seit 15.10.2026, vorher
-  `claude/windows-window-manager-multimonitor-c4z0gh`). Releases entstehen nur durch ein
-  Versions-Tag dort; der Release-Workflow lehnt Tags ab, die nicht auf `main` liegen. Ablauf in
+  `claude/windows-window-manager-multimonitor-c4z0gh`). Releases entstehen per Release-PR
+  `dev` → `main` (Merge-Commit), den Claude nach der Release-Regel öffnet und merged; der Push
+  auf `main` baut, setzt das Tag `vX.Y.Z` und veröffentlicht. Ein von Hand gepushtes Tag geht
+  weiterhin, muss aber auf `main` liegen. Jeder Push auf `dev` baut einen Testbuild (Buildnummer
+  = Zahl der Commits, auf helen im Buildordner). Ablauf und Regel in
   [`docs/releasing.md`](docs/releasing.md).
 - **Entwicklung:** `dev`. CI läuft bei Pushes auf `main`/`dev` und bei jedem PR mit allen Jobs;
   Dependabot zielt auf `dev`. Die Jobs laufen auf eigenen Runnern auf helen (Windows-Runner in der Sitzung des Nutzers,
@@ -35,9 +38,11 @@ Die Doku liegt in `docs/`. Eine Funktionsliste steht im README.
   waren, wechseln nicht nachträglich und warten, bis helen zurück ist (GitHub bricht sie nach 24 h
   ab). Das Linux-Image (`helen/actions-runner`, Dockerfile auf helen) bringt build-essential, curl,
   tar und coreutils mit; jeder Windows-Runner hat eigene Rust-Ordner (`CARGO_HOME`/`RUSTUP_HOME`),
-  `dtolnay/rust-toolchain` stellt sich also nicht gegenseitig um.
-- **Übernahme:** per Pull Request `dev` → `main`, erst nach bestandenem Review. Der
-  Auftraggeber merged.
+  `dtolnay/rust-toolchain` stellt sich also nicht gegenseitig um. Für den Paketbau braucht der
+  Windows-Runner das .NET SDK und Zugang zu `api.nuget.org`: WiX wird je Job von dort in den
+  temporären Ordner des Jobs geladen.
+- **Übernahme:** Feature-, Fix- und Dependabot-PRs nach `dev`, Releases per PR `dev` → `main`;
+  gemergt wird nach bestandenem Review und grüner CI (Automerge, siehe oben).
 
 ## Review-Stand
 
@@ -108,15 +113,24 @@ P11v4-N1).
   listet seine Fenster. Neuer Befehl `focus-window <handle>`. Abnahme als Phase 4, Versuch 7.
 - Die Windows-Taskleiste selbst zu ersetzen (wie TranslucentTB) ist gestrichen, der Auftraggeber
   bleibt bei TranslucentTB.
+- **Homelab-Statuskacheln** (Wunsch vom 28.11.2026, Vorlage: Infoleiste der Homepage): sieben
+  Wallpaper-Widgets `kubernetes`, `glances`, `crontab-ui`, `backup-ui`, `gatus`, `argocd` und
+  `komodo`, jede Kachel frei platzierbar (kein Kombi-Widget). Neue Crate `tessera-homelab`
+  (Abfragen über WinHTTP, Auswertung, Layout); fx rastert mit Direct2D und öffnet bei Klick die
+  App (Raw Input nur, solange eine Kachel mit Link sichtbar ist). Zugangsdaten nur als
+  `credman:`/`env:`-Verweis. Doku: `docs/wallpapers.md`, Abschnitt „Widgets: homelab status
+  tiles“. Abnahme als Nachtrag zu Phase 9.
 
 ## Nächste Schritte (in dieser Reihenfolge)
 
-1. **Pull Request `dev` → `main`** (geöffnet am 16.10.2026); der Auftraggeber merged. GitHub
-   Actions hat im Oktober 2026 kein Kontingent mehr, die Prüfungen liefen lokal.
+1. **Release-PR `dev` → `main`**, wenn die Release-Regel in `docs/releasing.md` es sagt; Claude
+   merged (seit 28.11.2026, vorher der Auftraggeber). Das nächste Release muss größer als 0.6.0
+   sein (0.6.0 haben schon Testbuilds getragen).
 2. **Hardware-Test** am Rechner des Auftraggebers mit dem lokal gebauten MSI 0.1.0.12 (`dist\`,
    Checkliste unten). Befunde daraus beheben.
 3. Die offenen niedrigen Befunde aus `docs/reviews/README.md` abarbeiten.
-4. **Release:** Versions-Tag auf `main` (Ablauf in `docs/releasing.md`).
+4. **Release:** Der Merge nach `main` baut und veröffentlicht automatisch (Ablauf in
+   `docs/releasing.md`).
 5. **Nach dem Release:** Politur der Einstellungsanwendung (laut Auftraggeber kein
    Release-Hindernis, solange sie funktioniert).
 
@@ -199,6 +213,14 @@ waren dort noch nicht installiert.
   - [ ] ein lokal gebautes MSI über einem CI-Build derselben Version (Dateiversionsregeln).
 
   Bis das geprüft ist, Tessera vor dem Upgrade stoppen.
+- [ ] **Homelab-Statuskacheln:** je Kachel `url` eintragen; die Zugänge `tessera/…` legt Castellan
+  aus Vault in der Anmeldeinformationsverwaltung ab (ohne Castellan: `cmdkey /generic:tessera/…
+  /user:tessera /pass`), k3s-CA in „Vertrauenswürdige Stammzertifizierungsstellen“ des Benutzers.
+  Zeigen alle sieben Kacheln Werte (alle 15 s neu), gelb ab 85 %, rot ab 95 %? Sehen sie aus wie
+  die Info-Leiste der Homepage (keine Karte, Trennstriche gleich hoch)? Öffnet ein Klick
+  die App, aber nicht bei einem Fenster oder Desktop-Icon über der Kachel, und bei Doppelklick
+  nur einmal? Pausiert die Abfrage bei Vollbild? `tesserac fx status` zeigt `source_error` bei
+  abgeschaltetem Dienst.
 
 ## Lokal bauen und testen (Windows)
 
@@ -220,7 +242,8 @@ cargo fmt --all -- --check
 - **Größere Zufallstests** des Daemons: `PROPTEST_CASES=20000` setzen und
   `cargo test -p tessera-daemon --release random_desktop_sessions`.
 - **Release-Build:** Ein manueller Lauf des Workflows „Release“ (`workflow_dispatch`) baut Zip
-  und MSI, ohne zu veröffentlichen. Veröffentlicht wird nur durch ein gepushtes Tag auf `main`.
+  und MSI mit den Release-Namen, ohne zu veröffentlichen; „Testbuild“ von Hand baut sie mit
+  Buildnummer im Namen. Veröffentlicht wird nur aus `main` (Push auf `main` oder Tag auf `main`).
 
 ## Entscheidungen des Auftraggebers
 

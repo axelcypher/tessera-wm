@@ -1421,8 +1421,94 @@ fn wallpaper_widgets(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
                 c.warn(format!("{base}.monitors[{j}]"), "listed twice");
             }
         }
-        if x.enabled && (x.opacity <= 0.0 || x.color().a == 0) {
+        // A tile without a background (colour alpha 0) still shows its text.
+        if x.enabled && (x.opacity <= 0.0 || (x.color().a == 0 && !x.is_tile())) {
             c.warn(format!("{base}.opacity"), "the widget is invisible (opacity or colour alpha is 0)");
+        }
+        if x.is_tile() {
+            status_tile(c, &base, x);
+        }
+    }
+}
+
+/// The message for a status tile address with a bad port or host.
+const NOT_USABLE: &str = "is not a usable address: it needs a host and, if it names a port, one from 1 to 65535";
+
+/// The keys of a status tile (`kubernetes`, `glances`, …) in `[[wallpaper.widgets]]`.
+fn status_tile(c: &mut Checker, base: &str, x: &crate::widget::WallpaperWidget) {
+    use crate::widget::{
+        LEVEL_RANGE, REFRESH_RANGE, TILE_SCALE_RANGE, WebTarget, WidgetKind, has_userinfo, is_web_address,
+    };
+    let f = |v: f32| f64::from(v);
+    let kind = x.kind.as_str();
+    if x.url.trim().is_empty() {
+        c.error(format!("{base}.url"), format!("{kind} tiles need the address of the system: url = \"https://…\""));
+    } else if !is_web_address(&x.url) {
+        c.error(format!("{base}.url"), "must be an http:// or https:// address");
+    } else if has_userinfo(&x.url) {
+        // The address shows up in the status and the log.
+        c.error(format!("{base}.url"), "put credentials into username and password (or token), not into the address");
+    } else if WebTarget::of(&x.url).is_none() {
+        c.error(format!("{base}.url"), NOT_USABLE);
+    }
+    if let Some(link) = &x.link
+        && !link.trim().is_empty()
+    {
+        if !is_web_address(link) {
+            c.error(format!("{base}.link"), "must be an http:// or https:// address (or \"\" for none)");
+        } else if has_userinfo(link) {
+            c.error(format!("{base}.link"), "must not carry credentials (user:password@)");
+        } else if WebTarget::of(link).is_none() {
+            c.error(format!("{base}.link"), NOT_USABLE);
+        }
+    }
+    let secrets =
+        [("token", &x.token), ("password", &x.password), ("api_key", &x.api_key), ("api_secret", &x.api_secret)];
+    for (key, secret) in secrets {
+        if let Some(e) = secret.as_ref().and_then(crate::secret::SecretRef::error) {
+            c.error(format!("{base}.{key}"), e.to_string());
+        }
+    }
+    let sends_secret = secrets.iter().any(|(_, s)| s.is_some());
+    if sends_secret && x.url.trim().to_ascii_lowercase().starts_with("http://") {
+        c.warn(
+            format!("{base}.url"),
+            "http:// sends the credentials unencrypted; use https:// where the system offers it",
+        );
+    }
+    match (x.username.trim().is_empty(), x.password.is_none()) {
+        (false, true) => c.warn(format!("{base}.username"), "basic authentication needs a password as well"),
+        (true, false) => c.warn(format!("{base}.password"), "basic authentication needs a username as well"),
+        _ => {}
+    }
+    match x.kind {
+        WidgetKind::Komodo => {
+            for (key, secret) in [("api_key", &x.api_key), ("api_secret", &x.api_secret)] {
+                if secret.is_none() {
+                    c.error(format!("{base}.{key}"), format!("komodo tiles need {key} = \"credman:<name>\""));
+                }
+            }
+        }
+        WidgetKind::Kubernetes | WidgetKind::ArgoCd if x.token.is_none() => {
+            c.warn(
+                format!("{base}.token"),
+                format!("{kind} answers only with a token of a read-only account: token = \"credman:<name>\""),
+            );
+        }
+        _ => {}
+    }
+    c.range_f(&format!("{base}.refresh"), f(x.refresh), f(REFRESH_RANGE.0), f(REFRESH_RANGE.1));
+    c.range_f(&format!("{base}.warn_at"), f(x.warn_at), f(LEVEL_RANGE.0), f(LEVEL_RANGE.1));
+    c.range_f(&format!("{base}.critical_at"), f(x.critical_at), f(LEVEL_RANGE.0), f(LEVEL_RANGE.1));
+    if x.warn_at > x.critical_at {
+        c.warn(format!("{base}.warn_at"), "warn_at is above critical_at: values turn red without turning yellow first");
+    }
+    c.range_f(&format!("{base}.scale"), f(x.scale), f(TILE_SCALE_RANGE.0), f(TILE_SCALE_RANGE.1));
+    for (j, m) in x.mounts.iter().enumerate() {
+        if m.trim().is_empty() {
+            c.error(format!("{base}.mounts[{j}]"), "must name a mount point like \"/\" or \"/data\"");
+        } else if x.mounts[..j].iter().any(|o| o.trim() == m.trim()) {
+            c.warn(format!("{base}.mounts[{j}]"), "listed twice");
         }
     }
 }
@@ -2303,8 +2389,8 @@ icon_size = 64"
         let w = warnings("[wallpaper]\naudio = false\n[[wallpaper.widgets]]\nkind = \"audio-trace\"\n");
         assert!(w.iter().any(|x| x.starts_with("warning: wallpaper.widgets: ")), "{w:?}");
         assert!(w.iter().any(|x| x.starts_with("warning: wallpaper.audio: ")), "{w:?}");
-        let many = "[[wallpaper.widgets]]\nenabled = false\n".repeat(17);
-        assert!(errors(&many).iter().any(|x| x.contains("at most 16 widgets")));
+        let many = "[[wallpaper.widgets]]\nenabled = false\n".repeat(33);
+        assert!(errors(&many).iter().any(|x| x.contains("at most 32 widgets")));
         assert!(warnings(&many).is_empty(), "disabled widgets need nothing");
     }
 
@@ -2333,6 +2419,55 @@ icon_size = 64"
         assert!(w[0].contains("wallpaper.widgets[0].speed") && w[0].contains("not used by lyrics widgets"), "{w:?}");
         let w = warnings("[wallpaper]\nenabled = true\n[[wallpaper.widgets]]\nshadow = false\n");
         assert!(w.iter().any(|x| x.contains("shadow is not used by audio-trace widgets")), "{w:?}");
+    }
+
+    /// The keys of status tiles: the address, secrets as references, ranges.
+    #[test]
+    fn status_tiles_are_validated() {
+        let ok = "[wallpaper]\nenabled = true\n[[wallpaper.widgets]]\nkind = \"argocd\"\nurl = \"https://argo.example.internal\"\n\
+                  token = \"credman:tessera/argocd\"\nrefresh = 30\nanchor = \"bottom-right\"\n\
+                  [[wallpaper.widgets]]\nkind = \"glances\"\nurl = \"http://vm.example.internal:61208\"\nmounts = [\"/\", \"/data\"]\n\
+                  [[wallpaper.widgets]]\nkind = \"komodo\"\nurl = \"https://komodo.example.internal\"\n\
+                  api_key = \"credman:k\"\napi_secret = \"env:KOMODO_SECRET\"\nlink = \"\"\n";
+        assert!(errors(ok).is_empty() && warnings(ok).is_empty(), "{:?} {:?}", errors(ok), warnings(ok));
+        let bad = "[[wallpaper.widgets]]\nkind = \"komodo\"\napi_key = \"s3cr3t-value\"\nlink = \"ftp://x\"\n\
+                   url = \"https://user:pw@komodo.example.internal\"\nrefresh = 1\nwarn_at = 0\nscale = 9\nmounts = [\" \"]\n\
+                   [[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"gatus.example.internal\"\n\
+                   link = \"https://u:p@gatus.example.internal\"\n\
+                   [[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"https://gatus.example.internal:99999\"\n\
+                   link = \"https://gatus.example.internal:abc/\"\n";
+        let e = errors(bad);
+        for key in [
+            "[0].link: must be",
+            "[0].api_key: this looks like a secret",
+            "[0].api_secret: komodo tiles need",
+            "[0].url: put credentials into username and password",
+            "[0].refresh: must be between",
+            "[0].warn_at: must be between",
+            "[0].scale: must be between",
+            "[0].mounts[0]: must name",
+            "[1].url: must be an http",
+            "[1].link: must not carry credentials",
+            // The check splits an address like the transport: a port it cannot use is an error.
+            "[2].url: is not a usable address",
+            "[2].link: is not a usable address",
+        ] {
+            assert!(e.iter().any(|x| x.contains(&format!("wallpaper.widgets{key}"))), "{key}: {e:?}");
+        }
+        assert_eq!(e.len(), 12, "{e:?}");
+        assert!(!e.iter().any(|x| x.contains("s3cr3t")), "the secret is never quoted: {e:?}");
+        let w = warnings(
+            "[[wallpaper.widgets]]\nkind = \"kubernetes\"\nurl = \"http://k.example.internal\"\nusername = \"u\"\n\
+             warn_at = 99\n[[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"http://g\"\ntoken = \"env:T\"\n",
+        );
+        for key in [
+            "[0].token: kubernetes answers only",
+            "[0].username: basic",
+            "[0].warn_at: warn_at is above",
+            "[1].url: http://",
+        ] {
+            assert!(w.iter().any(|x| x.contains(&format!("wallpaper.widgets{key}"))), "{key}: {w:?}");
+        }
     }
 
     /// `band`, `smoothing` and `[wallpaper] audio_device`: a band name, 0–1, any text (empty

@@ -30,6 +30,9 @@ tessera-ipc.workspace = true
 tessera-common.workspace = true
 # Lists the USB devices for the `match` of USB RGB devices (only reads the device list).
 tessera-rgb.workspace = true
+# Lays out the status tiles of the wallpaper for their preview (no network access from here).
+tessera-homelab.workspace = true
+chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

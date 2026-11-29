@@ -27,6 +27,7 @@ use tessera_ipc::{Client, FxRequest, Notification, Reply, Request, Response, SER
 use tokio::sync::{broadcast, oneshot};
 
 use crate::audio::SharedAudio;
+use crate::homelab::HomelabRun;
 use crate::lyrics::LyricsRun;
 use crate::plan::{RenderPlan, SharedTelemetry, WindowConfig};
 use crate::service::{DaemonUpdate, Input, Outputs, RuntimeInfo, Service};
@@ -80,6 +81,11 @@ pub trait Platform {
     /// Start, change, pause or stop (`None`) the lyrics source of the lyrics widgets. Platforms
     /// without a media session ignore it.
     fn lyrics(&mut self, run: Option<LyricsRun>) {
+        let _ = run;
+    }
+    /// Start, change, pause or stop (`None`) the source of the status tiles. Platforms without
+    /// HTTP ignore it.
+    fn homelab(&mut self, run: Option<HomelabRun>) {
         let _ = run;
     }
 }
@@ -297,6 +303,9 @@ impl<P: Platform> Controller<P> {
         if let Some(lyrics) = outputs.lyrics {
             self.platform.lyrics(lyrics);
         }
+        if let Some(homelab) = outputs.homelab {
+            self.platform.homelab(homelab);
+        }
         if let Some(device) = outputs.rgb_retry {
             self.platform.rgb_retry(device.as_deref());
         }
@@ -380,7 +389,7 @@ pub fn watch_config(files: &[PathBuf], controller: Sender<ControlEvent>) -> Opti
 pub async fn route_request(request: FxRequest, controller: Sender<ControlEvent>) -> Reply {
     match request {
         FxRequest::Subscribe => Reply::Subscribe,
-        FxRequest::Ping => Reply::Response(Response::pong()),
+        FxRequest::Ping => Reply::Response(Response::pong(tessera_common::display_version())),
         other => {
             let (tx, rx) = oneshot::channel();
             if controller.send(ControlEvent::Request(other, tx)).is_err() {
@@ -575,10 +584,9 @@ mod tests {
         let Reply::Response(Response::Json { value }) = reply else { panic!("{reply:?}") };
         assert_eq!(value["wallpaper"]["monitors"][0]["wallpaper"], "plasma");
         assert!(matches!(runtime.block_on(route_request(FxRequest::Subscribe, tx.clone())), Reply::Subscribe));
-        assert!(matches!(
-            runtime.block_on(route_request(FxRequest::Ping, tx.clone())),
-            Reply::Response(Response::Pong { .. })
-        ));
+        let reply = runtime.block_on(route_request(FxRequest::Ping, tx.clone()));
+        let Reply::Response(Response::Pong { version, .. }) = reply else { panic!("{reply:?}") };
+        assert_eq!(version, tessera_common::display_version());
 
         tx.send(ControlEvent::Shutdown).unwrap();
         handle.join().unwrap();

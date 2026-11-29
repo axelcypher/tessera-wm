@@ -1210,7 +1210,7 @@ impl<P: Platform> Manager<P> {
 
     fn on_ipc(&mut self, call: IpcCall) {
         let response = match call.request {
-            Request::Ping => Response::pong(),
+            Request::Ping => Response::pong(tessera_common::display_version()),
             Request::State => Response::State { state: Box::new(self.wm.snapshot()) },
             Request::Query { what } => match self.wm.query(&what) {
                 Ok(text) => Response::Text { text },
@@ -1788,6 +1788,7 @@ impl<P: Platform> Manager<P> {
         s.interval_hours = self.config.update.interval_hours;
         s.locked = self.update_locked();
         s.elevated = self.platform.elevated();
+        s.build = tessera_common::build_number();
         s
     }
 
@@ -2031,7 +2032,7 @@ impl<P: Platform> Manager<P> {
 
     fn sync_tray(&mut self) {
         let paused = self.wm.is_paused();
-        let mut tooltip = format!("Tessera {}", env!("CARGO_PKG_VERSION"));
+        let mut tooltip = format!("Tessera {}", tessera_common::display_version());
         if paused {
             tooltip.push_str(" (paused)");
         }

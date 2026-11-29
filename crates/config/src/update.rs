@@ -64,7 +64,8 @@ pub enum UpdateChannel {
     /// Releases only.
     #[default]
     Stable,
-    /// Releases and prereleases (release candidates, test builds).
+    /// Releases and release candidates (prereleases such as `0.3.0-rc.1`). Test builds are never
+    /// offered.
     Prerelease,
 }
 
@@ -87,7 +88,7 @@ pub struct UpdateConfig {
     /// this is off.
     pub enabled: bool,
     /// Which releases are offered: `stable` (releases only) or `prerelease` (also release
-    /// candidates and test builds).
+    /// candidates). Test builds are never offered.
     pub channel: UpdateChannel,
     /// Hours between checks (1 to 720).
     #[schemars(range(min = 1, max = 720))]
@@ -430,6 +431,9 @@ pub enum UpdateActivity {
 pub struct UpdateStatus {
     /// The running version.
     pub current: String,
+    /// The build number of the running version (the fourth field of its file version, which
+    /// tells test builds of one version apart); `None` for a local build.
+    pub build: Option<u16>,
     /// `[update] enabled`.
     pub enabled: bool,
     /// The machine policy sets `[update] enabled`.
@@ -472,9 +476,32 @@ pub struct UpdateStatus {
     pub token: bool,
 }
 
+impl UpdateStatus {
+    /// The running version as shown to people: [`current`](Self::current) and, for a numbered
+    /// build, its build number (`0.6.0 (build 25)`).
+    #[must_use]
+    pub fn installed(&self) -> String {
+        match self.build {
+            Some(b) => format!("{} (build {b})", self.current),
+            None => self.current.clone(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_installed_version_names_the_build() {
+        let mut s = UpdateStatus { current: "0.6.0".into(), ..UpdateStatus::default() };
+        assert_eq!(s.installed(), "0.6.0");
+        s.build = Some(25);
+        assert_eq!(s.installed(), "0.6.0 (build 25)");
+        // An older client (or daemon) without the field reads it as none.
+        let old: UpdateStatus = serde_json::from_str(r#"{"current":"0.6.0"}"#).unwrap_or_default();
+        assert_eq!((old.current.as_str(), old.build), ("0.6.0", None));
+    }
 
     fn v(t: &str) -> Version {
         match Version::parse(t) {

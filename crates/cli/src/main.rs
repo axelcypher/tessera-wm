@@ -42,7 +42,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Debug, Parser)]
 #[command(
     name = "tesserac",
-    version = env!("CARGO_PKG_VERSION"),
+    version = tessera_common::display_version(),
     about = "Control the Tessera tiling window manager",
     long_about = "Control the Tessera tiling window manager.\n\nAny window manager command can be given directly, e.g.\n  tesserac focus left\n  tesserac move-to-workspace 2\n\nRun `tesserac commands` for the full list.\n\nExit codes: 0 success, 1 error, 2 usage error, 3 Tessera is not running.",
     allow_external_subcommands = true,
@@ -607,10 +607,10 @@ fn cmd_update_check() -> Result<()> {
                 Some(r) => outln!(
                     "Tessera {} is available (installed: {}): {}\ninstall it with `tesserac update install`",
                     r.version,
-                    status.current,
+                    status.installed(),
                     r.page
                 ),
-                None => outln!("Tessera {} is up to date ({} channel)", status.current, status.channel),
+                None => outln!("Tessera {} is up to date ({} channel)", status.installed(), status.channel),
             }
             return Ok(());
         }
@@ -654,7 +654,7 @@ fn cmd_update_install(yes: bool) -> Result<()> {
         );
     }
     if !yes {
-        errln!("{} is available (installed: {}).", release.name, status.current);
+        errln!("{} is available (installed: {}).", release.name, status.installed());
         if !release.notes.is_empty() {
             errln!("\n{}\n", release.notes);
         }

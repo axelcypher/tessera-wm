@@ -27,10 +27,17 @@ brauchen keine Abnahme.
 
 - **Release-Kanal:** `main` ist der Standard-Branch und der Release-Kanal (seit 15.10.2026; der
   frühere Branch `claude/windows-window-manager-multimonitor-c4z0gh` wird nicht mehr genutzt).
-  Releases entstehen durch ein Versions-Tag auf `main`.
-- **Entwicklung:** auf dem Branch `dev`. Nichts direkt in den Release-Kanal pushen.
-- **Übernahme:** Erst wenn der Review bestanden ist, wird ein Pull Request von `dev` in den
-  Release-Kanal geöffnet. Gemergt wird er vom Auftraggeber.
+  Jeder Stand von `main` ist ein Release mit Tag `vX.Y.Z`; `main` bekommt Änderungen nur per
+  Release-PR von `dev`, gemergt als Merge-Commit.
+- **Entwicklung:** auf dem Branch `dev`. Alle Feature-, Fix- und Dependabot-PRs gehen nach `dev`.
+  Nichts direkt auf `main` oder `dev` pushen. Jeder Push auf `dev` baut einen Testbuild (Version
+  unverändert, Buildnummer N = Zahl der Commits; auf helen im Buildordner
+  `F:\Repositories\Builds`).
+- **Übernahme:** Gemergt wird nach bestandenem Review und grüner CI (Automerge). Den Release-PR
+  `dev` → `main` öffnet und merged **Claude** nach der Release-Regel in
+  [`docs/releasing.md`](docs/releasing.md#when-to-release) (wann ein Release fällig ist, welche
+  Version, Ablauf), nicht mehr der Auftraggeber. Der Push auf `main` setzt das Tag und
+  veröffentlicht das Release automatisch.
 - **Links auf Dateien im Repository** nutzen `HEAD` statt eines Branch-Namens, z. B.
   `https://raw.githubusercontent.com/axelcypher/windowmanager/HEAD/schema/tessera.schema.json`.
 

@@ -163,3 +163,12 @@ fn bar_reference_shows_the_defaults() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// The reference names the limit of `[[wallpaper.widgets]]` as the check applies it (P9v13-N7).
+#[test]
+fn wallpaper_widgets_reference_names_the_limit() {
+    let doc = doc();
+    let widgets = part(&doc, "### [[wallpaper.widgets]]", "### [[wallpaper.schedule]]");
+    let limit = format!("(at most {})", tessera_config::widget::MAX_WIDGETS);
+    assert!(widgets.contains(&limit), "the reference should say {limit}");
+}

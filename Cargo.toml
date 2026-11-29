@@ -11,6 +11,7 @@ members = [
     "crates/fx",
     "crates/rgb",
     "crates/lyrics",
+    "crates/homelab",
     "crates/settings",
     "crates/build",
 ]
@@ -25,6 +26,7 @@ default-members = [
     "crates/fx",
     "crates/rgb",
     "crates/lyrics",
+    "crates/homelab",
     "crates/settings",
     "crates/build",
 ]
@@ -47,6 +49,7 @@ tessera-ipc = { path = "crates/ipc" }
 tessera-common = { path = "crates/common" }
 tessera-rgb = { path = "crates/rgb" }
 tessera-lyrics = { path = "crates/lyrics" }
+tessera-homelab = { path = "crates/homelab" }
 tessera-build = { path = "crates/build" }
 
 serde = { version = "1.0", features = ["derive"] }

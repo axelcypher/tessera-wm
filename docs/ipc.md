@@ -155,7 +155,9 @@ properties it would have to look at as well (see `[community_rules]` in
 `idle`, `checking`, `asking` (the tray's dialog is open), `downloading` (`downloaded` and
 `total` in bytes) or `installing` (the installer runs and closes Tessera). `available` is the
 newest release of the channel that is newer than `current`, `null` when there is none (or no
-check succeeded yet). `checks` counts the checks finished since Tessera started: after
+check succeeded yet). `build` is the build number of the running version (the fourth field of
+its file version, which tells test builds of one version apart), `null` for a local build;
+clients show `current (build N)`. `checks` counts the checks finished since Tessera started: after
 `check-for-update`, a client waits until it grows and `activity` is no longer `checking`, then
 reads `last_error` (a check that was already running when it asked finishes first). After
 `install-update` it waits until `installs` (requests carried out, also refused or cancelled
@@ -166,7 +168,7 @@ ones) grows, or `activity` is `installing`, and reads `install_error`. `installa
 are the API addresses the files are downloaded from:
 
 ```json
-{"status":"json","value":{"current":"0.2.0","enabled":true,"locked":false,"channel":"stable",
+{"status":"json","value":{"current":"0.2.0","build":57,"enabled":true,"locked":false,"channel":"stable",
  "interval_hours":6,"activity":"idle","available":{"version":"0.2.1","tag":"v0.2.1",
  "name":"Tessera 0.2.1","notes":"## Fixed\n…","page":"https://github.com/axelcypher/tessera-wm/releases/tag/v0.2.1",
  "published_at":"2026-11-20T10:00:00Z","prerelease":false,"installer":"Tessera-0.2.1-windows-x64.msi",
@@ -275,7 +277,7 @@ Every response has a `status`:
 | `state` | `state`: the complete window manager state (below) |
 | `text` | `text` |
 | `json` | `value` (any JSON) |
-| `pong` | `version` (of the answering process), `protocol` (currently `1`) |
+| `pong` | `version` (of the answering process, with the build number of a numbered build: `0.2.0 (build 57)`), `protocol` (currently `1`) |
 
 ## The state
 
