@@ -3448,7 +3448,7 @@
           "const": "stable"
         },
         {
-          "description": "Releases and prereleases (release candidates, test builds).",
+          "description": "Releases and release candidates (prereleases such as `0.3.0-rc.1`). Test builds are never\noffered.",
           "type": "string",
           "const": "prerelease"
         }
@@ -3459,7 +3459,7 @@
       "type": "object",
       "properties": {
         "channel": {
-          "description": "Which releases are offered: `stable` (releases only) or `prerelease` (also release\ncandidates and test builds).",
+          "description": "Which releases are offered: `stable` (releases only) or `prerelease` (also release\ncandidates). Test builds are never offered.",
           "$ref": "#/$defs/UpdateChannel",
           "default": "stable"
         },

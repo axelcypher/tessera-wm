@@ -90,6 +90,7 @@ abgelegt und begründet die vergebene Note.
 | 7 – Doku, CI, Release und Paketierung (Nachprüfung: P7v4-N1/N2) | 5 | 9.2 | **bestanden** | [phase-7-attempt-5.md](phase-7-attempt-5.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Buildnummer in der angezeigten Version) | 6 | 8.9 | **bestanden** | [phase-7-attempt-6.md](phase-7-attempt-6.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachprüfung: P7v6-N1 bis N3) | 7 | 9.0 | **bestanden** | [phase-7-attempt-7.md](phase-7-attempt-7.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachtrag: Release-Ablauf dev → main, Testbuilds, automatische Releases) | 8 | 8.7 | **bestanden** | [phase-7-attempt-8.md](phase-7-attempt-8.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
 | 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
@@ -149,6 +150,12 @@ abgelegt und begründet die vergebene Note.
 
 ## Offene Punkte (Stand 28.11.2026)
 
+- **Phase 7, Nachtrag Release-Ablauf (Versuch 8, bestanden):** P7v8-M1 (Updater-Texte versprachen
+  Testbuilds im Kanal `prerelease`) und P7v8-N1 (`<run number>` in der Versionstabelle) sind im selben PR
+  als Textkorrektur behoben. Offen (Niedrig): P7v8-N2 (Attestierung mit `--source-ref refs/tags/…` passt
+  nicht zu automatischen Releases aus `main`), P7v8-N3 (nach Abbruch von `publish` und „Re-run all jobs“
+  fehlt das Release), P7v8-N4 (Testbuild von Hand kann einen `dev`-Testbuild im Buildordner
+  überschreiben), P7v8-N5 (kein regulärer Test für `.github/scripts/release.sh`).
 - **Phase 9, Nachtrag Homelab-Statuskacheln (Versuche 13/14):** Sieben Kacheln (`kubernetes`,
   `glances`, `crontab-ui`, `backup-ui`, `gatus`, `argocd`, `komodo`) als freie Wallpaper-Widgets,
   mit 8.4 nicht bestanden. Danach behoben: P9v13-N1 (mittel: `source_error` nannte die Adresse;

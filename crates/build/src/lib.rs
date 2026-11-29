@@ -15,9 +15,9 @@
 //! | `FileVersion` | `major.minor.patch.build` (numeric, also the binary `FILEVERSION`) |
 //! | `OriginalFilename`, `InternalName` | the file name of the program |
 //!
-//! `build` is the environment variable `TESSERA_BUILD_NUMBER` (the release workflow passes its
-//! run number, which is also the fourth field of the MSI version), otherwise 0. A prerelease
-//! (`0.2.0-rc.1`) has the `VS_FF_PRERELEASE` flag.
+//! `build` is the environment variable `TESSERA_BUILD_NUMBER` (the workflows pass the build
+//! number, the commit count of docs/releasing.md, which is also the fourth field of the MSI
+//! version), otherwise 0. A prerelease (`0.2.0-rc.1`) has the `VS_FF_PRERELEASE` flag.
 //!
 //! The resource script is written here and compiled with `rc.exe` of the Windows SDK (MSVC
 //! targets; the MSVC toolchain needs the SDK anyway) or `windres` (GNU targets); the result is
@@ -52,8 +52,8 @@ pub const RC_VAR: &str = "TESSERA_RC";
 const VS_FF_PRERELEASE: u32 = 0x2;
 
 /// The four numeric fields of a Windows file version: `major.minor.patch` of the Cargo version
-/// (`0.2.0-rc.1` → 0, 2, 0) and the build number (`None`: 0; larger numbers wrap at 65536, as
-/// the MSI version of the release workflow does).
+/// (`0.2.0-rc.1` → 0, 2, 0) and the build number (`None`: 0; larger numbers wrap at 65536; the
+/// workflows refuse such numbers before they build).
 ///
 /// # Errors
 ///
@@ -367,7 +367,7 @@ mod tests {
         assert_eq!(file_version("0.2.0-rc.1", Some("57")), Ok([0, 2, 0, 57]));
         assert_eq!(file_version("1.2.3+meta", Some(" 4 ")), Ok([1, 2, 3, 4]));
         assert_eq!(file_version("1.2.3", Some("")), Ok([1, 2, 3, 0]));
-        // As the MSI version of the release workflow (run number % 65536).
+        // Wraps at 65536 (the workflows refuse such build numbers before they build).
         assert_eq!(file_version("1.2.3", Some("65537")), Ok([1, 2, 3, 1]));
         assert_eq!(dotted([0, 2, 0, 57]), "0.2.0.57");
     }
