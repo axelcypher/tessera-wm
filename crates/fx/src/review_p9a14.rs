@@ -84,7 +84,7 @@ impl Fetch for Down {
 struct Plain;
 
 impl Secrets for Plain {
-    fn read(&self, _: &tessera_config::secret::SecretRef) -> Result<String, String> {
+    fn read(&self, _: &tessera_config::secret::SecretRef) -> Result<String, tessera_homelab::SecretError> {
         Ok("s3cr3t".into())
     }
 }

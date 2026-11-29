@@ -166,6 +166,7 @@ impl Dir {
             community_cache: self.0.join("community-rules.json"),
             community_updates: false,
             updates: None,
+            credential_list: None,
         }
     }
 

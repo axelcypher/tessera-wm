@@ -4,6 +4,7 @@
 //! |------|-------------------|----------|
 //! | User configuration | `%USERPROFILE%\.config\tessera\tessera.toml` | `TESSERA_CONFIG_HOME` |
 //! | Logs, session, state, community rules cache | `%LOCALAPPDATA%\Tessera` | `TESSERA_DATA_HOME` |
+//! | App list of the credentials (for Castellan) | `%LOCALAPPDATA%\Latinum\credentials\tessera.json` | none |
 //! | Machine defaults / policy | `C:\ProgramData\Tessera\{defaults,policy}.toml` | none in release builds |
 //!
 //! The machine directory is resolved with `SHGetKnownFolderPath(FOLDERID_ProgramData)` and never
@@ -103,6 +104,18 @@ pub fn quicksave_file() -> PathBuf {
 #[must_use]
 pub fn recovery_file() -> PathBuf {
     data_dir().join("recovery.json")
+}
+
+/// Tessera's app list for Castellan: `%LOCALAPPDATA%\Latinum\credentials\tessera.json`, the
+/// entries of the Credential Manager Tessera reads (see [`crate::credentials`]). The folder is
+/// shared by the Latinum applications and per user, like the Credential Manager. `None` where
+/// there is no such folder (other platforms, a missing `LOCALAPPDATA`): nothing is written.
+#[must_use]
+pub fn credential_list_file() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    env_path("LOCALAPPDATA").map(|p| p.join("Latinum").join("credentials").join(crate::credentials::APP_LIST_FILE))
 }
 
 /// The development override of the machine directory (`TESSERA_MACHINE_HOME`).

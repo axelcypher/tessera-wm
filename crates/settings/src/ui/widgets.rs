@@ -59,6 +59,11 @@ pub(crate) enum Action {
     Open(super::pages::Page, Option<KeyPath>),
     /// Change the sign-in entry (takes effect at once; not part of the file).
     Autostart(crate::autostart::Request),
+    /// Look up the entries of the area "Credentials" again.
+    CheckCredentials,
+    /// Store a value for an entry of the area "Credentials" (the worker checks the name against
+    /// the app list of the saved file).
+    StoreCredential { target: String, value: crate::credentials::SecretValue },
 }
 
 /// What is known about the running system.
@@ -96,6 +101,10 @@ pub(crate) struct Live {
     /// The daemon's status of the automatic updates.
     pub update: Option<tessera_config::update::UpdateStatus>,
     pub update_error: Option<String>,
+    /// The entries of the area "Credentials" with their state (`None` until looked up).
+    pub credentials: Option<Vec<crate::credentials::Row>>,
+    /// The entries are being looked up.
+    pub credentials_pending: bool,
 }
 
 impl Live {
@@ -205,6 +214,8 @@ pub(crate) struct UiState {
     pub actions: Vec<Action>,
     /// The version whose installation is being confirmed (the dialog of the Updates section).
     pub update_confirm: Option<String>,
+    /// The dialog "Store value…" of the area "Credentials".
+    pub credential_input: Option<super::credentials_page::CredentialInput>,
     /// The key combination typed or recorded for a new binding mode (its name is in
     /// `new_keys` under `hotkeys.modes`).
     pub new_mode_keys: String,

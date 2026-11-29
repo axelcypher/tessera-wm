@@ -9,6 +9,7 @@
 use std::ffi::c_void;
 
 use tessera_config::secret::SecretRef;
+use windows::Win32::Foundation::ERROR_NOT_FOUND;
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Networking::WinHttp::{
     ERROR_WINHTTP_CANNOT_CONNECT, ERROR_WINHTTP_CONNECTION_ERROR, ERROR_WINHTTP_NAME_NOT_RESOLVED,
@@ -24,7 +25,9 @@ use windows::Win32::Networking::WinHttp::{
 use windows::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW};
 use windows::core::{PCWSTR, w};
 
-use crate::fetch::{Fetch, FetchError, HttpRequest, HttpResponse, Method, Secrets, Target, decode_credential};
+use crate::fetch::{
+    Fetch, FetchError, HttpRequest, HttpResponse, Method, SecretError, Secrets, Target, Unusable, credential_value,
+};
 use crate::view::Lang;
 
 /// Timeouts of name resolution, connecting, sending and receiving (milliseconds).
@@ -251,31 +254,39 @@ fn read_body(request: &Handle) -> Result<Vec<u8>, FetchError> {
     }
 }
 
-/// Secrets from the Windows Credential Manager (`credman:`, generic credentials as `cmdkey`
-/// stores them) and from environment variables (`env:`).
+/// Secrets from the Windows Credential Manager (generic credentials as `cmdkey` and Castellan
+/// store them: `credman:` by their name, `vault:` references and standard entries by the name
+/// the shared rule gives their Vault field) and from environment variables (`env:`). Vault itself
+/// is never asked.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemSecrets;
 
 impl Secrets for SystemSecrets {
-    fn read(&self, reference: &SecretRef) -> Result<String, String> {
+    fn read(&self, reference: &SecretRef) -> Result<String, SecretError> {
         match reference {
+            SecretRef::Vault(source) => read_credential(&source.target()),
             SecretRef::CredMan(name) => read_credential(name),
             SecretRef::Env(name) => match std::env::var(name) {
                 Ok(value) if !value.is_empty() => Ok(value),
-                _ => Err(format!("the environment variable {name} is not set")),
+                _ => Err(SecretError::Missing(format!("the environment variable {name} is not set"))),
             },
-            SecretRef::Invalid(e) => Err(e.to_string()),
+            SecretRef::Invalid(e) => Err(SecretError::Unreadable(e.to_string())),
         }
     }
 }
 
-fn read_credential(name: &str) -> Result<String, String> {
+fn read_credential(name: &str) -> Result<String, SecretError> {
     let target = wide(name);
     let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
     // SAFETY: NUL-terminated target name; on success `credential` points to memory owned by the
     // system, freed with `CredFree` below.
     if let Err(e) = unsafe { CredReadW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None, &raw mut credential) } {
-        return Err(format!("no generic credential '{name}' in the Credential Manager ({})", e.message()));
+        let message = format!("no generic credential '{name}' in the Credential Manager ({})", e.message());
+        return Err(if e.code() == ERROR_NOT_FOUND.to_hresult() {
+            SecretError::Missing(message)
+        } else {
+            SecretError::Unreadable(message)
+        });
     }
     // SAFETY: `CredReadW` succeeded, so `credential` is valid until `CredFree`; the blob has
     // `CredentialBlobSize` bytes (or is null when empty) in memory allocated for this call, which
@@ -287,18 +298,18 @@ fn read_credential(name: &str) -> Result<String, String> {
         } else {
             std::slice::from_raw_parts_mut(c.CredentialBlob, c.CredentialBlobSize as usize)
         };
-        let text = decode_credential(blob);
+        let text = credential_value(blob);
         for b in blob.iter_mut() {
             std::ptr::write_volatile(b, 0);
         }
         CredFree(credential.cast_const().cast());
         text
     };
-    match text {
-        Some(text) if !text.trim().is_empty() => Ok(text),
-        Some(_) => Err(format!("the credential '{name}' is empty")),
-        None => Err(format!("the credential '{name}' is not text")),
-    }
+    // The rule shared with the settings' page: an empty value counts as missing.
+    text.map_err(|why| match why {
+        Unusable::Empty => SecretError::Missing(format!("the credential '{name}' is empty")),
+        Unusable::NotText => SecretError::Unreadable(format!("the credential '{name}' is not text")),
+    })
 }
 
 /// The language of Windows' user interface: German if its primary language is German.

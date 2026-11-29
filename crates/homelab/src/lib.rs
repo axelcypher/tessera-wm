@@ -16,8 +16,10 @@
 //!   store), the secret store (Windows Credential Manager and environment variables) and the
 //!   display language ([`system_lang`]).
 //!
-//! Secrets never reach the configuration (only `credman:`/`env:` references,
-//! [`tessera_config::secret`]), a log, an error message or the status.
+//! Secrets never reach the configuration (only references or the standard entries,
+//! [`tessera_config::secret`], [`tessera_config::credentials`]), a log, an error message or the
+//! status. They are read from the Windows Credential Manager and the environment, never from
+//! Vault.
 
 pub mod data;
 pub mod fetch;
@@ -28,8 +30,16 @@ pub mod view;
 #[cfg(windows)]
 mod win;
 
+#[cfg(test)]
+mod review_p9a18;
+#[cfg(test)]
+mod review_p9a19;
+
 pub use data::TileData;
-pub use fetch::{Fetch, Secrets, Target, TileError, TileQuery, decode_credential, fetch_tile};
+pub use fetch::{
+    Fetch, SecretError, Secrets, Target, TileError, TileQuery, Unusable, credential_state, credential_value,
+    decode_credential, fetch_tile,
+};
 pub use source::{TileResult, TileSink, TileThread};
 pub use tile::{sample, tile_body, tile_layout, tile_layout_in};
 pub use view::{Lang, TileView};

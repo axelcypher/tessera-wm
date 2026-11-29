@@ -37,6 +37,7 @@ fn draw(page: Page, ui: &mut Ui, ctx: &mut Ctx<'_>, autostart: &crate::autostart
         Page::DeviceLayout => fx::device_layout(ui, ctx),
         Page::Daemon => pages::daemon(ui, ctx, None, autostart),
         Page::Updates => updates::page(ui, ctx),
+        Page::Credentials => crate::ui::credentials_page::page(ui, ctx),
         Page::Other => pages::other(ui, ctx),
         Page::All => pages::all(ui, ctx),
         Page::Advanced => {}

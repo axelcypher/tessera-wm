@@ -8,7 +8,9 @@
 
 use eframe::egui::{self, RichText, Ui};
 use tessera_config::community::{format_time, relative_time};
-use tessera_config::update::{CREDENTIAL, CREDENTIAL_COMMAND, ReleaseInfo, UpdateActivity, UpdateStatus};
+use tessera_config::update::{
+    CREDENTIAL, CREDENTIAL_COMMAND, CREDENTIAL_SOURCE, ReleaseInfo, UpdateActivity, UpdateStatus,
+};
 
 use super::widgets::{self, Action, Ctx};
 use crate::keypath::KeyPath;
@@ -67,8 +69,10 @@ pub(crate) fn access_line(s: &UpdateStatus) -> Option<(String, bool)> {
     } else {
         (
             format!(
-                "No token in the credential manager: Tessera's repository is private, so GitHub shows its releases \
-                 only with a token with read access. Store it with {CREDENTIAL_COMMAND} (it asks for the token)."
+                "No token in the credential manager ({CREDENTIAL}): Tessera's repository is private, so GitHub shows \
+                 its releases only with a token with read access. Castellan creates the entry from Vault \
+                 ({CREDENTIAL_SOURCE}); you can also store it under Credentials or with {CREDENTIAL_COMMAND} (it asks \
+                 for the token)."
             ),
             true,
         )
@@ -348,7 +352,8 @@ mod tests {
         assert_eq!(access_line(&s), None, "before the first check");
         s.last_error = Some("status 404".into());
         let Some((line, true)) = access_line(&s) else { panic!("the token is missing") };
-        assert!(line.contains("cmdkey /generic:latinum/github/releases"), "{line}");
+        assert!(line.contains("cmdkey /generic:latinum/github/releases /user:latinum"), "{line}");
+        assert!(line.contains("apps/extern/github/latinum-releases-read#TOKEN"), "{line}");
         s.token = true;
         assert!(access_line(&s).is_some_and(|(l, missing)| !missing && l.contains(CREDENTIAL)));
     }

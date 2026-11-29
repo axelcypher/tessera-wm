@@ -55,7 +55,7 @@ impl Fetch for DownTransport {
 struct NoSecrets;
 
 impl Secrets for NoSecrets {
-    fn read(&self, _: &tessera_config::secret::SecretRef) -> Result<String, String> {
+    fn read(&self, _: &tessera_config::secret::SecretRef) -> Result<String, tessera_homelab::SecretError> {
         Ok("s3cr3t".into())
     }
 }

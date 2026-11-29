@@ -30,6 +30,7 @@ pub const PAGE_DEVICES: &str = "Devices";
 pub const PAGE_DEVICE_LAYOUT: &str = "Device layout";
 pub const PAGE_DAEMON: &str = "Tessera";
 pub const PAGE_UPDATES: &str = "Updates";
+pub const PAGE_CREDENTIALS: &str = "Credentials";
 pub const PAGE_OTHER: &str = "Other settings";
 pub const PAGE_ALL: &str = "All settings";
 pub const PAGE_ADVANCED: &str = "Text editor";

@@ -5,10 +5,17 @@
 //! here is tested without a network; on Windows they are WinHTTP and the Credential Manager
 //! (`crate::win`). Secrets are read for every fetch and dropped right after it; they never
 //! appear in an error, a log or the `Debug` output of a request.
+//!
+//! Which credentials a tile sends is decided by [`tessera_config::credentials::tile_auth`]: the
+//! references written in the file, else the standard entries of its kind. A missing standard
+//! entry of a system that answers without credentials (`gatus`, `backup-ui`, `crontab-ui`) leaves
+//! the request without them; one of a system that needs them (`kubernetes`, `argocd`, `komodo`)
+//! is an error that names the entry and where Castellan takes it from.
 
 use std::fmt;
 
-use tessera_config::secret::SecretRef;
+use tessera_config::credentials::{Authorization, BasicUser, Credential, TileAuth, missing_entry_text};
+use tessera_config::secret::{SecretRef, VaultSource};
 use tessera_config::widget::{WallpaperWidget, WidgetKind};
 
 use crate::data::{self, ParseError, TileData};
@@ -21,16 +28,8 @@ pub struct TileQuery {
     pub kind: WidgetKind,
     /// Its address, without a trailing `/`.
     pub url: String,
-    /// Bearer token.
-    pub token: Option<SecretRef>,
-    /// User of basic authentication.
-    pub username: String,
-    /// Password of basic authentication.
-    pub password: Option<SecretRef>,
-    /// Komodo's API key.
-    pub api_key: Option<SecretRef>,
-    /// Komodo's API secret.
-    pub api_secret: Option<SecretRef>,
+    /// The credentials it sends, with the standards of its kind applied.
+    pub auth: TileAuth,
     /// Kubernetes: ask Longhorn as well.
     pub longhorn: bool,
     /// Glances: the disks to show.
@@ -53,11 +52,7 @@ impl TileQuery {
         Some(Self {
             kind: w.kind,
             url: w.url.trim().trim_end_matches('/').to_owned(),
-            token: w.token.clone(),
-            username: w.username.trim().to_owned(),
-            password: w.password.clone(),
-            api_key: w.api_key.clone(),
-            api_secret: w.api_secret.clone(),
+            auth: tessera_config::credentials::tile_auth(w),
             longhorn: w.kind == WidgetKind::Kubernetes && w.longhorn,
             mounts: if w.kind == WidgetKind::Glances {
                 w.mounts.iter().map(|m| m.trim().to_owned()).collect()
@@ -190,18 +185,38 @@ pub trait Fetch: Send + Sync {
     fn fetch(&self, request: &HttpRequest) -> Result<HttpResponse, FetchError>;
 }
 
-/// Reads secrets (the Credential Manager and the environment on Windows; a fake in tests).
+/// Why a secret cannot be read; the message names the reference, never a secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretError {
+    /// There is no such entry or variable, or it is empty.
+    Missing(String),
+    /// It exists but cannot be used (not text, an error of the store).
+    Unreadable(String),
+}
+
+impl fmt::Display for SecretError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing(m) | Self::Unreadable(m) => f.write_str(m),
+        }
+    }
+}
+
+/// Reads secrets (the Credential Manager and the environment on Windows; a fake in tests). A
+/// `vault:` reference and a standard entry are read from the Credential Manager entry named
+/// after the Vault field ([`VaultSource::target`]), never from Vault.
 pub trait Secrets: Send + Sync {
     /// The secret `reference` names.
     ///
     /// # Errors
     ///
-    /// It cannot be read; the message names the reference, never a secret.
-    fn read(&self, reference: &SecretRef) -> Result<String, String>;
+    /// It is missing or cannot be read, see [`SecretError`].
+    fn read(&self, reference: &SecretRef) -> Result<String, SecretError>;
 }
 
 /// The text of a stored credential: UTF-16LE as `cmdkey` and the Credential Manager store it,
-/// otherwise UTF-8; trailing NULs are dropped. `None` if it is neither.
+/// otherwise UTF-8; trailing NULs and a line break at the end are dropped. `None` if it is
+/// neither.
 #[must_use]
 pub fn decode_credential(blob: &[u8]) -> Option<String> {
     let utf16 = |blob: &[u8]| {
@@ -223,8 +238,45 @@ pub fn decode_credential(blob: &[u8]) -> Option<String> {
     } else {
         None
     }?;
-    text.truncate(text.trim_end_matches('\0').len());
+    text.truncate(text.trim_end_matches('\0').trim_end_matches(['\r', '\n']).len());
     Some(text)
+}
+
+/// Why a stored credential holds no value the tiles can send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Unusable {
+    /// Empty, or nothing but white space and line endings: the entry counts as missing.
+    Empty,
+    /// Neither UTF-16LE nor UTF-8.
+    NotText,
+}
+
+/// The value of a stored credential ([`decode_credential`]) unless it is [`Unusable`]. This is the
+/// one rule of the tiles, which send the value, and of the settings' page System › Credentials,
+/// which shows *Present* only for a value the tiles would send: an empty value counts as
+/// missing on both.
+///
+/// # Errors
+///
+/// The value is empty or not text, see [`Unusable`].
+pub fn credential_value(blob: &[u8]) -> Result<String, Unusable> {
+    match decode_credential(blob) {
+        Some(text) if !text.trim().is_empty() => Ok(text),
+        Some(mut text) => {
+            wipe(&mut text);
+            Err(Unusable::Empty)
+        }
+        None => Err(Unusable::NotText),
+    }
+}
+
+/// [`credential_value`] when only the state matters: the decoded value is overwritten at once.
+///
+/// # Errors
+///
+/// The value is empty or not text, see [`Unusable`].
+pub fn credential_state(blob: &[u8]) -> Result<(), Unusable> {
+    credential_value(blob).map(|mut text| wipe(&mut text))
 }
 
 /// What went wrong with a tile.
@@ -251,17 +303,31 @@ pub struct TileError {
     pub kind: ErrorKind,
     /// The details for the status and the log (no secrets).
     pub detail: String,
+    /// The Vault field whose Credential Manager entry is missing ([`ErrorKind::Credential`] of a
+    /// standard entry or a `vault:` reference).
+    pub entry: Option<VaultSource>,
 }
 
 impl TileError {
     fn new(kind: ErrorKind, detail: impl Into<String>) -> Self {
-        Self { kind, detail: detail.into() }
+        Self { kind, detail: detail.into(), entry: None }
+    }
+
+    /// A missing entry of the shared rule: the detail is the uniform text of the Latinum
+    /// applications (in English, like all of the status), the tile names the entry in its own
+    /// language ([`Self::reason`]).
+    fn missing(source: &VaultSource) -> Self {
+        Self { kind: ErrorKind::Credential, detail: missing_entry_text(source), entry: Some(source.clone()) }
     }
 
     /// The short reason a tile shows below `Error`.
     #[must_use]
     pub fn reason(&self, lang: Lang) -> String {
         let de = lang == Lang::De;
+        if let Some(source) = &self.entry {
+            let entry = source.target();
+            return if de { format!("Eintrag „{entry}“ fehlt") } else { format!("entry \"{entry}\" missing") };
+        }
         match self.kind {
             ErrorKind::Unreachable => if de { "keine Antwort" } else { "no answer" }.to_owned(),
             ErrorKind::Certificate => if de { "Zertifikat abgelehnt" } else { "certificate refused" }.to_owned(),
@@ -304,31 +370,61 @@ pub fn base64(input: &[u8]) -> String {
     out
 }
 
-fn secret(secrets: &dyn Secrets, r: &SecretRef, key: &str) -> Result<SecretText, TileError> {
-    secrets.read(r).map(SecretText).map_err(|e| TileError::new(ErrorKind::Credential, format!("{key}: {e}")))
+/// Reads the credential `c` of a tile with `auth`: `None` when it is a standard entry that may
+/// be missing and is (the request goes without it).
+fn secret(secrets: &dyn Secrets, auth: &TileAuth, c: &Credential) -> Result<Option<SecretText>, TileError> {
+    match secrets.read(&c.reference) {
+        Ok(value) => Ok(Some(SecretText(value))),
+        Err(SecretError::Missing(e)) if auth.may_skip(c) => {
+            tracing::debug!(key = c.key, "no standard entry, asking without it: {e}");
+            Ok(None)
+        }
+        Err(SecretError::Missing(e)) => match c.source() {
+            Some(source) => Err(TileError::missing(source)),
+            None => Err(TileError::new(ErrorKind::Credential, format!("{}: {e}", c.key))),
+        },
+        Err(SecretError::Unreadable(e)) => Err(TileError::new(ErrorKind::Credential, format!("{}: {e}", c.key))),
+    }
 }
 
 /// The headers that authenticate requests to this system.
 fn auth_headers(q: &TileQuery, secrets: &dyn Secrets) -> Result<Headers, TileError> {
     let mut headers = Headers(Vec::new());
     headers.push("Accept", &["application/json"]);
-    if let Some(token) = &q.token {
-        let t = secret(secrets, token, "token")?;
-        headers.push("Authorization", &["Bearer ", t.0.trim()]);
-    } else if let Some(password) = &q.password
-        && !q.username.is_empty()
-    {
-        let p = secret(secrets, password, "password")?;
-        let pair = SecretText([q.username.as_str(), ":", &p.0].concat());
-        let encoded = SecretText(base64(pair.0.as_bytes()));
-        headers.push("Authorization", &["Basic ", &encoded.0]);
+    let auth = &q.auth;
+    match &auth.authorization {
+        Authorization::None => {}
+        Authorization::Bearer(token) => {
+            if let Some(t) = secret(secrets, auth, token)? {
+                headers.push("Authorization", &["Bearer ", t.0.trim()]);
+            }
+        }
+        Authorization::Basic { user, password } => {
+            let user = match user {
+                BasicUser::Name(name) => Some(SecretText(name.clone())),
+                BasicUser::Entry(c) => secret(secrets, auth, c)?,
+            };
+            // Both are needed: missing optional standards (both halves empty) leave basic
+            // authentication out; with one half written, the other is required
+            // (`TileAuth::may_skip`), so `secret` names its entry instead.
+            if let Some(user) = user
+                && let Some(p) = secret(secrets, auth, password)?
+            {
+                let pair = SecretText([user.0.as_str(), ":", &p.0].concat());
+                let encoded = SecretText(base64(pair.0.as_bytes()));
+                headers.push("Authorization", &["Basic ", &encoded.0]);
+            }
+        }
+    }
+    if let Some((key, value)) = &auth.api_keys {
+        let key = secret(secrets, auth, key)?;
+        let value = secret(secrets, auth, value)?;
+        if let (Some(key), Some(value)) = (key, value) {
+            headers.push("X-Api-Key", &[key.0.trim()]);
+            headers.push("X-Api-Secret", &[value.0.trim()]);
+        }
     }
     if q.kind == WidgetKind::Komodo {
-        let missing = || TileError::new(ErrorKind::Credential, "komodo needs api_key and api_secret");
-        let key = secret(secrets, q.api_key.as_ref().ok_or_else(missing)?, "api_key")?;
-        let value = secret(secrets, q.api_secret.as_ref().ok_or_else(missing)?, "api_secret")?;
-        headers.push("X-Api-Key", &[key.0.trim()]);
-        headers.push("X-Api-Secret", &[value.0.trim()]);
         headers.push("Content-Type", &["application/json"]);
     }
     Ok(headers)
@@ -498,15 +594,32 @@ pub(crate) mod tests {
         }
     }
 
+    /// Every entry exists (its value names it), except those named `missing` or with `missing`
+    /// in their Vault path.
     pub(crate) struct FakeSecrets;
 
     impl Secrets for FakeSecrets {
-        fn read(&self, reference: &SecretRef) -> Result<String, String> {
+        fn read(&self, reference: &SecretRef) -> Result<String, SecretError> {
             match reference {
-                SecretRef::CredMan(name) if name == "missing" => Err(format!("no credential '{name}'")),
+                SecretRef::CredMan(name) if name == "missing" => {
+                    Err(SecretError::Missing(format!("no credential '{name}'")))
+                }
+                SecretRef::Vault(s) if s.path().contains("missing") => {
+                    Err(SecretError::Missing(format!("no credential '{}'", s.target())))
+                }
                 SecretRef::CredMan(name) | SecretRef::Env(name) => Ok(format!("secret-of-{name}")),
-                SecretRef::Invalid(e) => Err(e.to_string()),
+                SecretRef::Vault(s) => Ok(format!("secret-of-{}", s.target())),
+                SecretRef::Invalid(e) => Err(SecretError::Unreadable(e.to_string())),
             }
+        }
+    }
+
+    /// A Credential Manager without any entry (no Castellan, nothing stored by hand).
+    pub(crate) struct NoEntries;
+
+    impl Secrets for NoEntries {
+        fn read(&self, reference: &SecretRef) -> Result<String, SecretError> {
+            Err(SecretError::Missing(format!("no credential for {reference}")))
         }
     }
 
@@ -591,10 +704,23 @@ pub(crate) mod tests {
         let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
         assert_eq!(decode_credential(&utf16("geheim")).as_deref(), Some("geheim"));
         assert_eq!(decode_credential(&utf16("Grüße\0")).as_deref(), Some("Grüße"));
+        // A line break at the end is dropped (UTF-16LE or UTF-8).
+        assert_eq!(decode_credential(&utf16("token\r\n")).as_deref(), Some("token"));
+        assert_eq!(decode_credential(b"token\n").as_deref(), Some("token"));
         assert_eq!(decode_credential(&utf16("鍵")).as_deref(), Some("鍵"));
         assert_eq!(decode_credential(b"token-123").as_deref(), Some("token-123"));
         assert_eq!(decode_credential(b"").as_deref(), Some(""));
         assert_eq!(decode_credential(&[0xff, 0xfe, 0xfd]), None);
+        // The rule of the tiles and the settings' page: an empty value counts as missing.
+        assert_eq!(credential_value(&utf16("token\r\n")).as_deref(), Ok("token"));
+        let empties: [Vec<u8>; 7] =
+            [Vec::new(), b"\n".to_vec(), b"\r\n".to_vec(), b"  ".to_vec(), utf16("\r\n"), utf16(" \t "), utf16("\0")];
+        for empty in &empties {
+            assert_eq!(credential_value(empty), Err(Unusable::Empty), "{empty:?}");
+            assert_eq!(credential_state(empty), Err(Unusable::Empty), "{empty:?}");
+        }
+        assert_eq!(credential_state(&[0xff, 0xfe, 0xfd]), Err(Unusable::NotText));
+        assert_eq!(credential_state(&utf16("geheim")), Ok(()));
     }
 
     #[test]
@@ -634,9 +760,95 @@ pub(crate) mod tests {
         assert!(r.headers.contains(&("X-Api-Key", "secret-of-k".into())));
         assert!(r.headers.contains(&("X-Api-Secret", "secret-of-S".into())));
         assert!(!format!("{r:?}").contains("secret-of"), "secrets stay out of Debug");
-        // Without keys: a credential error, no request.
+        // Without keys in the file: the standard entries.
+        drop(seen);
         let q = query(WidgetKind::Komodo, |_| {});
-        assert_eq!(fetch_tile(&q, &FakeFetch::default(), &FakeSecrets).unwrap_err().kind, ErrorKind::Credential);
+        let fetch = FakeFetch::with(&[("https://sys.example.internal/read", 200, r#"{"total":2,"running":2}"#)]);
+        fetch_tile(&q, &fetch, &FakeSecrets).unwrap();
+        let headers = fetch.seen.lock().unwrap()[0].headers.clone();
+        assert!(headers.contains(&("X-Api-Key", "secret-of-apps/server/komodo/api-tessera/API_KEY".into())));
+        assert!(headers.contains(&("X-Api-Secret", "secret-of-apps/server/komodo/api-tessera/API_SECRET".into())));
+        // Missing: an error naming the first entry, no request.
+        let fetch = FakeFetch::default();
+        let e = fetch_tile(&q, &fetch, &NoEntries).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Credential);
+        assert_eq!(e.entry.map(|s| s.target()).as_deref(), Some("apps/server/komodo/api-tessera/API_KEY"));
+        assert!(fetch.seen.lock().unwrap().is_empty());
+    }
+
+    /// Systems that need credentials (`argocd`, `kubernetes`, `komodo`) name a missing standard
+    /// entry with the uniform text; the others ask without credentials, as before.
+    #[test]
+    fn a_missing_standard_entry_is_an_error_only_where_credentials_are_needed() {
+        let q = query(WidgetKind::ArgoCd, |_| {});
+        let url = format!("https://sys.example.internal{}", paths(&q)[0].0);
+        let fetch = FakeFetch::with(&[(&url, 200, r#"{"items":[]}"#)]);
+        fetch_tile(&q, &fetch, &FakeSecrets).unwrap();
+        let expected = ("Authorization", "Bearer secret-of-apps/server/argocd/api-tessera/TOKEN".to_owned());
+        assert!(fetch.seen.lock().unwrap()[0].headers.contains(&expected));
+        let e = fetch_tile(&q, &FakeFetch::default(), &NoEntries).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Credential);
+        assert_eq!(
+            e.detail,
+            "The entry \"apps/server/argocd/api-tessera/TOKEN\" is missing from the Windows Credential Manager. \
+             Castellan creates it from Vault (apps/server/argocd/api-tessera#TOKEN); without Castellan, store it by \
+             hand under Settings › Credentials."
+        );
+        assert_eq!(e.reason(Lang::De), "Eintrag „apps/server/argocd/api-tessera/TOKEN“ fehlt");
+        assert_eq!(e.reason(Lang::En), "entry \"apps/server/argocd/api-tessera/TOKEN\" missing");
+        // Kubernetes: the entry of its name.
+        let q = query(WidgetKind::Kubernetes, |w| w.name = "k3s".into());
+        let e = fetch_tile(&q, &FakeFetch::default(), &NoEntries).unwrap_err();
+        assert_eq!(e.entry.map(|s| s.target()).as_deref(), Some("apps/server/k3s/api-tessera/TOKEN"));
+
+        // gatus: the standard token if there is one, else no Authorization header and no error.
+        let q = query(WidgetKind::Gatus, |_| {});
+        let url = format!("https://sys.example.internal{}", paths(&q)[0].0);
+        let fetch = FakeFetch::with(&[(&url, 200, "[]")]);
+        fetch_tile(&q, &fetch, &FakeSecrets).unwrap();
+        fetch_tile(&q, &fetch, &NoEntries).unwrap();
+        let seen = fetch.seen.lock().unwrap();
+        assert!(
+            seen[0].headers.contains(&("Authorization", "Bearer secret-of-apps/server/gatus/api-tessera/TOKEN".into()))
+        );
+        assert!(!seen[1].headers.iter().any(|(k, _)| *k == "Authorization"), "{:?}", seen[1]);
+        drop(seen);
+
+        // backup-ui and crontab-ui: basic authentication from the standard entries, or none.
+        for kind in [WidgetKind::BackupUi, WidgetKind::CrontabUi] {
+            let q = query(kind, |_| {});
+            let url = format!("https://sys.example.internal{}", paths(&q)[0].0);
+            let body = if kind == WidgetKind::BackupUi { r#"{"ok":1}"# } else { "[]" };
+            let fetch = FakeFetch::with(&[(&url, 200, body)]);
+            fetch_tile(&q, &fetch, &FakeSecrets).unwrap();
+            fetch_tile(&q, &fetch, &NoEntries).unwrap();
+            let k = kind.as_str();
+            let pair = format!(
+                "secret-of-apps/server/{k}/api-tessera/USERNAME:secret-of-apps/server/{k}/api-tessera/PASSWORD"
+            );
+            let seen = fetch.seen.lock().unwrap();
+            assert!(seen[0].headers.contains(&("Authorization", format!("Basic {}", base64(pair.as_bytes())))));
+            assert!(!seen[1].headers.iter().any(|(k, _)| *k == "Authorization"));
+        }
+        // A user written in the file with the standard password.
+        let q = query(WidgetKind::BackupUi, |w| w.username = "backup".into());
+        let fetch = FakeFetch::with(&[("https://sys.example.internal/api/summary", 200, "{}")]);
+        fetch_tile(&q, &fetch, &FakeSecrets).unwrap();
+        let pair = "backup:secret-of-apps/server/backup-ui/api-tessera/PASSWORD";
+        assert!(
+            fetch.seen.lock().unwrap()[0]
+                .headers
+                .contains(&("Authorization", format!("Basic {}", base64(pair.as_bytes()))))
+        );
+
+        // A `vault:` reference written in the file is never optional.
+        let q = query(WidgetKind::Gatus, |w| {
+            w.token = Some(SecretRef::parse("vault:apps/server/missing/x#TOKEN").unwrap())
+        });
+        let e = fetch_tile(&q, &FakeFetch::default(), &FakeSecrets).unwrap_err();
+        assert_eq!(e.entry.map(|s| s.target()).as_deref(), Some("apps/server/missing/x/TOKEN"));
+        // Other errors are not about an entry.
+        assert_eq!(TileError::new(ErrorKind::Refused, "x").entry, None);
     }
 
     #[test]

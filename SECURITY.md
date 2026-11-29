@@ -29,6 +29,22 @@ example:
 * wallpaper or effect packages escaping their limits ([docs/wallpapers.md](docs/wallpapers.md));
 * vulnerabilities in the libraries Tessera ships (they are checked with `cargo deny` in CI).
 
+## Credentials
+
+The configuration never holds a secret. Status tiles and the updater read their credentials
+from the Windows Credential Manager of the signed-in user (or an environment variable named by
+`env:`); Tessera never asks Vault, never logs a value and never shows one. Which entries it
+reads is written to its app list for Castellan, `%LOCALAPPDATA%\Latinum\credentials\tessera.json`
+([docs/wallpapers.md](docs/wallpapers.md#widgets-homelab-status-tiles)).
+
+The app list is a request, not a permission. Anyone who can change it already runs as the same
+user, and can read that user's Credential Manager and `%LOCALAPPDATA%` directly: the list gives
+them nothing they did not have. What Castellan copies from Vault stays limited by the Vault
+policy of Castellan's role, which is the real boundary; a forged list can at most make Castellan
+copy a field that this policy already lets the user read. The list holds names and Vault paths
+only, never values. Settings stores a value by hand only under a name of the current list (the
+check is in the code that writes), as a generic credential of the user.
+
 ## Verifying releases
 
 How to check the checksums and the signature status of a download is described in

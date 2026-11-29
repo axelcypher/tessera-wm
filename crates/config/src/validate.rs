@@ -122,7 +122,32 @@ pub fn validate_with(cfg: &Config, check_files: bool) -> Vec<Diagnostic> {
     fx(&mut c, cfg);
     desktop_icons(&mut c, cfg);
     update(&mut c, cfg);
+    credential_conflicts(&mut c, cfg);
     c.out
+}
+
+/// Fields of status tiles whose Credential Manager entries differ only in case but come from
+/// different Vault fields, or that take the name of the update token's entry: an error at each
+/// field (none of them is read, see [`crate::credentials::Conflict`]).
+fn credential_conflicts(c: &mut Checker, cfg: &Config) {
+    for conflict in crate::credentials::conflicts(cfg) {
+        let message = if conflict.is_update_token() {
+            format!(
+                "the entry {} is the update token's; name another field in Vault",
+                crate::credentials::UPDATE_TOKEN_TARGET
+            )
+        } else {
+            format!(
+                "the Windows Credential Manager does not tell entry names apart that differ only in case: {} \
+                 would hold the values of {}; spell the paths the same way or choose different ones",
+                conflict.target,
+                conflict.sources().join(" and ")
+            )
+        };
+        for u in &conflict.uses {
+            c.error(u.path(), message.clone());
+        }
+    }
 }
 
 fn general(c: &mut Checker, cfg: &Config) {
@@ -1452,33 +1477,44 @@ fn status_tile(c: &mut Checker, base: &str, x: &crate::widget::WallpaperWidget) 
             c.error(format!("{base}.{key}"), e.to_string());
         }
     }
-    let sends_secret = secrets.iter().any(|(_, s)| s.is_some());
+    // Credentials written in the file, and the standard entries of systems that answer only with
+    // them (an optional standard entry may well be missing).
+    let auth = crate::credentials::tile_auth(x);
+    let sends_secret = auth.credentials().iter().any(|c| !auth.may_skip(c));
     if sends_secret && x.url.trim().to_ascii_lowercase().starts_with("http://") {
         c.warn(
             format!("{base}.url"),
             "http:// sends the credentials unencrypted; use https:// where the system offers it",
         );
     }
+    // A user or a password without the other: unless the kind's standard completes the pair.
+    let has_standard = |key: &str| crate::credentials::field_default(x.kind, key).is_some();
     match (x.username.trim().is_empty(), x.password.is_none()) {
-        (false, true) => c.warn(format!("{base}.username"), "basic authentication needs a password as well"),
-        (true, false) => c.warn(format!("{base}.password"), "basic authentication needs a username as well"),
+        (false, true) if !has_standard("password") => {
+            c.warn(format!("{base}.username"), "basic authentication needs a password as well");
+        }
+        (true, false) if !has_standard("username") => {
+            c.warn(format!("{base}.password"), "basic authentication needs a username as well");
+        }
         _ => {}
     }
-    match x.kind {
-        WidgetKind::Komodo => {
-            for (key, secret) in [("api_key", &x.api_key), ("api_secret", &x.api_secret)] {
-                if secret.is_none() {
-                    c.error(format!("{base}.{key}"), format!("komodo tiles need {key} = \"credman:<name>\""));
-                }
-            }
-        }
-        WidgetKind::Kubernetes | WidgetKind::ArgoCd if x.token.is_none() => {
-            c.warn(
-                format!("{base}.token"),
-                format!("{kind} answers only with a token of a read-only account: token = \"credman:<name>\""),
-            );
-        }
-        _ => {}
+    if x.kind == WidgetKind::Kubernetes && x.token.is_none() && auth.credentials().is_empty() {
+        let name = x.name.trim();
+        let why = if name.is_empty() {
+            "give the tile a name to read the standard entry apps/server/<name>/api-tessera/TOKEN".to_owned()
+        } else {
+            format!(
+                "its name '{name}' cannot be part of the standard entry apps/server/<name>/api-tessera/TOKEN (only \
+                 letters, digits, '_', '.' and '-')"
+            )
+        };
+        c.warn(
+            format!("{base}.token"),
+            format!(
+                "{kind} answers only with a token of a read-only account: {why}, or write token = \
+                 \"vault:<mount>/<path>#<FIELD>\" or \"credman:<name>\""
+            ),
+        );
     }
     c.range_f(&format!("{base}.refresh"), f(x.refresh), f(REFRESH_RANGE.0), f(REFRESH_RANGE.1));
     c.range_f(&format!("{base}.warn_at"), f(x.warn_at), f(LEVEL_RANGE.0), f(LEVEL_RANGE.1));
@@ -2423,7 +2459,6 @@ icon_size = 64"
         for key in [
             "[0].link: must be",
             "[0].api_key: this looks like a secret",
-            "[0].api_secret: komodo tiles need",
             "[0].url: put credentials into username and password",
             "[0].refresh: must be between",
             "[0].warn_at: must be between",
@@ -2437,7 +2472,7 @@ icon_size = 64"
         ] {
             assert!(e.iter().any(|x| x.contains(&format!("wallpaper.widgets{key}"))), "{key}: {e:?}");
         }
-        assert_eq!(e.len(), 12, "{e:?}");
+        assert_eq!(e.len(), 11, "{e:?}");
         assert!(!e.iter().any(|x| x.contains("s3cr3t")), "the secret is never quoted: {e:?}");
         let w = warnings(
             "[[wallpaper.widgets]]\nkind = \"kubernetes\"\nurl = \"http://k.example.internal\"\nusername = \"u\"\n\
@@ -2451,6 +2486,58 @@ icon_size = 64"
         ] {
             assert!(w.iter().any(|x| x.contains(&format!("wallpaper.widgets{key}"))), "{key}: {w:?}");
         }
+    }
+
+    /// Credentials of status tiles: empty fields read their standard entry (Komodo needs nothing
+    /// in the file any more), `vault:` references are checked, a Kubernetes tile needs a name for
+    /// its standard, and entry names that differ only in case are an error at each field.
+    #[test]
+    fn status_tile_credentials_are_validated() {
+        let ok = "[wallpaper]\nenabled = true\n\
+                  [[wallpaper.widgets]]\nkind = \"komodo\"\nurl = \"https://komodo.example.internal\"\n\
+                  [[wallpaper.widgets]]\nkind = \"argocd\"\nurl = \"https://argo.example.internal\"\n\
+                  [[wallpaper.widgets]]\nkind = \"kubernetes\"\nname = \"k3s\"\nurl = \"https://k3s.example.internal\"\n\
+                  [[wallpaper.widgets]]\nkind = \"backup-ui\"\nurl = \"https://b.example.internal\"\nusername = \"backup\"\n\
+                  [[wallpaper.widgets]]\nkind = \"crontab-ui\"\nurl = \"http://c.example.internal\"\n\
+                  password = \"vault:apps/server/crontab-ui/api-tessera#PASSWORD\"\n\
+                  [[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"http://g.example.internal\"\n";
+        assert!(errors(ok).is_empty(), "{:?}", errors(ok));
+        // crontab-ui sends a password written in the file over http://; gatus' optional standard
+        // does not warn.
+        let w = warnings(ok);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("widgets[4].url: http://"), "{w:?}");
+
+        let w = warnings(
+            "[[wallpaper.widgets]]\nkind = \"kubernetes\"\nurl = \"https://k.example.internal\"\n\
+             [[wallpaper.widgets]]\nkind = \"kubernetes\"\nname = \"my cluster\"\nurl = \"https://k.example.internal\"\n",
+        );
+        assert!(w.iter().any(|x| x.contains("widgets[0].token") && x.contains("give the tile a name")), "{w:?}");
+        assert!(w.iter().any(|x| x.contains("widgets[1].token") && x.contains("'my cluster' cannot be part")), "{w:?}");
+
+        let e = errors(
+            "[wallpaper]\nenabled = true\n\
+             [[wallpaper.widgets]]\nkind = \"glances\"\nurl = \"https://n.example.internal\"\ntoken = \"vault:apps/x#\"\n\
+             [[wallpaper.widgets]]\nkind = \"kubernetes\"\nname = \"K3s\"\nurl = \"https://a.example.internal\"\n\
+             [[wallpaper.widgets]]\nkind = \"kubernetes\"\nname = \"k3s\"\nurl = \"https://b.example.internal\"\n\
+             [[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"https://g.example.internal\"\ntoken = \"vault:latinum/github#releases\"\n",
+        );
+        for key in [
+            "[0].token: vault: needs",
+            "[1].token: the Windows Credential Manager",
+            "[2].token: the Windows Credential Manager",
+            "[3].token: the entry latinum/github/releases",
+        ] {
+            assert!(e.iter().any(|x| x.contains(&format!("wallpaper.widgets{key}"))), "{key}: {e:?}");
+        }
+        assert_eq!(e.len(), 4, "{e:?}");
+        // A disabled tile is not read: no conflict.
+        let e = errors(
+            "[wallpaper]\nenabled = true\n\
+             [[wallpaper.widgets]]\nkind = \"kubernetes\"\nname = \"K3s\"\nurl = \"https://a.example.internal\"\n\
+             [[wallpaper.widgets]]\nkind = \"kubernetes\"\nname = \"k3s\"\nenabled = false\nurl = \"https://b.example.internal\"\n",
+        );
+        assert!(e.is_empty(), "{e:?}");
     }
 
     /// `band`, `smoothing` and `[wallpaper] audio_device`: a band name, 0–1, any text (empty

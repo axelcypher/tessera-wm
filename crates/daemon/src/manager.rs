@@ -119,6 +119,8 @@ pub struct Options {
     pub community_updates: bool,
     /// Where the updater keeps its files; `None` starts no updater (tests).
     pub updates: Option<crate::updater::Paths>,
+    /// Where the app list for Castellan goes; `None` writes none (tests, other systems).
+    pub credential_list: Option<crate::credential_list::CredentialListOptions>,
 }
 
 impl Options {
@@ -137,6 +139,7 @@ impl Options {
             community_cache: tessera_config::paths::community_rules_cache(),
             community_updates: true,
             updates: Some(crate::updater::Paths::standard()),
+            credential_list: None,
         }
     }
 }
@@ -218,6 +221,8 @@ pub struct Manager<P: Platform> {
     updater: Option<crate::updater::Handle>,
     /// The version of Tessera an update is offered for.
     update_available: Option<String>,
+    /// The app list for Castellan (the Credential Manager entries Tessera reads).
+    credential_list: Option<crate::credential_list::CredentialList>,
     /// The desktop icons (opacity, hidden, auto-hide).
     icons: DesktopIcons,
     /// Whether the platform reports activity over the desktop.
@@ -261,6 +266,7 @@ impl<P: Platform> Manager<P> {
             tracing::warn!("{e}");
         }
         let icons = DesktopIcons::new(&loaded.config.desktop_icons, platform.now_ms());
+        let credential_list = options.credential_list.clone().map(crate::credential_list::CredentialList::new);
         Ok(Self {
             platform,
             wm,
@@ -294,6 +300,7 @@ impl<P: Platform> Manager<P> {
             community: None,
             updater: None,
             update_available: None,
+            credential_list,
             icons,
             icon_tracking: false,
             icon_retries: 0,
@@ -343,6 +350,7 @@ impl<P: Platform> Manager<P> {
         // that arrive later apply to the managed windows then (see `apply_community_rules`).
         self.start_community_updates();
         self.start_updater();
+        self.publish_credential_list();
         if let Some(prepared) = self.community.as_ref().and_then(|c| c.initial(COMMUNITY_START_WAIT)) {
             self.apply_community_rules(prepared);
         }
@@ -1551,8 +1559,17 @@ impl<P: Platform> Manager<P> {
             // The windows the rules ignored are managed now (as after a new community version).
             self.manage_unmanaged_windows();
         }
+        self.publish_credential_list();
         tracing::info!("configuration applied");
         Ok(())
+    }
+
+    /// Writes the app list for Castellan of the applied configuration (only a changed one, on
+    /// its own thread; see [`crate::credential_list`]).
+    fn publish_credential_list(&mut self) {
+        if let Some(list) = &mut self.credential_list {
+            list.publish(&self.config);
+        }
     }
 
     // ----------------------------------------------------------------------------------------

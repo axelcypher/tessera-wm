@@ -30,6 +30,7 @@
 //! | [`platform`] | Windows specific helpers (console, single instance activation, opening folders). |
 //! | [`autostart`] | The "Start Tessera when I sign in" switch (the login entry shared with `tesserac autostart`). |
 //! | [`session_end`] | Closing when an installer (Restart Manager) needs the files, unless something is unsaved; restart afterwards. |
+//! | [`credentials`] | The area "Credentials": the Credential Manager entries of Tessera's app list, their state, a value stored by hand (only for listed names). |
 //!
 //! ## Saving
 //!
@@ -50,6 +51,7 @@ pub mod backend;
 pub mod choices;
 pub mod cli;
 pub mod community;
+pub mod credentials;
 pub mod device_layout;
 pub mod document;
 pub mod hotkeys;

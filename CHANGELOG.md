@@ -23,13 +23,37 @@ such as `-rc.1`.
   `crontab-ui`, `backup-ui`, `gatus`, `argocd` and `komodo`, with the keys `url`, `link`,
   `token`, `username`, `password`, `api_key`, `api_secret`, `refresh`, `warn_at`, `critical_at`,
   `anchor`, `scale`, `language`, `longhorn` and `mounts`. Secrets are only referenced
-  (`"credman:<name>"`, `"env:<NAME>"`). Going back to 0.5.0 with a tile in the user file: 0.5.0
-  does not know the kind and runs without the user file.
+  (`"vault:<mount>/<path>#<FIELD>"`, `"credman:<name>"`, `"env:<NAME>"`); an empty credential
+  field reads the kind's standard entry of the Windows Credential Manager
+  (`apps/server/<kind>/api-tessera/<FIELD>`, for `kubernetes` with the tile's `name`), so a tile
+  usually needs no credential key at all. Two fields whose entries differ only in upper and
+  lower case, and a field that names the update token's entry (`latinum/github/releases`), are
+  refused. Going back to 0.5.0 with a tile in the user file: 0.5.0 does not know the kind and
+  runs without the user file.
 * `[[wallpaper.widgets]]`: at most 32 widgets instead of 16. Going back to 0.5.0 with more than
   16: 0.5.0 refuses the list and runs without the user file.
 
 ### Added
 
+* Credentials from standard names, the same for all Latinum applications (Scry, Cavea,
+  Castellan): the Vault field `<mount>/<path>#<FIELD>` is the generic credential
+  `<mount>/<path>/<FIELD>` (user `latinum`). Status tiles read their standard entries
+  (`apps/server/argocd/api-tessera/TOKEN`, …) without any configuration; Gatus, backup-ui and
+  crontab-ui are asked without authentication while their entries do not exist (backup-ui and
+  crontab-ui only while `username` and `password` are both empty: a field written alone needs
+  the other's standard entry), Kubernetes, Argo CD and Komodo name the missing entry on the tile
+  and in `tesserac fx status`, with where Castellan takes it from. An entry with an empty value
+  counts as missing. The daemon writes Tessera's app list for Castellan,
+  `%LOCALAPPDATA%\Latinum\credentials\tessera.json`: the entries of the enabled tiles and the
+  update token, after every applied configuration change and only when it changes (a failed
+  write is tried again after 5 seconds and at the next change), so that Castellan can create
+  them from Vault
+  ([docs/wallpapers.md](docs/wallpapers.md#widgets-homelab-status-tiles)).
+* Settings: **System › Credentials** lists these entries with their purpose, their Vault field
+  and whether they hold a value, and stores a value by hand (masked, without undo history, only
+  for names of the list); empty
+  credential fields of a tile show the standard entry they read (*Default: …*)
+  ([docs/settings.md](docs/settings.md#credentials)).
 * Homelab status tiles on the wallpaper: a Kubernetes cluster, a host with Glances, crontab-ui,
   backup-ui, Gatus, Argo CD and Komodo, each a widget of its own that you place freely, refreshed
   every 15 seconds while visible, yellow from 85 % and red from 95 %; a click on a tile opens the
@@ -69,12 +93,21 @@ such as `-rc.1`.
   access from the credential manager (`latinum/github/releases`, shared with the other Latinum
   applications) to GitHub's API and downloads the installer and `SHA256SUMS.txt` through the API,
   following the redirect to GitHub's storage itself and without the token. Until now every check
-  ended with "status 404" and no update was ever found. Store the token once with
-  `cmdkey /generic:latinum/github/releases /user:token /pass` (it asks for the token)
-  ([docs/installation.md](docs/installation.md#automatic-updates)); `tesserac update status` and
+  ended with "status 404" and no update was ever found. Castellan creates the entry from Vault
+  (`apps/extern/github/latinum-releases-read#TOKEN`); without it, store the token under System ›
+  Credentials in the settings or with `cmdkey /generic:latinum/github/releases /user:latinum /pass`
+  (it asks for the token) ([docs/installation.md](docs/installation.md#automatic-updates));
+  `tesserac update status` and
   System › Updates in the settings application show whether it is used. A token that is refused
   while downloading is explained like one refused while checking, and a repository that was
   renamed or moved is reported as such instead of a bare "status 301".
+
+### Security
+
+* Tessera's app list for Castellan holds names and Vault paths only, never values. It is trusted
+  like the Credential Manager itself: whoever can change it runs as the same user and could read
+  the entries directly; what Castellan copies stays limited by the Vault policy of its role
+  ([SECURITY.md](SECURITY.md#credentials)).
 
 ## [0.5.0] — 2026-11-15
 

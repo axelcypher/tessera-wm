@@ -385,6 +385,38 @@ pub fn open_path(path: &Path) -> io::Result<()> {
     std::process::Command::new(program).arg(path).spawn().map(drop)
 }
 
+/// The Windows Credential Manager for the area "Credentials" ([`crate::credentials`]): asks
+/// whether a generic credential exists and writes one (user `latinum`, the value in UTF-16LE).
+/// Values are never read. Elsewhere every call fails.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemCredentials;
+
+impl crate::credentials::CredentialStore for SystemCredentials {
+    fn exists(&self, target: &str) -> Result<bool, String> {
+        #[cfg(windows)]
+        {
+            windows::credential_exists(target)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = target;
+            Err("the Windows Credential Manager is only available on Windows".to_owned())
+        }
+    }
+
+    fn write(&self, target: &str, value: &crate::credentials::SecretValue) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            windows::write_credential(target, value)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (target, value);
+            Err("the Windows Credential Manager is only available on Windows".to_owned())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

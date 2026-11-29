@@ -33,10 +33,26 @@ const LANGUAGE_CHOICES: [(&str, &str); 3] =
     [("auto", "like Windows (German or English)"), ("de", "German"), ("en", "English")];
 
 /// The help on secret references.
-const REFERENCE_HELP: &str = "A reference, never the secret itself: credman:<name> for a generic credential of \
-     the Windows Credential Manager, or env:<NAME> for an environment variable. Castellan writes the tessera/… \
-     credentials from Vault; without it, create one with `cmdkey /generic:tessera/gatus /user:tessera /pass`, \
-     which asks for the secret. An empty field removes the key.";
+const REFERENCE_HELP: &str = "A reference, never the secret itself: vault:<mount>/<path>#<FIELD> for a field in \
+     Vault (read from the Credential Manager entry <mount>/<path>/<FIELD>, which Castellan creates), credman:<name> \
+     for any generic credential of the Windows Credential Manager, or env:<NAME> for an environment variable. Left \
+     empty, the tile reads its standard entry (shown in the empty field); without Castellan, store its value under \
+     System › Credentials. An empty field removes the key.";
+
+/// The placeholder of a credential field without a standard entry.
+const REFERENCE_HINT: &str = "vault:…, credman:… or env:…";
+
+/// The placeholder of the empty credential field `key` of `w`: the standard entry it reads
+/// ("Default: apps/server/argocd/api-tessera/TOKEN"), else an example of a reference.
+pub(crate) fn credential_hint(w: &WallpaperWidget, key: &str) -> String {
+    match tessera_config::credentials::standard_target(w, key) {
+        Some(target) => format!("Default: {target}"),
+        None if w.kind == WidgetKind::Kubernetes && key == "token" => {
+            "Name the tile to read its default entry".to_owned()
+        }
+        None => REFERENCE_HINT.to_owned(),
+    }
+}
 
 /// An address to show as the example of a kind.
 const fn example_url(kind: WidgetKind) -> &'static str {
@@ -243,7 +259,8 @@ pub(super) fn tile_preview(
     }
 }
 
-/// A row with a secret reference (`credman:` or `env:`); the field shows what the file holds.
+/// A row with a secret reference (`vault:`, `credman:` or `env:`); the field shows what the file
+/// holds, the empty one the standard entry it reads (`hint`).
 fn secret_row(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, key: &str, label: &str, help: &str, hint: &str) {
     let p = path.key(key);
     let current = ctx.value(&p).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
@@ -278,7 +295,6 @@ fn edit_optional(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, current: &str, hin
 #[allow(clippy::too_many_lines)]
 pub(super) fn tile_settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget) {
     let kind = w.kind;
-    let name = kind.as_str();
     crate::ui::kit::section(ui, "Tile", None, |ui| {
         widgets::grid(ui, (path, "tile"), |ui| {
             let p = path.key("position");
@@ -392,24 +408,10 @@ pub(super) fn tile_settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &
             });
             match kind {
                 WidgetKind::Komodo => {
-                    secret_row(
-                        ui,
-                        ctx,
-                        path,
-                        "api_key",
-                        "API key",
-                        "A read-only key of Komodo.",
-                        "credman:tessera/komodo-key",
-                    );
-                    secret_row(
-                        ui,
-                        ctx,
-                        path,
-                        "api_secret",
-                        "API secret",
-                        "Its secret.",
-                        "credman:tessera/komodo-secret",
-                    );
+                    let hint = credential_hint(w, "api_key");
+                    secret_row(ui, ctx, path, "api_key", "API key", "A read-only key of Komodo.", &hint);
+                    let hint = credential_hint(w, "api_secret");
+                    secret_row(ui, ctx, path, "api_secret", "API secret", "Its secret.", &hint);
                 }
                 _ => {
                     let token_help = match kind {
@@ -419,9 +421,11 @@ pub(super) fn tile_settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &
                         WidgetKind::ArgoCd => "The token of a read-only account of Argo CD.",
                         _ => "A bearer token, if the system wants one.",
                     };
-                    let hint = format!("credman:tessera/{name}");
-                    secret_row(ui, ctx, path, "token", "Token", token_help, &hint);
+                    secret_row(ui, ctx, path, "token", "Token", token_help, &credential_hint(w, "token"));
                     let p = path.key("username");
+                    let user_hint = tessera_config::credentials::standard_target(w, "username")
+                        .map(|t| format!("Default: {t}"))
+                        .unwrap_or_default();
                     widgets::row(
                         ui,
                         ctx,
@@ -429,9 +433,10 @@ pub(super) fn tile_settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &
                         "User",
                         Some("For basic authentication, with the password."),
                         |ui, ctx| {
-                            widgets::edit_string(ui, ctx, &p, &w.username, "");
+                            widgets::edit_string(ui, ctx, &p, &w.username, &user_hint);
                         },
                     );
+                    let hint = credential_hint(w, "password");
                     secret_row(ui, ctx, path, "password", "Password", "For basic authentication.", &hint);
                 }
             }
@@ -498,6 +503,42 @@ mod tests {
             assert!(shows(&texts, text), "{text}: {texts:?}");
         }
         assert!(!shows(&texts, "API key"), "{texts:?}");
+    }
+
+    /// An empty credential field shows the standard entry it reads; a written reference is shown
+    /// as it is.
+    #[test]
+    fn empty_credential_fields_name_their_standard_entry() {
+        let mut d = doc("[[wallpaper.widgets]]\nkind = \"argocd\"\nurl = \"https://argocd.example.internal\"\n\
+                         [[wallpaper.widgets]]\nkind = \"backup-ui\"\nurl = \"https://backup.example.internal\"\n\
+                         [[wallpaper.widgets]]\nkind = \"kubernetes\"\nurl = \"https://k3s.example.internal:6443\"\n\
+                         [[wallpaper.widgets]]\nkind = \"kubernetes\"\nname = \"k3s\"\nurl = \"https://k3s.example.internal:6443\"\n\
+                         token = \"vault:apps/server/k3s/api-reader#TOKEN\"\n");
+        let mut state = UiState::default();
+        state.widget_editor.selected = Some(0);
+        let texts = render(&mut d, &mut state, &Live::default(), editor);
+        assert!(shows(&texts, "Default: apps/server/argocd/api-tessera/TOKEN"), "{texts:?}");
+        state.widget_editor.selected = Some(1);
+        let texts = render(&mut d, &mut state, &Live::default(), editor);
+        for text in [
+            "Default: apps/server/backup-ui/api-tessera/USERNAME",
+            "Default: apps/server/backup-ui/api-tessera/PASSWORD",
+        ] {
+            assert!(shows(&texts, text), "{text}: {texts:?}");
+        }
+        state.widget_editor.selected = Some(2);
+        let texts = render(&mut d, &mut state, &Live::default(), editor);
+        assert!(shows(&texts, "Name the tile to read its default entry"), "{texts:?}");
+        state.widget_editor.selected = Some(3);
+        let texts = render(&mut d, &mut state, &Live::default(), editor);
+        assert!(shows(&texts, "vault:apps/server/k3s/api-reader#TOKEN"), "{texts:?}");
+        assert!(!d.is_dirty());
+
+        let komodo = WallpaperWidget { kind: WidgetKind::Komodo, ..WallpaperWidget::default() };
+        assert_eq!(credential_hint(&komodo, "api_secret"), "Default: apps/server/komodo/api-tessera/API_SECRET");
+        let glances = WallpaperWidget { kind: WidgetKind::Glances, ..WallpaperWidget::default() };
+        assert_eq!(credential_hint(&glances, "token"), REFERENCE_HINT);
+        assert!(!REFERENCE_HELP.contains("cmdkey"));
     }
 
     /// Emptying a secret reference removes the key: `token = ""` would read as a secret written

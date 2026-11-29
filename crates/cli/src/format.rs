@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use tessera_config::community::{CommunityStatus, format_time, relative_time};
 use tessera_config::desktop_icons::DesktopIconsStatus;
-use tessera_config::update::{CREDENTIAL, CREDENTIAL_COMMAND, UpdateActivity, UpdateStatus};
+use tessera_config::update::{CREDENTIAL, CREDENTIAL_COMMAND, CREDENTIAL_SOURCE, UpdateActivity, UpdateStatus};
 use tessera_core::StateSnapshot;
 use tessera_core::command::CommandSpec;
 use tessera_core::snapshot::WindowSnapshot;
@@ -208,7 +208,8 @@ pub fn update_status(s: &UpdateStatus, now: u64) -> String {
             format!("token from the credential manager ({CREDENTIAL})")
         } else {
             format!(
-                "without sign-in (no token in the credential manager as {CREDENTIAL}; store one with `{CREDENTIAL_COMMAND}`, which asks for it)"
+                "without sign-in (no token in the credential manager as {CREDENTIAL}; Castellan creates it from Vault \
+                 ({CREDENTIAL_SOURCE}), or store one with `{CREDENTIAL_COMMAND}`, which asks for it)"
             )
         };
         let _ = writeln!(out, "access:     {access}");
@@ -331,6 +332,7 @@ mod tests {
         let text = update_status(&s, 1000);
         assert!(text.contains("none, Tessera is up to date"), "{text}");
         assert!(text.contains("access:     without sign-in (no token") && text.contains("cmdkey /generic:"), "{text}");
+        assert!(text.contains("apps/extern/github/latinum-releases-read#TOKEN"), "{text}");
         s.token = true;
         let text = update_status(&s, 1000);
         assert!(text.contains("access:     token from the credential manager (latinum/github/releases)"), "{text}");

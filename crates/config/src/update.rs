@@ -37,11 +37,15 @@ pub const STORAGE_HOSTS: [&str; 3] =
     ["objects.githubusercontent.com", "release-assets.githubusercontent.com", "github-releases.githubusercontent.com"];
 /// The entry of the Windows credential manager whose password is the token for the private
 /// repository (a generic credential, shared by the Latinum applications; the user name does not
-/// matter).
+/// matter). The one entry outside the naming rule of the Latinum applications: Castellan fills it
+/// from [`CREDENTIAL_SOURCE`] in Vault.
 pub const CREDENTIAL: &str = "latinum/github/releases";
-/// How to store the token (shown where it is missing). Without a value after `/pass`, `cmdkey`
-/// asks for the token, so it is neither on the command line nor in the shell's history.
-pub const CREDENTIAL_COMMAND: &str = "cmdkey /generic:latinum/github/releases /user:token /pass";
+/// Where Castellan takes the token from: the field in Vault (`<mount>/<path>#<FIELD>`).
+pub const CREDENTIAL_SOURCE: &str = "apps/extern/github/latinum-releases-read#TOKEN";
+/// How to store the token by hand (shown where it is missing), with the user name of the shared
+/// rule (`latinum`). Without a value after `/pass`, `cmdkey` asks for the token, so it is neither
+/// on the command line nor in the shell's history.
+pub const CREDENTIAL_COMMAND: &str = "cmdkey /generic:latinum/github/releases /user:latinum /pass";
 /// The checksum file of a release.
 pub const CHECKSUM_FILE: &str = "SHA256SUMS.txt";
 /// Shortest accepted `interval_hours`.

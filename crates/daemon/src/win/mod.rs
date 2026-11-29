@@ -25,6 +25,7 @@ use tessera_common::logging::{LogOptions, init as init_logging};
 use tessera_core::WindowId;
 use tessera_core::settings::HidingBehaviour;
 use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::Console::{
     ATTACH_PARENT_PROCESS, AttachConsole, CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT,
     CTRL_SHUTDOWN_EVENT, SetConsoleCtrlHandler,
@@ -149,6 +150,14 @@ fn restart_arguments(opts: &StartOptions) -> Vec<String> {
     args
 }
 
+/// Whether Windows shows its user interface in German (the language of the app list's purposes).
+fn german_ui() -> bool {
+    // SAFETY: no arguments; returns a language identifier.
+    let id = unsafe { GetUserDefaultUILanguage() };
+    // PRIMARYLANGID: the low ten bits; 0x07 is LANG_GERMAN.
+    id & 0x3ff == 0x07
+}
+
 /// Registers Tessera with the Restart Manager, so that an installer that closes it to replace
 /// its files (an upgrade with the MSI) starts it again when it is done. Tessera closes on that
 /// request the regular way, restoring every window (see `ui::end_session`). Crashes, hangs and
@@ -195,6 +204,8 @@ pub fn run(opts: StartOptions) -> ExitCode {
     let mut options = Options::standard(opts.config.clone());
     options.restore_session = !opts.clean;
     options.companions = opts.companions;
+    options.credential_list = tessera_config::paths::credential_list_file()
+        .map(|path| crate::credential_list::CredentialListOptions { path, german: german_ui() });
     let mirror = std::sync::Arc::clone(&options.hidden_mirror);
     let options_stop = options.stop.clone();
     tessera_common::install_panic_hook(move || {

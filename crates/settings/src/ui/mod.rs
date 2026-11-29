@@ -10,6 +10,7 @@ mod advanced;
 mod app_icons;
 mod bar;
 mod chrome;
+mod credentials_page;
 mod custom_layout;
 mod desktop_icons;
 mod device_layout;
@@ -407,7 +408,13 @@ impl App {
                     }
                     (CommandReason::User, Err(e)) => self.notice(NoticeKind::Error, format!("{command}: {e}")),
                 },
-                Event::Saved { text, result, notes } => self.saved(ctx, &text, result, &notes),
+                Event::Saved { text, result, notes } => {
+                    self.saved(ctx, &text, result, &notes);
+                    // The list follows the saved file.
+                    if self.page == Page::Credentials {
+                        self.check_credentials();
+                    }
+                }
                 Event::Read { reason, result } => match result {
                     Ok(disk) => self.disk_read(reason, disk),
                     Err(e) => self.notice(NoticeKind::Error, e.to_string()),
@@ -512,6 +519,14 @@ impl App {
                         self.notice(NoticeKind::Error, format!("Update: {e}"));
                     }
                 }
+                Event::Credentials(rows) => {
+                    self.live.credentials = Some(rows);
+                    self.live.credentials_pending = false;
+                }
+                Event::CredentialStored { target, result } => match result {
+                    Ok(()) => self.notice(NoticeKind::Success, format!("Stored {target} in the Credential Manager.")),
+                    Err(e) => self.notice(NoticeKind::Error, format!("Not stored: {e}")),
+                },
                 Event::ElevatedTask(result) => {
                     let search = result.unwrap_or_else(|e| {
                         tracing::warn!("cannot look for the elevated scheduled task: {e}");
@@ -1000,11 +1015,20 @@ impl App {
         }
     }
 
+    /// Looks up the entries of the area "Credentials" (on the worker thread).
+    fn check_credentials(&mut self) {
+        self.live.credentials_pending = true;
+        self.worker.send(Job::Credentials { config: self.path.clone() });
+    }
+
     fn page_entered(&mut self) {
         if self.entered == Some(self.page) {
             return;
         }
         self.entered = Some(self.page);
+        if self.page == Page::Credentials {
+            self.check_credentials();
+        }
         if self.page == Page::Daemon {
             // `tesserac autostart` may have changed the entry meanwhile.
             self.autostart.refresh();
@@ -1101,6 +1125,7 @@ impl App {
                 Page::DeviceLayout => fx::device_layout(ui, &mut ctx),
                 Page::Daemon => pages::daemon(ui, &mut ctx, config_arg.as_deref(), &self.autostart),
                 Page::Updates => updates::page(ui, &mut ctx),
+                Page::Credentials => credentials_page::page(ui, &mut ctx),
                 Page::Other => pages::other(ui, &mut ctx),
                 Page::All => pages::all(ui, &mut ctx),
                 Page::Advanced => advanced::page(ui, &mut ctx, &mut self.raw),
@@ -1260,6 +1285,11 @@ impl App {
                     ctx.request_repaint();
                 }
                 Action::OpenImport => self.import = Some(import::ImportDialog::default()),
+                Action::CheckCredentials => self.check_credentials(),
+                Action::StoreCredential { target, value } => {
+                    self.live.credentials_pending = true;
+                    self.worker.send(Job::StoreCredential { config: self.path.clone(), target, value });
+                }
                 Action::Autostart(request) => {
                     let outcome = self.autostart.apply(request);
                     let kind = if outcome.ok { NoticeKind::Success } else { NoticeKind::Error };

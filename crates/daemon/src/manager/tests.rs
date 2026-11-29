@@ -263,6 +263,7 @@ impl Env {
             community_cache: self.dir.join("community-rules.json"),
             community_updates: false,
             updates: None,
+            credential_list: None,
         }
     }
 
@@ -805,6 +806,45 @@ fn reload_applies_valid_and_rejects_invalid_configuration() {
     m.handle(Msg::Tray(TrayCommand::Reload));
     assert_eq!(m.platform.notified.len(), 2);
     let Response::Error { .. } = command(&mut m, "reload-configuration") else { panic!("expected an error") };
+}
+
+/// The app list for Castellan is written at the start and after each applied configuration; a
+/// refused one leaves it as it is.
+#[test]
+fn the_credential_list_follows_the_applied_configuration() {
+    fn wait_for(path: &Path, needle: &str, present: bool) -> bool {
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(5) {
+            if let Ok(text) = std::fs::read_to_string(path)
+                && text.contains(needle) == present
+            {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+    let env = Env::new("credential-list");
+    env.write_config(BASE_CONFIG);
+    let path = env.dir.join("credentials").join("tessera.json");
+    let options = Options {
+        credential_list: Some(crate::credential_list::CredentialListOptions { path: path.clone(), german: false }),
+        ..env.options()
+    };
+    let mut m = env.manager_with(Desktop::with_monitors(1), options);
+    m.start();
+    assert!(wait_for(&path, "latinum/github/releases", true), "written at the start");
+    assert!(wait_for(&path, "argocd", false));
+
+    let tile = "[wallpaper]\nenabled = true\n[[wallpaper.widgets]]\nkind = \"argocd\"\nurl = \"https://argocd.example.internal\"\n";
+    env.write_config(&format!("{BASE_CONFIG}{tile}"));
+    m.handle(Msg::ConfigChanged);
+    assert!(wait_for(&path, "apps/server/argocd/api-tessera/TOKEN", true), "written after the reload");
+
+    env.write_config("[layout]\ncontainer_padding = \"wide\"\n");
+    m.handle(Msg::ConfigChanged);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(wait_for(&path, "apps/server/argocd/api-tessera/TOKEN", true), "a refused configuration changes nothing");
 }
 
 #[test]
