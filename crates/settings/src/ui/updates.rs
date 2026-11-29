@@ -163,7 +163,7 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         super::kit::Choice {
             value: Offer::Prereleases,
             title: "Prereleases",
-            description: "Also release candidates and test builds.",
+            description: "Also release candidates. Test builds are never offered.",
         },
     ];
     let locked = ctx.locked(&path.key("enabled")) || ctx.locked(&path.key("channel"));

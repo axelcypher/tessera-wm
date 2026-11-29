@@ -24,8 +24,11 @@ Die Doku liegt in `docs/`. Eine Funktionsliste steht im README.
 ## Branches
 
 - **Release-Kanal:** `main`, der Standard-Branch (seit 15.10.2026, vorher
-  `claude/windows-window-manager-multimonitor-c4z0gh`). Releases entstehen nur durch ein
-  Versions-Tag dort; der Release-Workflow lehnt Tags ab, die nicht auf `main` liegen. Ablauf in
+  `claude/windows-window-manager-multimonitor-c4z0gh`). Releases entstehen per Release-PR
+  `dev` → `main` (Merge-Commit), den Claude nach der Release-Regel öffnet und merged; der Push
+  auf `main` baut, setzt das Tag `vX.Y.Z` und veröffentlicht. Ein von Hand gepushtes Tag geht
+  weiterhin, muss aber auf `main` liegen. Jeder Push auf `dev` baut einen Testbuild (Buildnummer
+  = Zahl der Commits, auf helen im Buildordner). Ablauf und Regel in
   [`docs/releasing.md`](docs/releasing.md).
 - **Entwicklung:** `dev`. CI läuft bei Pushes auf `main`/`dev` und bei jedem PR mit allen Jobs;
   Dependabot zielt auf `dev`. Die Jobs laufen auf eigenen Runnern auf helen (Windows-Runner in der Sitzung des Nutzers,
@@ -35,9 +38,11 @@ Die Doku liegt in `docs/`. Eine Funktionsliste steht im README.
   waren, wechseln nicht nachträglich und warten, bis helen zurück ist (GitHub bricht sie nach 24 h
   ab). Das Linux-Image (`helen/actions-runner`, Dockerfile auf helen) bringt build-essential, curl,
   tar und coreutils mit; jeder Windows-Runner hat eigene Rust-Ordner (`CARGO_HOME`/`RUSTUP_HOME`),
-  `dtolnay/rust-toolchain` stellt sich also nicht gegenseitig um.
-- **Übernahme:** per Pull Request `dev` → `main`, erst nach bestandenem Review. Der
-  Auftraggeber merged.
+  `dtolnay/rust-toolchain` stellt sich also nicht gegenseitig um. Für den Paketbau braucht der
+  Windows-Runner das .NET SDK und Zugang zu `api.nuget.org`: WiX wird je Job von dort in den
+  temporären Ordner des Jobs geladen.
+- **Übernahme:** Feature-, Fix- und Dependabot-PRs nach `dev`, Releases per PR `dev` → `main`;
+  gemergt wird nach bestandenem Review und grüner CI (Automerge, siehe oben).
 
 ## Review-Stand
 
@@ -121,12 +126,14 @@ P11v4-N1).
 
 ## Nächste Schritte (in dieser Reihenfolge)
 
-1. **Pull Request `dev` → `main`** (geöffnet am 16.10.2026); der Auftraggeber merged. GitHub
-   Actions hat im Oktober 2026 kein Kontingent mehr, die Prüfungen liefen lokal.
+1. **Release-PR `dev` → `main`**, wenn die Release-Regel in `docs/releasing.md` es sagt; Claude
+   merged (seit 28.11.2026, vorher der Auftraggeber). Das nächste Release muss größer als 0.6.0
+   sein (0.6.0 haben schon Testbuilds getragen).
 2. **Hardware-Test** am Rechner des Auftraggebers mit dem lokal gebauten MSI 0.1.0.12 (`dist\`,
    Checkliste unten). Befunde daraus beheben.
 3. Die offenen niedrigen Befunde aus `docs/reviews/README.md` abarbeiten.
-4. **Release:** Versions-Tag auf `main` (Ablauf in `docs/releasing.md`).
+4. **Release:** Der Merge nach `main` baut und veröffentlicht automatisch (Ablauf in
+   `docs/releasing.md`).
 5. **Nach dem Release:** Politur der Einstellungsanwendung (laut Auftraggeber kein
    Release-Hindernis, solange sie funktioniert).
 
@@ -240,7 +247,8 @@ cargo fmt --all -- --check
 - **Größere Zufallstests** des Daemons: `PROPTEST_CASES=20000` setzen und
   `cargo test -p tessera-daemon --release random_desktop_sessions`.
 - **Release-Build:** Ein manueller Lauf des Workflows „Release“ (`workflow_dispatch`) baut Zip
-  und MSI, ohne zu veröffentlichen. Veröffentlicht wird nur durch ein gepushtes Tag auf `main`.
+  und MSI mit den Release-Namen, ohne zu veröffentlichen; „Testbuild“ von Hand baut sie mit
+  Buildnummer im Namen. Veröffentlicht wird nur aus `main` (Push auf `main` oder Tag auf `main`).
 
 ## Entscheidungen des Auftraggebers
 

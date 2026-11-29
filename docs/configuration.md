@@ -1715,7 +1715,7 @@ instead.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `channel` | `"stable"` \| `"prerelease"` | `"stable"` | Which releases are offered: `stable` only releases, `prerelease` also release candidates and test builds (versions such as `0.3.0-rc.1`). A prerelease is replaced by its release. |
+| `channel` | `"stable"` \| `"prerelease"` | `"stable"` | Which releases are offered: `stable` only releases, `prerelease` also release candidates (versions such as `0.3.0-rc.1`); test builds are never offered. A prerelease is replaced by its release. |
 | `enabled` | bool | `true` | Look for a new version automatically. `tesserac update check` and *Check now* in the settings look on request also when this is off. |
 | `interval_hours` | integer | `6` | Hours between checks (1–720). |
 
