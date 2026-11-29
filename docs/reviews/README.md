@@ -117,6 +117,7 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Nachprüfung P9v15-N1 bis N5; Nachtrag: Striche so hoch wie der Inhalt, Kacheln eines Monitors gleich hoch) | 16 | 9.0 | **bestanden** | [phase-9-attempt-16.md](phase-9-attempt-16.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: kurze Striche innerhalb einer Kachel, 24 px, mittig) | 17 | 9.1 | **bestanden** | [phase-9-attempt-17.md](phase-9-attempt-17.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: Zugangsdaten der Kacheln aus Standardpfaden, App-Liste für Castellan) | 18 | 9.1 | **bestanden** | [phase-9-attempt-18.md](phase-9-attempt-18.md) |
+| 9 – Wallpaper-Widgets (Nachprüfung: P9v18-N1 bis N5) | 19 | 9.3 | **bestanden** | [phase-9-attempt-19.md](phase-9-attempt-19.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
@@ -191,7 +192,8 @@ abgelegt und begründet die vergebene Note.
 - **Phase 9, Nachtrag Zugangsdaten aus Standardpfaden (Versuch 18):** Leere Zugangsfelder der
   Kacheln lesen den Standard-Eintrag im Windows-Tresor, den Castellan aus Vault füllt;
   `vault:`-Verweis, App-Liste `tessera.json` (Daemon), Einstellungsseite „Credentials“. Mit 9.1
-  bestanden. P9v18-N1 bis P9v18-N5 (alle niedrig) danach behoben, noch nicht nachgeprüft:
+  bestanden. P9v18-N1 bis P9v18-N5 (alle niedrig) danach behoben und in Versuch 19 mit 9.3
+  nachgeprüft:
   N1 (ein allein geschriebener `username` oder `password` braucht den Standard-Eintrag der
   anderen Hälfte; fehlt er, nennt die Kachel ihn, statt still ohne Anmeldung zu fragen; nur bei
   zwei leeren Feldern bleibt es beim Fragen ohne Anmeldung), N2 (die Liste gilt erst nach
@@ -203,7 +205,11 @@ abgelegt und begründet die vergebene Note.
   `docs/wallpapers.md`), N5 (das maskierte Feld hat keinen Undo-Speicher mehr, sein Zustand wird
   beim Schließen entfernt; Doku von `SecretValue` auf „best effort“ angepasst). Die
   Review-Tests sind als `crates/homelab/src/review_p9a18.rs` übernommen; der Test zu N1 prüft
-  jetzt die Behebung. Windows-Laufzeit (echter Tresor) nur gebaut.
+  jetzt die Behebung. P9v19-N1 (niedrig: Enter speicherte im Dialog „Store value“ nicht, weil
+  der Dialog den Fokus zurückholte, bevor er Enter las) danach behoben, nicht nachgeprüft; die
+  Review-Tests aus Versuch 19 sind als `crates/homelab/src/review_p9a19.rs`,
+  `crates/daemon/src/review_p9a19.rs` und `crates/settings/src/ui/review_p9a19_ui.rs` übernommen
+  (der Enter-Test prüft jetzt die Behebung). Windows-Laufzeit (echter Tresor) nur gebaut.
 - **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
   (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
   8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in

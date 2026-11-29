@@ -32,6 +32,8 @@ mod win;
 
 #[cfg(test)]
 mod review_p9a18;
+#[cfg(test)]
+mod review_p9a19;
 
 pub use data::TileData;
 pub use fetch::{

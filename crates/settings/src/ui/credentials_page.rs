@@ -148,7 +148,10 @@ fn dialog(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                 .desired_width(f32::INFINITY)
                 .id(id),
         );
-        if ui.memory(|m| m.focused().is_none()) {
+        // Read Enter before asking for the focus again: once the field has it back,
+        // `lost_focus()` is false and Enter would do nothing.
+        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if !entered && ui.memory(|m| m.focused().is_none()) {
             field.request_focus();
         }
         widgets::hint(
@@ -156,7 +159,6 @@ fn dialog(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             "The value goes into the Windows Credential Manager (user latinum) and is not shown again. Castellan \
              overwrites it with the value from Vault when its sync is on.",
         );
-        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.horizontal(|ui| {
             let ready = !input.value.is_blank();
             if widgets::primary_button(ui, ready, "Store").clicked() || (entered && ready) {
@@ -181,6 +183,10 @@ fn dialog(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         ctx.state.credential_input = Some(input);
     }
 }
+
+#[cfg(test)]
+#[path = "review_p9a19_ui.rs"]
+mod review_p9a19_ui;
 
 #[cfg(test)]
 mod tests {
