@@ -36,6 +36,8 @@ mod app_list_match;
 mod review_p9a18;
 #[cfg(test)]
 mod review_p9a19;
+#[cfg(test)]
+mod review_p9a21;
 
 pub use data::TileData;
 pub use fetch::{

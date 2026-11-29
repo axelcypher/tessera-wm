@@ -14,7 +14,8 @@
 //!   exception is a name that follows the rule, `apps/<path>/<FIELD>`
 //!   ([`VaultSource::from_rule_target`]): it counts as the `vault:` reference
 //!   `vault:apps/<path>#<FIELD>` it stands for, is in the app list with that source, and names
-//!   the field's standard entry when it is exactly that one ([`crate::credentials`]).
+//!   the field's standard entry when it is exactly that one ([`crate::credentials`]). Another
+//!   name under `apps/` is refused ([`SecretRefError::CredManApps`]).
 //! * `env:` is an environment variable of the user.
 //!
 //! Text without one of these prefixes is taken for a secret written into the file by mistake: it

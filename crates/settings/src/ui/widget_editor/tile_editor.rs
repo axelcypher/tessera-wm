@@ -36,7 +36,7 @@ const LANGUAGE_CHOICES: [(&str, &str); 3] =
 const REFERENCE_HELP: &str = "A reference, never the secret itself: vault:<mount>/<path>#<FIELD> for a field in \
      Vault (read from the Credential Manager entry <mount>/<path>/<FIELD>, which Castellan creates), credman:<name> \
      for any generic credential of the Windows Credential Manager (a name apps/<path>/<FIELD> counts as \
-     vault:apps/<path>#<FIELD>), or env:<NAME> for an environment variable. Left empty, the tile reads its standard \
+     vault:apps/<path>#<FIELD>, another name under apps/ is refused), or env:<NAME> for an environment variable. Left empty, the tile reads its standard \
      entry (the empty field shows its field in Vault); without Castellan, store its value under System › \
      Credentials. An empty field removes the key.";
 

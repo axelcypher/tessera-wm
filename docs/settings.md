@@ -398,7 +398,7 @@ The description of the subpage names them.
   part of the host of its address, and an IP address needs a name); a field can
   also hold a reference (`vault:<mount>/<path>#<FIELD>`, `credman:<name>` or `env:<NAME>`; a
   `credman:` name under the naming rule, `apps/<path>/<FIELD>`, counts as
-  `vault:apps/<path>#<FIELD>`; the help
+  `vault:apps/<path>#<FIELD>`, another name under `apps/` is refused; the help
   explains them and points to [Credentials](#credentials)). An emptied field removes its key,
   so the tile reads the standard entry again; then **Longhorn** for the
   cluster and the disks (`mounts`) for the host.
