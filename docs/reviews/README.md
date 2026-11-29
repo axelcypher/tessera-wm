@@ -21,6 +21,7 @@ abgelegt und begründet die vergebene Note.
 | 1 – tessera-core (Nachtrag, kurz: eigene Layouts mit Zeilen, Resize eigener Layouts) | 12 | 8.9 | **bestanden** | [phase-1-attempt-12.md](phase-1-attempt-12.md) |
 | 1 – tessera-core (Nachtrag, kurz: Regel `scratchpad = true`) | 13 | 8.9 | **bestanden** | [phase-1-attempt-13.md](phase-1-attempt-13.md) |
 | 1 – tessera-core (Nachtrag, kurz: Minimieren erhält Stacks) | 14 | 8.9 | **bestanden** | [phase-1-attempt-14.md](phase-1-attempt-14.md) |
+| 1 – tessera-core (Nachtrag: Transparenz-Modi und Rahmen für vordere Fenster; mitgeprüft Phase 3) | 15 | 8.8 | **bestanden** | [phase-1-attempt-15.md](phase-1-attempt-15.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 2 | 8.0 | nicht bestanden | [phase-2-attempt-2.md](phase-2-attempt-2.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | vorläufig angenommen (Entscheidung des Auftraggebers) | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
@@ -153,6 +154,19 @@ abgelegt und begründet die vergebene Note.
 
 ## Offene Punkte (Stand 29.11.2026)
 
+- **Phase 1, Nachtrag Transparenz-Modi (Versuch 15):** Auf den Wunsch des Auftraggebers vom
+  28.11. (im Transparenzmodus scheinen überlappende Fenster durcheinander durch, ohne Blur lösen;
+  alle Varianten umschaltbar) mit 8.8 bestanden: `transparency.mode` (`uniform`, `overlap`,
+  `floating` mit `floating_alpha`) und `transparency.front_border` (`border.colors.front`).
+  P1v15-N1 (mittel: ein nativ maximiertes gekacheltes Fenster zählte mit seiner Kachel statt mit
+  dem Monitor), P1v15-N2 (niedrig: nie fokussierte überlappende ungekachelte Fenster hatten
+  denselben Rang; jetzt entscheidet die Reihenfolge, in der Tessera sie übernommen hat) und
+  P1v15-N4 (niedrig: `front_border` ohne `enabled` wirkungslos und undokumentiert; jetzt
+  dokumentiert, mit Warnung) danach behoben, nicht nachgeprüft. P1v15-N3 (niedrig: Verschiebungen
+  durch die Anwendung und zur Laufzeit umgeschaltetes Always-on-top erreichen den Kern nicht) und
+  P1v15-N5 (niedrig: Wiederherstellen ohne Aktivierung bei `window_hiding = "minimize"`) sind als
+  Grenzen der Schätzung in docs/configuration.md beschrieben, nicht behoben. Die Review-Tests sind
+  in `crates/core/src/wm/tests_transparency.rs` übernommen. Am echten Bildschirm nicht geprüft.
 - **Phase 7, Nachtrag Release-Ablauf (Versuch 8, bestanden):** P7v8-M1 (Updater-Texte versprachen
   Testbuilds im Kanal `prerelease`) und P7v8-N1 (`<run number>` in der Versionstabelle) sind im selben PR
   als Textkorrektur behoben. Offen (Niedrig): P7v8-N2 (Attestierung mit `--source-ref refs/tags/…` passt

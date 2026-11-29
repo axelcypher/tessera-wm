@@ -65,6 +65,9 @@ pub enum BorderKind {
     Floating,
     /// Window that does not have the focus (only drawn by the system border implementation).
     Unfocused,
+    /// Window without the focus that lies in front of another window (`transparency.front_border`,
+    /// only drawn by the system border implementation).
+    Front,
 }
 
 /// One tab of a [`Stackbar`].

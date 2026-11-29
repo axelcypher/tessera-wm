@@ -228,6 +228,9 @@ pub struct BorderColors {
     pub floating: Color,
     /// Unfocused windows (system implementation only).
     pub unfocused: Color,
+    /// Unfocused windows that lie in front of another window, with `transparency.front_border`
+    /// (system implementation only).
+    pub front: Color,
 }
 
 impl Default for BorderColors {
@@ -239,6 +242,7 @@ impl Default for BorderColors {
             monocle: Color::rgb(0xf3, 0x8b, 0xa8),
             floating: Color::rgb(0xf9, 0xe2, 0xaf),
             unfocused: Color::rgb(0x45, 0x47, 0x5a),
+            front: Color::rgb(0xcb, 0xa6, 0xf7),
         }
     }
 }
@@ -276,6 +280,22 @@ impl Default for BorderSettings {
     }
 }
 
+/// Which unfocused windows become transparent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum TransparencyMode {
+    /// Every unfocused window gets `alpha`.
+    #[default]
+    Uniform,
+    /// An unfocused window that lies in front of another visible window stays opaque; the others
+    /// get `alpha`. Which window lies in front is estimated from always-on-top windows and the
+    /// order in which windows had the focus.
+    Overlap,
+    /// Unfocused untiled windows (floating, sticky, scratchpad, windows of workspaces without
+    /// tiling) get `floating_alpha`, tiled ones `alpha`.
+    Floating,
+}
+
 /// Transparency of unfocused windows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -284,11 +304,19 @@ pub struct TransparencySettings {
     pub enabled: bool,
     /// Opacity of unfocused windows (0-255).
     pub alpha: u8,
+    /// Which unfocused windows become transparent: `uniform`, `overlap` or `floating`.
+    pub mode: TransparencyMode,
+    /// Opacity of unfocused untiled windows in the mode `floating` (0-255, `255` = opaque).
+    pub floating_alpha: u8,
+    /// Give unfocused windows that lie in front of another window the border colour
+    /// `border.colors.front`, in every mode (needs `enabled = true`; system border implementation
+    /// only, Windows 11).
+    pub front_border: bool,
 }
 
 impl Default for TransparencySettings {
     fn default() -> Self {
-        Self { enabled: false, alpha: 230 }
+        Self { enabled: false, alpha: 230, mode: TransparencyMode::Uniform, floating_alpha: 255, front_border: false }
     }
 }
 

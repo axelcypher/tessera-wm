@@ -72,7 +72,7 @@ use crate::geometry::{Point, Rect, scale_i32};
 use crate::layout::{LayoutContext, arrange, clamp_scroll_offset};
 use crate::model::{Container, FloatingWindow, Monitor};
 use crate::rules::{ClassifyOptions, RuleAction, RuleError, RuleLayer, RuleOutcome, RuleSet};
-use crate::settings::{BorderImplementation, HidingBehaviour, WmSettings};
+use crate::settings::{BorderImplementation, HidingBehaviour, TransparencyMode, WmSettings};
 use crate::settings::{NewWindowBehaviour, StackbarMode};
 use crate::snapshot::SessionMonitor;
 use crate::window::{WindowId, WindowInfo};
@@ -310,6 +310,11 @@ pub struct WindowManager {
     parked_maximized: BTreeSet<WindowId>,
     /// When Tessera started managing each window (see `detach`: short-lived windows).
     managed_at: BTreeMap<WindowId, u64>,
+    /// Order in which Tessera started managing each window (a counter: many windows are taken
+    /// over within one millisecond at start-up; see `windows_in_front`).
+    managed_order: BTreeMap<WindowId, u64>,
+    /// The next value of `managed_order`.
+    next_managed: u64,
     /// Windows reported maximized on screen while the guard of `restore_native` is on (see
     /// `update_info`, `apply_positions`).
     maximized_in_guard: BTreeSet<WindowId>,
@@ -385,6 +390,8 @@ impl WindowManager {
             park_snapshots: BTreeMap::new(),
             parked_maximized: BTreeSet::new(),
             managed_at: BTreeMap::new(),
+            managed_order: BTreeMap::new(),
+            next_managed: 1,
             maximized_in_guard: BTreeSet::new(),
             app_hidden: BTreeSet::new(),
             released_minimized: BTreeMap::new(),
@@ -1144,6 +1151,7 @@ impl WindowManager {
         self.parked_maximized.remove(&w);
         self.maximized_in_guard.remove(&w);
         self.managed_at.remove(&w);
+        self.managed_order.remove(&w);
         let parked = self.windows.remove(&w).is_some_and(|m| m.parked.is_some());
         if parked {
             self.prune_park_snapshots();
@@ -1371,6 +1379,8 @@ impl WindowManager {
         );
         self.known_visible.insert(w, visible);
         self.managed_at.insert(w, self.now_ms);
+        self.managed_order.insert(w, self.next_managed);
+        self.next_managed += 1;
         self.place_new(&info, &outcome, floating);
         if (info.flags.maximized || info.flags.fullscreen) && visible {
             match self.locate(w) {
@@ -1795,6 +1805,14 @@ impl WindowManager {
         let border = &self.settings.border;
         let transparency = &self.settings.transparency;
         let force = std::mem::take(&mut self.force_decorations);
+        let front_border =
+            transparency.enabled && transparency.front_border && border.implementation == BorderImplementation::System;
+        // Which windows lie in front of another one: only computed when a setting needs it.
+        let in_front = if transparency.enabled && (front_border || transparency.mode == TransparencyMode::Overlap) {
+            self.windows_in_front(visible)
+        } else {
+            BTreeSet::new()
+        };
         let ids: Vec<WindowId> = self.windows.keys().copied().collect();
         for w in ids {
             let Some(m) = self.windows.get(&w) else { continue };
@@ -1807,6 +1825,8 @@ impl WindowManager {
                 None
             } else if is_focused {
                 Some(self.border_kind(w))
+            } else if front_border && in_front.contains(&w) {
+                Some(BorderKind::Front)
             } else if border.implementation == BorderImplementation::System {
                 Some(BorderKind::Unfocused)
             } else {
@@ -1832,13 +1852,24 @@ impl WindowManager {
             }
 
             // Transparency.
-            let desired_alpha = (transparency.enabled
+            let transparent = transparency.enabled
                 && m.rule.transparency
                 && is_visible
                 && !is_focused
                 && m.minimized.is_none()
-                && !fullscreen)
-                .then_some(transparency.alpha);
+                && !fullscreen;
+            let desired_alpha = if transparent {
+                match transparency.mode {
+                    TransparencyMode::Uniform => Some(transparency.alpha),
+                    TransparencyMode::Overlap => (!in_front.contains(&w)).then_some(transparency.alpha),
+                    TransparencyMode::Floating if self.is_untiled(w) => {
+                        (transparency.floating_alpha < u8::MAX).then_some(transparency.floating_alpha)
+                    }
+                    TransparencyMode::Floating => Some(transparency.alpha),
+                }
+            } else {
+                None
+            };
             let current_alpha = self.alpha_state.get(&w).copied();
             if desired_alpha != current_alpha || (force && desired_alpha.is_some()) {
                 self.effects.push(Effect::SetAlpha { window: w, alpha: desired_alpha });
@@ -1848,6 +1879,64 @@ impl WindowManager {
                 };
             }
         }
+    }
+
+    /// Whether a window is placed outside the tiling layout: floating, sticky, in the scratchpad,
+    /// or on a workspace without tiling.
+    fn is_untiled(&self, w: WindowId) -> bool {
+        match self.locate(w) {
+            Some(Location::Tiled { monitor, workspace, .. }) => {
+                self.monitors.get(monitor).and_then(|m| m.workspaces.get(workspace)).is_some_and(|ws| !ws.tiling)
+            }
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// The visible windows that lie in front of (and overlap) another visible window.
+    ///
+    /// Tessera does not read the z-order, so it is estimated: always-on-top windows lie above all
+    /// others; Windows brings a window to the front when it gets the focus, so among the rest the
+    /// more recently focused window lies above; windows that never had the focus lie below, the
+    /// untiled ones above the tiled ones, and among them the one Tessera began to manage later
+    /// (Windows shows a new window on top). Windows of the same rank count as side by side.
+    fn windows_in_front(&self, visible: &BTreeSet<WindowId>) -> BTreeSet<WindowId> {
+        // Larger ranks lie above: always on top, focus recency, untiled, management order.
+        type Rank = (bool, usize, bool, u64);
+        let shown: Vec<(WindowId, Rect, Rank)> = visible
+            .iter()
+            .filter_map(|&w| {
+                let m = self.windows.get(&w)?;
+                if m.minimized.is_some() {
+                    return None;
+                }
+                // A natively maximized or fullscreen window covers its monitor, not the tile
+                // Tessera gave it; untiled windows are where they are (the last tile of a window
+                // sent to the scratchpad can still be listed as applied).
+                let untiled = self.is_untiled(w);
+                let rect = if m.info.flags.maximized || m.info.flags.fullscreen || untiled {
+                    Some(m.info.rect)
+                } else {
+                    self.window_rect(w)
+                };
+                let rect = rect.filter(|r| !r.is_empty())?;
+                // Larger ranks lie above: position in the focus history (most recent first), then
+                // for windows that never had the focus untiled before tiled, and later managed
+                // before earlier managed.
+                let recency = self.focus_history.iter().position(|x| *x == w).map_or(0, |i| FOCUS_HISTORY + 1 - i);
+                let managed = self.managed_order.get(&w).copied().unwrap_or(0);
+                Some((w, rect, (m.info.flags.topmost, recency, untiled, managed)))
+            })
+            .collect();
+        shown
+            .iter()
+            .filter(|(w, rect, rank)| {
+                shown
+                    .iter()
+                    .any(|(o, other, other_rank)| o != w && rank > other_rank && rect.intersection_area(other) > 0)
+            })
+            .map(|(w, ..)| *w)
+            .collect()
     }
 
     fn border_kind(&self, w: WindowId) -> BorderKind {

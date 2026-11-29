@@ -73,6 +73,7 @@
       "default": {
         "colors": {
           "floating": "#f9e2af",
+          "front": "#cba6f7",
           "monocle": "#f38ba8",
           "single": "#89b4fa",
           "stack": "#a6e3a1",
@@ -262,7 +263,10 @@
       "$ref": "#/$defs/TransparencySettings",
       "default": {
         "alpha": 230,
-        "enabled": false
+        "enabled": false,
+        "floating_alpha": 255,
+        "front_border": false,
+        "mode": "uniform"
       }
     },
     "update": {
@@ -899,6 +903,11 @@
           "$ref": "#/$defs/Color",
           "default": "#f9e2af"
         },
+        "front": {
+          "description": "Unfocused windows that lie in front of another window, with `transparency.front_border`\n(system implementation only).",
+          "$ref": "#/$defs/Color",
+          "default": "#cba6f7"
+        },
         "monocle": {
           "description": "Focused window on a workspace in monocle mode.",
           "$ref": "#/$defs/Color",
@@ -946,6 +955,7 @@
           "$ref": "#/$defs/BorderColors",
           "default": {
             "floating": "#f9e2af",
+            "front": "#cba6f7",
             "monocle": "#f38ba8",
             "single": "#89b4fa",
             "stack": "#a6e3a1",
@@ -3404,6 +3414,26 @@
         }
       ]
     },
+    "TransparencyMode": {
+      "description": "Which unfocused windows become transparent.",
+      "oneOf": [
+        {
+          "description": "Every unfocused window gets `alpha`.",
+          "type": "string",
+          "const": "uniform"
+        },
+        {
+          "description": "An unfocused window that lies in front of another visible window stays opaque; the others\nget `alpha`. Which window lies in front is estimated from always-on-top windows and the\norder in which windows had the focus.",
+          "type": "string",
+          "const": "overlap"
+        },
+        {
+          "description": "Unfocused untiled windows (floating, sticky, scratchpad, windows of workspaces without\ntiling) get `floating_alpha`, tiled ones `alpha`.",
+          "type": "string",
+          "const": "floating"
+        }
+      ]
+    },
     "TransparencySettings": {
       "description": "Transparency of unfocused windows.",
       "type": "object",
@@ -3420,6 +3450,24 @@
           "description": "Make unfocused windows transparent (default `false`).",
           "type": "boolean",
           "default": false
+        },
+        "floating_alpha": {
+          "description": "Opacity of unfocused untiled windows in the mode `floating` (0-255, `255` = opaque).",
+          "type": "integer",
+          "format": "uint8",
+          "default": 255,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "front_border": {
+          "description": "Give unfocused windows that lie in front of another window the border colour\n`border.colors.front`, in every mode (needs `enabled = true`; system border implementation\nonly, Windows 11).",
+          "type": "boolean",
+          "default": false
+        },
+        "mode": {
+          "description": "Which unfocused windows become transparent: `uniform`, `overlap` or `floating`.",
+          "$ref": "#/$defs/TransparencyMode",
+          "default": "uniform"
         }
       },
       "additionalProperties": false

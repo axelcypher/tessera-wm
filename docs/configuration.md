@@ -507,6 +507,7 @@ windows, no overhead); `"overlay"` draws an own border window of any width.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `floating` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#f9e2af"` | Focused floating window. |
+| `front` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#cba6f7"` | Unfocused windows that lie in front of another window, with `transparency.front_border` (system implementation only). |
 | `monocle` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#f38ba8"` | Focused window on a workspace in monocle mode. |
 | `single` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#89b4fa"` | Focused window that is alone in its container. |
 | `stack` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#a6e3a1"` | Focused window in a stack. |
@@ -518,8 +519,35 @@ windows, no overhead); `"overlay"` draws an own border window of any width.
 |---|---|---|---|
 | `alpha` | integer | `230` | Opacity of unfocused windows (0-255). |
 | `enabled` | bool | `false` | Make unfocused windows transparent (default `false`). |
+| `floating_alpha` | integer | `255` | Opacity of unfocused untiled windows in the mode `floating` (0-255, `255` = opaque). |
+| `front_border` | bool | `false` | Give unfocused windows that lie in front of another window the border colour `border.colors.front`, in every mode (needs `enabled = true`; system border implementation only, Windows 11). |
+| `mode` | `"uniform"` \| `"overlap"` \| `"floating"` | `"uniform"` | Which unfocused windows become transparent (see below). |
 
 Rules can exclude windows with `transparency = false`.
+
+Overlapping transparent windows shine through each other. The modes keep them apart without
+extra windows, timers or blur:
+
+- `uniform`: every unfocused window gets `alpha` (the behaviour before the modes existed).
+- `overlap`: an unfocused window that lies in front of another visible window stays opaque, the
+  windows behind it get `alpha`. Tessera does not read the z-order but estimates it the way
+  Windows stacks windows: always-on-top windows lie above all others, and among the rest the
+  window that had the focus more recently lies above (Windows brings a window to the front when
+  it gets the focus). Windows that never had the focus count as below, untiled ones above tiled
+  ones, and among those the window Tessera began to manage later above (Windows shows a new
+  window on top). A natively maximized or fullscreen window counts with the whole monitor it covers. The
+  estimate can be wrong for windows an application raises without activating them, for windows
+  shown again without activation (`window_hiding = "minimize"` restores windows that way), and
+  for windows an application moves or makes always-on-top on its own until Tessera hears about
+  the window again (a drag by the user, a focus change or a state change).
+- `floating`: unfocused untiled windows (floating, sticky, the scratchpad, windows of workspaces
+  with `tiling = false`) get `floating_alpha`, tiled ones `alpha`. With the default `255` floating
+  windows stay opaque.
+
+`front_border = true` adds a border in `border.colors.front` around the unfocused windows that
+lie in front of another one (estimated as in `overlap`), in every mode. It needs
+`transparency.enabled = true`, `border.enabled` and `border.implementation = "system"` (Windows 11 colours the window's own
+frame, at no cost); the overlay border only frames the focused window.
 
 ## [animation]
 
