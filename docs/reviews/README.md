@@ -150,7 +150,7 @@ abgelegt und begründet die vergebene Note.
 | 15 – App-Regeln (Nachprüfung: P15v4-M1, P15v4-N1) | 5 | 9.35 | **bestanden** | [phase-15-attempt-5.md](phase-15-attempt-5.md) |
 | 15 – App-Regeln (Nachtrag: App-Gruppen) | 6 | 9.1 | **bestanden** | [phase-15-attempt-6.md](phase-15-attempt-6.md) |
 
-## Offene Punkte (Stand 28.11.2026)
+## Offene Punkte (Stand 29.11.2026)
 
 - **Phase 1, Nachtrag Transparenz-Modi (Versuch 15):** Auf den Wunsch des Auftraggebers vom
   28.11. (im Transparenzmodus scheinen überlappende Fenster durcheinander durch, ohne Blur lösen;
@@ -165,8 +165,6 @@ abgelegt und begründet die vergebene Note.
   P1v15-N5 (niedrig: Wiederherstellen ohne Aktivierung bei `window_hiding = "minimize"`) sind als
   Grenzen der Schätzung in docs/configuration.md beschrieben, nicht behoben. Die Review-Tests sind
   in `crates/core/src/wm/tests_transparency.rs` übernommen. Am echten Bildschirm nicht geprüft.
-## Offene Punkte (Stand 29.11.2026)
-
 - **Phase 7, Nachtrag Release-Ablauf (Versuch 8, bestanden):** P7v8-M1 (Updater-Texte versprachen
   Testbuilds im Kanal `prerelease`) und P7v8-N1 (`<run number>` in der Versionstabelle) sind im selben PR
   als Textkorrektur behoben. Offen (Niedrig): P7v8-N2 (Attestierung mit `--source-ref refs/tags/…` passt
