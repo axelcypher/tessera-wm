@@ -654,7 +654,7 @@ fn cmd_update_install(yes: bool) -> Result<()> {
         );
     }
     if !yes {
-        errln!("{} is available (installed: {}).", release.name, status.current);
+        errln!("{} is available (installed: {}).", release.name, status.installed());
         if !release.notes.is_empty() {
             errln!("\n{}\n", release.notes);
         }
