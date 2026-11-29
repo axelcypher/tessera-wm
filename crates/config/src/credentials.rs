@@ -225,7 +225,8 @@ pub struct TileAuth {
     /// `komodo`: the API key and the API secret.
     pub api_keys: Option<(Credential, Credential)>,
     /// A missing standard entry is an error (`kubernetes`, `argocd`, `komodo`); otherwise the
-    /// tile asks without that authentication.
+    /// tile asks without that authentication (unless half of it is written, see
+    /// [`Self::may_skip`]).
     pub required: bool,
 }
 
@@ -252,10 +253,21 @@ impl TileAuth {
     }
 
     /// Whether a missing value of `c` leaves the tile without that authentication instead of
-    /// failing: a standard entry of a kind whose authentication is optional.
+    /// failing: a standard entry of a kind whose authentication is optional, while no field of the
+    /// same authentication is written in the file. A written `username` or `password` needs the
+    /// standard entry of the other half: without it the tile names the missing entry instead of
+    /// dropping the written field and asking without authentication.
     #[must_use]
     pub const fn may_skip(&self, c: &Credential) -> bool {
-        c.standard && !self.required
+        c.standard && !self.required && !self.half_written()
+    }
+
+    /// Basic authentication with one half written in the file and the other from its standard.
+    const fn half_written(&self) -> bool {
+        match &self.authorization {
+            Authorization::Basic { user, password } => matches!(user, BasicUser::Name(_)) || !password.standard,
+            Authorization::None | Authorization::Bearer(_) => false,
+        }
     }
 }
 
@@ -265,7 +277,8 @@ impl TileAuth {
 /// 2. else `username` and `password` written in the file: basic authentication;
 /// 3. else the kind's standard: the standard token (`argocd`, `kubernetes` with a usable name,
 ///    `gatus`), or basic authentication with the written or standard user and password
-///    (`backup-ui`, `crontab-ui`);
+///    (`backup-ui`, `crontab-ui`; with one half written, the standard of the other is required,
+///    see [`TileAuth::may_skip`]);
 /// 4. `komodo` also sends its API key and secret, written or standard.
 ///
 /// A field written in the file always wins over a standard.
@@ -330,27 +343,19 @@ pub fn standard_target(w: &WallpaperWidget, key: &str) -> Option<String> {
         .map(VaultSource::target)
 }
 
-/// What the uniform text of the Latinum applications says when an entry is missing: the entry,
-/// where Castellan takes it from, and how to store it without Castellan.
+/// The uniform text of the Latinum applications when the entry of `source` is missing: the
+/// entry, where Castellan takes it from, and how to store it without Castellan. Tessera has it in
+/// English only: it is the detail of `tesserac fx status` and the log, which are English
+/// throughout, while a tile names the entry in its own language in a short form (there is no
+/// room for more), and the settings are English.
 #[must_use]
-pub fn missing_entry_text(target: &str, source: Option<&str>, german: bool) -> String {
-    match (german, source) {
-        (true, Some(source)) => format!(
-            "Eintrag „{target}“ fehlt im Windows-Tresor. Castellan legt ihn aus Vault an ({source}); ohne Castellan \
-             unter Einstellungen › Zugangsdaten von Hand speichern."
-        ),
-        (true, None) => format!(
-            "Eintrag „{target}“ fehlt im Windows-Tresor; unter Einstellungen › Zugangsdaten von Hand speichern."
-        ),
-        (false, Some(source)) => format!(
-            "The entry \"{target}\" is missing from the Windows Credential Manager. Castellan creates it from Vault \
-             ({source}); without Castellan, store it by hand under Settings › Credentials."
-        ),
-        (false, None) => format!(
-            "The entry \"{target}\" is missing from the Windows Credential Manager; store it by hand under Settings › \
-             Credentials."
-        ),
-    }
+pub fn missing_entry_text(source: &VaultSource) -> String {
+    format!(
+        "The entry \"{}\" is missing from the Windows Credential Manager. Castellan creates it from Vault ({}); \
+         without Castellan, store it by hand under Settings › Credentials.",
+        source.target(),
+        source.display()
+    )
 }
 
 /// A field of an enabled tile that reads an entry under the shared rule (a standard or a

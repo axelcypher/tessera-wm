@@ -4,6 +4,10 @@
 //!
 //! The states are read when the page is opened, with "Check again", after a value was stored and
 //! after the configuration was saved (the list follows the saved file).
+//!
+//! The masked field keeps no undo history ([`without_undo`]), so egui holds no earlier states of
+//! the value, and its state is removed when the dialog closes; see
+//! [`crate::credentials::SecretValue`] for what wiping covers.
 
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 
@@ -102,12 +106,26 @@ fn entry(ui: &mut Ui, ctx: &mut Ctx<'_>, row: &Row) {
                     kit::chip(ui, MISSING, p.warning);
                 }
                 EntryState::Unknown(error) => {
-                    kit::chip(ui, "Unknown", p.warning)
-                        .on_hover_text(format!("The Credential Manager cannot be asked: {error}"));
+                    kit::chip(ui, "Unknown", p.warning).on_hover_text(format!("This entry cannot be checked: {error}"));
                 }
             }
         });
     });
+}
+
+/// The id of the masked field of the dialog for `target`.
+fn value_id(target: &str) -> egui::Id {
+    egui::Id::new(("credential-value", target))
+}
+
+/// Gives the text field `id` an undo history that keeps nothing: egui's default one keeps copies
+/// of the typed value (up to 100 earlier states, and the one being typed) with the field's state
+/// until the program ends. Without it, Ctrl+Z does nothing in this field.
+fn without_undo(ctx: &egui::Context, id: egui::Id) {
+    use egui::util::undoer::{Settings, Undoer};
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    state.set_undoer(Undoer::with_settings(Settings { max_undos: 0, ..Settings::default() }));
+    egui::TextEdit::store_state(ctx, id, state);
 }
 
 /// The dialog "Store value…" while one is open.
@@ -115,18 +133,20 @@ fn dialog(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let Some(mut input) = ctx.state.credential_input.take() else { return };
     let mut close = false;
     let mut store = false;
+    let id = value_id(&input.target);
     egui::Modal::new(egui::Id::new("credential-store")).show(ui.ctx(), |ui| {
         ui.set_max_width(520.0);
         ui.heading("Store value");
         ui.label(&input.purpose);
         ui.label(RichText::new(&input.target).monospace());
         ui.add_space(theme::GAP_S);
+        without_undo(ui.ctx(), id);
         let field = ui.add(
             widgets::field(input.value.text_mut())
                 .password(true)
                 .hint_text("Value")
                 .desired_width(f32::INFINITY)
-                .id(egui::Id::new(("credential-value", &input.target))),
+                .id(id),
         );
         if ui.memory(|m| m.focused().is_none()) {
             field.request_focus();
@@ -150,6 +170,10 @@ fn dialog(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             close = true;
         }
     });
+    if store || close {
+        // Nothing of the field stays with egui once the dialog is gone.
+        ui.ctx().data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id));
+    }
     if store {
         let value = std::mem::take(&mut input.value);
         ctx.act(Action::StoreCredential { target: input.target.clone(), value });
@@ -163,7 +187,8 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use crate::ui::test_support::{doc, render, shows, shows_part};
+    use crate::document::Document;
+    use crate::ui::test_support::{doc, frame, render, shows, shows_part, themed};
     use crate::ui::widgets::{Live, UiState};
 
     fn row(target: &str, state: EntryState) -> Row {
@@ -224,5 +249,63 @@ mod tests {
         assert!(!shows_part(&texts, "hunter2"), "{texts:?}");
         assert!(state.credential_input.is_some(), "the dialog stays open");
         assert!(!format!("{state:?}").contains("hunter2"));
+    }
+
+    /// One frame of the page in `egui_ctx` with `events` as its input.
+    fn draw(egui_ctx: &egui::Context, d: &mut Document, state: &mut UiState, events: Vec<egui::Event>) {
+        let live = Live::default();
+        let _ = frame(egui_ctx, events, |ui| {
+            let mut ctx = Ctx { doc: &mut *d, state: &mut *state, live: &live };
+            page(ui, &mut ctx);
+        });
+    }
+
+    /// Finding P9v18-N5: egui's undo history of the masked field keeps no copy of the typed
+    /// value (neither an earlier state nor the one being typed), Ctrl+Z does nothing there, and
+    /// the field's state is gone once the dialog closes.
+    #[test]
+    fn the_field_keeps_no_undo_history() {
+        let target = "latinum/github/releases";
+        let egui_ctx = themed(egui::Theme::Dark);
+        let mut d = doc("");
+        let mut state = UiState {
+            credential_input: Some(CredentialInput {
+                target: target.into(),
+                purpose: "Updates".into(),
+                value: SecretValue::default(),
+            }),
+            ..UiState::default()
+        };
+        // The field takes the focus, then the value is typed in two steps.
+        draw(&egui_ctx, &mut d, &mut state, Vec::new());
+        draw(&egui_ctx, &mut d, &mut state, Vec::new());
+        draw(&egui_ctx, &mut d, &mut state, vec![egui::Event::Text("hunt".into())]);
+        draw(&egui_ctx, &mut d, &mut state, vec![egui::Event::Text("er2".into())]);
+        let typed = |state: &mut UiState| state.credential_input.as_mut().unwrap().value.text_mut().clone();
+        assert_eq!(typed(&mut state), "hunter2", "the value was typed");
+        let undoer = egui::TextEdit::load_state(&egui_ctx, value_id(target)).unwrap().undoer();
+        assert!(!undoer.is_in_flux(), "the value being typed is not kept");
+        assert_eq!(format!("{undoer:?}"), "Undoer { undo count: 0, redo count: 0 }");
+
+        let undo = egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        draw(&egui_ctx, &mut d, &mut state, vec![undo]);
+        assert_eq!(typed(&mut state), "hunter2", "nothing to undo");
+
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(&egui_ctx, &mut d, &mut state, vec![escape]);
+        assert!(state.credential_input.is_none(), "closed");
+        assert!(egui::TextEdit::load_state(&egui_ctx, value_id(target)).is_none(), "the field's state is removed");
     }
 }

@@ -39,15 +39,19 @@ such as `-rc.1`.
   Castellan): the Vault field `<mount>/<path>#<FIELD>` is the generic credential
   `<mount>/<path>/<FIELD>` (user `latinum`). Status tiles read their standard entries
   (`apps/server/argocd/api-tessera/TOKEN`, …) without any configuration; Gatus, backup-ui and
-  crontab-ui are asked without authentication while their entries do not exist, Kubernetes,
-  Argo CD and Komodo name the missing entry on the tile and in `tesserac fx status`, with where
-  Castellan takes it from. The daemon writes Tessera's app list for Castellan,
+  crontab-ui are asked without authentication while their entries do not exist (backup-ui and
+  crontab-ui only while `username` and `password` are both empty: a field written alone needs
+  the other's standard entry), Kubernetes, Argo CD and Komodo name the missing entry on the tile
+  and in `tesserac fx status`, with where Castellan takes it from. An entry with an empty value
+  counts as missing. The daemon writes Tessera's app list for Castellan,
   `%LOCALAPPDATA%\Latinum\credentials\tessera.json`: the entries of the enabled tiles and the
-  update token, after every applied configuration change and only when it changes, so that
-  Castellan can create them from Vault
+  update token, after every applied configuration change and only when it changes (a failed
+  write is tried again after 5 seconds and at the next change), so that Castellan can create
+  them from Vault
   ([docs/wallpapers.md](docs/wallpapers.md#widgets-homelab-status-tiles)).
 * Settings: **System › Credentials** lists these entries with their purpose, their Vault field
-  and whether they exist, and stores a value by hand (masked, only for names of the list); empty
+  and whether they hold a value, and stores a value by hand (masked, without undo history, only
+  for names of the list); empty
   credential fields of a tile show the standard entry they read (*Default: …*)
   ([docs/settings.md](docs/settings.md#credentials)).
 * Homelab status tiles on the wallpaper: a Kubernetes cluster, a host with Glances, crontab-ui,

@@ -114,15 +114,20 @@ fn tiles_read_their_standard_entries() {
             panic!("{auth:?}")
         };
         assert!(user.standard && password.standard && !auth.required);
+        assert!(auth.may_skip(user) && auth.may_skip(password), "both empty: asked without them");
         assert_eq!(user.source().unwrap().field(), "USERNAME");
         let auth = tile_auth(&widget(kind, |w| w.username = " backup ".into()));
-        assert!(
-            matches!(&auth.authorization, Authorization::Basic { user: BasicUser::Name(u), password } if u == "backup" && password.standard)
-        );
+        let Authorization::Basic { user: BasicUser::Name(u), password } = &auth.authorization else {
+            panic!("{auth:?}")
+        };
+        assert!(u == "backup" && password.standard);
+        assert!(!auth.may_skip(password), "a written user needs the standard password");
         let auth = tile_auth(&widget(kind, |w| w.password = Some(SecretRef::Env("P".into()))));
-        assert!(
-            matches!(&auth.authorization, Authorization::Basic { user: BasicUser::Entry(_), password } if !password.standard)
-        );
+        let Authorization::Basic { user: BasicUser::Entry(user), password } = &auth.authorization else {
+            panic!("{auth:?}")
+        };
+        assert!(!password.standard);
+        assert!(!auth.may_skip(user), "a written password needs the standard user");
         // A token written in the file replaces basic authentication.
         let auth = tile_auth(&widget(kind, |w| w.token = Some(SecretRef::Env("T".into()))));
         assert!(matches!(auth.authorization, Authorization::Bearer(_)));
@@ -175,20 +180,13 @@ fn placeholders_name_the_standard_entry() {
 
 #[test]
 fn the_missing_entry_text_is_the_uniform_one() {
-    let de =
-        missing_entry_text("apps/server/argocd/api-tessera/TOKEN", Some("apps/server/argocd/api-tessera#TOKEN"), true);
+    let source = VaultSource::new("apps", "server/argocd/api-tessera", "TOKEN").unwrap();
     assert_eq!(
-        de,
-        "Eintrag „apps/server/argocd/api-tessera/TOKEN“ fehlt im Windows-Tresor. Castellan legt ihn aus Vault an \
-         (apps/server/argocd/api-tessera#TOKEN); ohne Castellan unter Einstellungen › Zugangsdaten von Hand speichern."
+        missing_entry_text(&source),
+        "The entry \"apps/server/argocd/api-tessera/TOKEN\" is missing from the Windows Credential Manager. \
+         Castellan creates it from Vault (apps/server/argocd/api-tessera#TOKEN); without Castellan, store it by hand \
+         under Settings › Credentials."
     );
-    let en = missing_entry_text("a/b/C", Some("a/b#C"), false);
-    assert_eq!(
-        en,
-        "The entry \"a/b/C\" is missing from the Windows Credential Manager. Castellan creates it from Vault (a/b#C); \
-         without Castellan, store it by hand under Settings › Credentials."
-    );
-    assert!(missing_entry_text("x", None, false).contains("Settings › Credentials"));
 }
 
 /// The list holds the standards and `vault:` references of the enabled tiles and the update

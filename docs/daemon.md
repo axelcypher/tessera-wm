@@ -362,7 +362,7 @@ operating system; it does not poll.
 | `%LOCALAPPDATA%\Tessera\update.json` | What the last check for a new version of Tessera found, the server's `ETag` and the last version announced (see `[update]` in the configuration documentation). |
 | `%LOCALAPPDATA%\Tessera\updates\` | The last installer the updater downloaded and verified, with the installer's log. |
 | `%LOCALAPPDATA%\Tessera\logs\` | Daily log files, kept for `[daemon] log_retention_days` (default 7). |
-| `%LOCALAPPDATA%\Latinum\credentials\tessera.json` | Tessera's app list for Castellan: the Windows Credential Manager entries it reads (the standard entries and `vault:` references of the enabled status tiles, and the update token), written after every applied configuration change when its content changes (see [wallpapers.md](wallpapers.md#widgets-homelab-status-tiles)). The folder is shared by the Latinum applications; `TESSERA_DATA_HOME` does not move it. |
+| `%LOCALAPPDATA%\Latinum\credentials\tessera.json` | Tessera's app list for Castellan: the Windows Credential Manager entries it reads (the standard entries and `vault:` references of the enabled status tiles, and the update token), written after every applied configuration change when its content changes; a failed write is tried once more after 5 seconds and again after the next applied configuration (see [wallpapers.md](wallpapers.md#widgets-homelab-status-tiles)). The folder is shared by the Latinum applications; `TESSERA_DATA_HOME` does not move it. |
 
 `TESSERA_DATA_HOME` moves everything under `%LOCALAPPDATA%\Tessera`. `tesserac paths` prints the
 locations in use and `tesserac log` shows the end of the newest log file. The log level is

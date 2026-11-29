@@ -26,7 +26,7 @@ use windows::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CREDENTIALW, Cred
 use windows::core::{PCWSTR, w};
 
 use crate::fetch::{
-    Fetch, FetchError, HttpRequest, HttpResponse, Method, SecretError, Secrets, Target, decode_credential,
+    Fetch, FetchError, HttpRequest, HttpResponse, Method, SecretError, Secrets, Target, Unusable, credential_value,
 };
 use crate::view::Lang;
 
@@ -298,18 +298,18 @@ fn read_credential(name: &str) -> Result<String, SecretError> {
         } else {
             std::slice::from_raw_parts_mut(c.CredentialBlob, c.CredentialBlobSize as usize)
         };
-        let text = decode_credential(blob);
+        let text = credential_value(blob);
         for b in blob.iter_mut() {
             std::ptr::write_volatile(b, 0);
         }
         CredFree(credential.cast_const().cast());
         text
     };
-    match text {
-        Some(text) if !text.trim().is_empty() => Ok(text),
-        Some(_) => Err(SecretError::Missing(format!("the credential '{name}' is empty"))),
-        None => Err(SecretError::Unreadable(format!("the credential '{name}' is not text"))),
-    }
+    // The rule shared with the settings' page: an empty value counts as missing.
+    text.map_err(|why| match why {
+        Unusable::Empty => SecretError::Missing(format!("the credential '{name}' is empty")),
+        Unusable::NotText => SecretError::Unreadable(format!("the credential '{name}' is not text")),
+    })
 }
 
 /// The language of Windows' user interface: German if its primary language is German.

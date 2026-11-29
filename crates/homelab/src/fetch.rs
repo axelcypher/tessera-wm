@@ -242,6 +242,43 @@ pub fn decode_credential(blob: &[u8]) -> Option<String> {
     Some(text)
 }
 
+/// Why a stored credential holds no value the tiles can send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Unusable {
+    /// Empty, or nothing but white space and line endings: the entry counts as missing.
+    Empty,
+    /// Neither UTF-16LE nor UTF-8.
+    NotText,
+}
+
+/// The value of a stored credential ([`decode_credential`]) unless it is [`Unusable`]. This is the
+/// one rule of the tiles, which send the value, and of the settings' page System › Credentials,
+/// which shows *Present* only for a value the tiles would send: an empty value counts as
+/// missing on both.
+///
+/// # Errors
+///
+/// The value is empty or not text, see [`Unusable`].
+pub fn credential_value(blob: &[u8]) -> Result<String, Unusable> {
+    match decode_credential(blob) {
+        Some(text) if !text.trim().is_empty() => Ok(text),
+        Some(mut text) => {
+            wipe(&mut text);
+            Err(Unusable::Empty)
+        }
+        None => Err(Unusable::NotText),
+    }
+}
+
+/// [`credential_value`] when only the state matters: the decoded value is overwritten at once.
+///
+/// # Errors
+///
+/// The value is empty or not text, see [`Unusable`].
+pub fn credential_state(blob: &[u8]) -> Result<(), Unusable> {
+    credential_value(blob).map(|mut text| wipe(&mut text))
+}
+
 /// What went wrong with a tile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorKind {
@@ -277,20 +314,10 @@ impl TileError {
     }
 
     /// A missing entry of the shared rule: the detail is the uniform text of the Latinum
-    /// applications (in English, like the status), the entry is named on the tile.
+    /// applications (in English, like all of the status), the tile names the entry in its own
+    /// language ([`Self::reason`]).
     fn missing(source: &VaultSource) -> Self {
-        Self {
-            kind: ErrorKind::Credential,
-            detail: missing_entry_text(&source.target(), Some(&source.display()), false),
-            entry: Some(source.clone()),
-        }
-    }
-
-    /// The uniform text about a missing entry in German or English (`None`: no entry is missing).
-    #[must_use]
-    pub fn missing_text(&self, lang: Lang) -> Option<String> {
-        let source = self.entry.as_ref()?;
-        Some(missing_entry_text(&source.target(), Some(&source.display()), lang == Lang::De))
+        Self { kind: ErrorKind::Credential, detail: missing_entry_text(source), entry: Some(source.clone()) }
     }
 
     /// The short reason a tile shows below `Error`.
@@ -377,7 +404,9 @@ fn auth_headers(q: &TileQuery, secrets: &dyn Secrets) -> Result<Headers, TileErr
                 BasicUser::Name(name) => Some(SecretText(name.clone())),
                 BasicUser::Entry(c) => secret(secrets, auth, c)?,
             };
-            // Both are needed: a missing optional standard leaves basic authentication out.
+            // Both are needed: missing optional standards (both halves empty) leave basic
+            // authentication out; with one half written, the other is required
+            // (`TileAuth::may_skip`), so `secret` names its entry instead.
             if let Some(user) = user
                 && let Some(p) = secret(secrets, auth, password)?
             {
@@ -682,6 +711,16 @@ pub(crate) mod tests {
         assert_eq!(decode_credential(b"token-123").as_deref(), Some("token-123"));
         assert_eq!(decode_credential(b"").as_deref(), Some(""));
         assert_eq!(decode_credential(&[0xff, 0xfe, 0xfd]), None);
+        // The rule of the tiles and the settings' page: an empty value counts as missing.
+        assert_eq!(credential_value(&utf16("token\r\n")).as_deref(), Ok("token"));
+        let empties: [Vec<u8>; 7] =
+            [Vec::new(), b"\n".to_vec(), b"\r\n".to_vec(), b"  ".to_vec(), utf16("\r\n"), utf16(" \t "), utf16("\0")];
+        for empty in &empties {
+            assert_eq!(credential_value(empty), Err(Unusable::Empty), "{empty:?}");
+            assert_eq!(credential_state(empty), Err(Unusable::Empty), "{empty:?}");
+        }
+        assert_eq!(credential_state(&[0xff, 0xfe, 0xfd]), Err(Unusable::NotText));
+        assert_eq!(credential_state(&utf16("geheim")), Ok(()));
     }
 
     #[test]
@@ -757,7 +796,6 @@ pub(crate) mod tests {
         );
         assert_eq!(e.reason(Lang::De), "Eintrag „apps/server/argocd/api-tessera/TOKEN“ fehlt");
         assert_eq!(e.reason(Lang::En), "entry \"apps/server/argocd/api-tessera/TOKEN\" missing");
-        assert!(e.missing_text(Lang::De).is_some_and(|t| t.starts_with("Eintrag „apps/server/argocd/api-tessera/TOKEN“ fehlt im Windows-Tresor. Castellan legt ihn aus Vault an (apps/server/argocd/api-tessera#TOKEN)")));
         // Kubernetes: the entry of its name.
         let q = query(WidgetKind::Kubernetes, |w| w.name = "k3s".into());
         let e = fetch_tile(&q, &FakeFetch::default(), &NoEntries).unwrap_err();
@@ -810,7 +848,7 @@ pub(crate) mod tests {
         let e = fetch_tile(&q, &FakeFetch::default(), &FakeSecrets).unwrap_err();
         assert_eq!(e.entry.map(|s| s.target()).as_deref(), Some("apps/server/missing/x/TOKEN"));
         // Other errors are not about an entry.
-        assert_eq!(TileError::new(ErrorKind::Refused, "x").missing_text(Lang::En), None);
+        assert_eq!(TileError::new(ErrorKind::Refused, "x").entry, None);
     }
 
     #[test]

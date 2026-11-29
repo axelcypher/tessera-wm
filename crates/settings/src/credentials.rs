@@ -6,8 +6,9 @@
 //! ([`tessera_config::credentials::app_list`]); the purposes are in English, like the rest of the
 //! settings. A value is stored only under a name of that list ([`store`] checks it, whatever the
 //! user interface offered): a generic credential with the user `latinum` and the value in
-//! UTF-16LE, the shared rule of the Latinum applications. Values are never read back or shown;
-//! the page only asks whether an entry exists.
+//! UTF-16LE, the shared rule of the Latinum applications. Values are never handed to the page or
+//! shown; the page only asks whether an entry holds a value, by the rule of the tiles
+//! ([`presence`]).
 //!
 //! The store is a trait, so that the logic is tested with a fake one; the real one is
 //! [`crate::platform::SystemCredentials`] (Windows only).
@@ -20,10 +21,11 @@ use tessera_config::credentials::{self as rule, AppListEntry};
 
 /// The Windows Credential Manager, or a fake one in tests.
 pub trait CredentialStore {
-    /// Whether the generic credential `target` exists (its value is not read into the caller).
+    /// Whether the generic credential `target` holds a value, by the rule of the tiles
+    /// ([`presence`]: an empty value counts as missing). The value is not handed to the caller.
     ///
     /// # Errors
-    /// The store cannot be asked.
+    /// The store cannot be asked, or the value is not text.
     fn exists(&self, target: &str) -> Result<bool, String>;
 
     /// Writes the generic credential `target` with the user [`rule::CREDMAN_USER`] and `value` as
@@ -34,8 +36,12 @@ pub trait CredentialStore {
     fn write(&self, target: &str, value: &SecretValue) -> Result<(), String>;
 }
 
-/// A value typed for an entry. It never appears in debug output or logs, and its memory is
-/// overwritten when it is dropped.
+/// A value typed for an entry. It never appears in debug output, logs or the texts the page draws.
+/// Wiping is best effort: the text it holds is overwritten when it is wiped or dropped, but
+/// buffers the `String` left behind while it grew, and the copies egui makes of the field's text
+/// while drawing it, are freed without being overwritten. The masked field keeps no undo history
+/// (`crate::ui::credentials_page`), so egui holds no earlier states of the value between frames,
+/// and its state is removed when the dialog closes. Nothing of it reaches the disk.
 #[derive(Clone, Default)]
 pub struct SecretValue(String);
 
@@ -87,12 +93,29 @@ impl Drop for SecretValue {
 /// Whether an entry is in the Credential Manager.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntryState {
-    /// It exists (its value is not looked at).
+    /// It holds a value the tiles can use (the value is not shown).
     Present,
-    /// It does not exist.
+    /// It does not exist, or its value is empty: the tiles treat both alike ([`presence`]).
     Missing,
-    /// The Credential Manager cannot be asked: why.
+    /// The entry cannot be checked: why (the Credential Manager cannot be asked, or the value is
+    /// not text).
     Unknown(String),
+}
+
+/// Whether a stored value counts as present: the one rule of the tiles
+/// ([`tessera_homelab::credential_state`]), so that the page says *Missing* exactly where a tile
+/// says *entry "…" missing*. The decoded value is overwritten at once.
+///
+/// # Errors
+/// The value is not text (a tile cannot use it either).
+pub fn presence(blob: &[u8]) -> Result<bool, String> {
+    match tessera_homelab::credential_state(blob) {
+        Ok(()) => Ok(true),
+        Err(tessera_homelab::Unusable::Empty) => Ok(false),
+        Err(tessera_homelab::Unusable::NotText) => {
+            Err("the stored value is not text; store the value again".to_owned())
+        }
+    }
 }
 
 /// One row of the area: an entry of the app list and its state.
@@ -198,7 +221,8 @@ mod tests {
             if self.broken {
                 return Err("access denied".into());
             }
-            Ok(self.entries.borrow().contains_key(target))
+            // As the Windows store does: the value by the rule of the tiles.
+            self.entries.borrow().get(target).map_or(Ok(false), |blob| presence(blob))
         }
         fn write(&self, target: &str, value: &SecretValue) -> Result<(), String> {
             if self.broken {
@@ -220,10 +244,14 @@ mod tests {
         .unwrap()
     }
 
+    fn utf16(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
     #[test]
     fn the_rows_are_the_app_list_with_their_state() {
         let store = FakeStore::default();
-        store.entries.borrow_mut().insert("apps/server/argocd/api-tessera/TOKEN".into(), Vec::new());
+        store.entries.borrow_mut().insert("apps/server/argocd/api-tessera/TOKEN".into(), utf16("token"));
         let found = rows(&store, &app_list(&tiles()));
         let targets: Vec<&str> = found.iter().map(|r| r.target.as_str()).collect();
         assert_eq!(
@@ -239,6 +267,27 @@ mod tests {
 
         let broken = FakeStore { broken: true, ..FakeStore::default() };
         assert!(rows(&broken, &app_list(&tiles())).iter().all(|r| matches!(r.state, EntryState::Unknown(_))));
+    }
+
+    /// Finding P9v18-N3: an entry with an empty value (or only a line ending or white space) is
+    /// *Missing* on the page, as on the tile, which says *entry "…" missing* for it; a value that
+    /// is not text cannot be checked.
+    #[test]
+    fn an_empty_entry_is_missing_like_on_the_tile() {
+        let target = "apps/server/argocd/api-tessera/TOKEN";
+        for empty in [Vec::new(), utf16("\r\n"), b"\n".to_vec(), utf16("   "), utf16("\0")] {
+            let store = FakeStore::default();
+            store.entries.borrow_mut().insert(target.into(), empty.clone());
+            assert_eq!(rows(&store, &app_list(&tiles()))[0].state, EntryState::Missing, "{empty:?}");
+            // The tile's rule says the same.
+            assert_eq!(tessera_homelab::credential_value(&empty), Err(tessera_homelab::Unusable::Empty));
+        }
+        let store = FakeStore::default();
+        store.entries.borrow_mut().insert(target.into(), vec![0xff, 0xfe, 0xfd]);
+        assert!(
+            matches!(rows(&store, &app_list(&tiles()))[0].state, EntryState::Unknown(ref why) if why.contains("not text"))
+        );
+        assert_eq!(presence(&utf16("token\r\n")), Ok(true));
     }
 
     /// Only names of the app list are written, exactly as listed, and never an empty value.

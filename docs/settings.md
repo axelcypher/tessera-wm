@@ -668,14 +668,20 @@ row per credential that an enabled status tile reads from its standard entry or 
 reference, and the token of the automatic updates. Each row shows what the entry is for, its
 name (monospace), its field in Vault (dimmed, `<mount>/<path>#<FIELD>`) and its state:
 **Present** (accent colour) or **Missing** (warning colour; *Unknown* with the reason when the
-Credential Manager cannot be asked). Values are never shown.
+Credential Manager cannot be asked or the value is not text). An entry whose value is empty, or
+only white space or a line ending, is **Missing**, by the same rule as the tiles, which say
+*entry "…" missing* for it. Values are never shown.
 
 **Store value…** opens a dialog with a masked field: **Store** writes the generic credential
 with that name, the user `latinum` and the value in UTF-16LE (a line ending at the end of a
 pasted value is dropped), for this Windows user on this computer. Only names of the current
 list are written; the check is in the code that writes, against the list of the saved file.
 Castellan overwrites the value with the one from Vault at its next sync when its automatic sync
-is on. **Check again** reads the states again; they are also read when the page opens, after a
+is on. The field keeps no undo history (Ctrl+Z does nothing there), so the settings hold no
+earlier states of the value, and they forget the field when the dialog closes; the typed value
+is overwritten in memory when it is stored or the dialog is cancelled (best effort: buffers left
+behind while the value grew and copies egui makes while drawing the field are freed without
+being overwritten; nothing reaches the disk). **Check again** reads the states again; they are also read when the page opens, after a
 value was stored and after the configuration was saved.
 
 ### Import settings

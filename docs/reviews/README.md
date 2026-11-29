@@ -148,7 +148,7 @@ abgelegt und begründet die vergebene Note.
 | 15 – App-Regeln (Nachprüfung: P15v4-M1, P15v4-N1) | 5 | 9.35 | **bestanden** | [phase-15-attempt-5.md](phase-15-attempt-5.md) |
 | 15 – App-Regeln (Nachtrag: App-Gruppen) | 6 | 9.1 | **bestanden** | [phase-15-attempt-6.md](phase-15-attempt-6.md) |
 
-## Offene Punkte (Stand 28.11.2026)
+## Offene Punkte (Stand 29.11.2026)
 
 - **Phase 9, Nachtrag Homelab-Statuskacheln (Versuche 13/14):** Sieben Kacheln (`kubernetes`,
   `glances`, `crontab-ui`, `backup-ui`, `gatus`, `argocd`, `komodo`) als freie Wallpaper-Widgets,
@@ -191,10 +191,19 @@ abgelegt und begründet die vergebene Note.
 - **Phase 9, Nachtrag Zugangsdaten aus Standardpfaden (Versuch 18):** Leere Zugangsfelder der
   Kacheln lesen den Standard-Eintrag im Windows-Tresor, den Castellan aus Vault füllt;
   `vault:`-Verweis, App-Liste `tessera.json` (Daemon), Einstellungsseite „Credentials“. Mit 9.1
-  bestanden. Offen, alle niedrig: P9v18-N1 bis P9v18-N5 (Passwort ohne Standard-Benutzer fällt
-  still weg; erneuter Schreibversuch der Liste erst bei der nächsten Änderung; leerer Eintrag als
-  „Present“; langer Text für fehlende Einträge ungenutzt; Undo-Speicher der Eingabe); werden vor
-  dem Merge behoben und nachgeprüft. Windows-Laufzeit (echter Tresor) nur gebaut.
+  bestanden. P9v18-N1 bis P9v18-N5 (alle niedrig) danach behoben, noch nicht nachgeprüft:
+  N1 (ein allein geschriebener `username` oder `password` braucht den Standard-Eintrag der
+  anderen Hälfte; fehlt er, nennt die Kachel ihn, statt still ohne Anmeldung zu fragen; nur bei
+  zwei leeren Feldern bleibt es beim Fragen ohne Anmeldung), N2 (die Liste gilt erst nach
+  erfolgreichem Schreiben als geschrieben; ein Fehlschlag wird nach 5 s einmal und bei der
+  nächsten Veröffentlichung erneut versucht, keine Schleife), N3 (eine Regel
+  `tessera_homelab::credential_value` für Kachel und Seite: leerer Wert, auch nur Zeilenende,
+  ist „Missing“), N4 (der lange Text bleibt nur auf Englisch im Status, wie der ganze Status;
+  die ungenutzte deutsche Fassung `TileError::missing_text` ist entfernt, begründet in
+  `docs/wallpapers.md`), N5 (das maskierte Feld hat keinen Undo-Speicher mehr, sein Zustand wird
+  beim Schließen entfernt; Doku von `SecretValue` auf „best effort“ angepasst). Die
+  Review-Tests sind als `crates/homelab/src/review_p9a18.rs` übernommen; der Test zu N1 prüft
+  jetzt die Behebung. Windows-Laufzeit (echter Tresor) nur gebaut.
 - **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
   (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
   8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in

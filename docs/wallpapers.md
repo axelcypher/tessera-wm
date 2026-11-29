@@ -1388,19 +1388,25 @@ The standard entries (Vault mount `apps`):
 | `kubernetes` | `token` → `apps/server/<name>/api-tessera/TOKEN` (`<name>`: the `name` written for the tile; without one, or with one that is not a single path segment, there is no standard entry: the tile asks without a token and the configuration check warns) | the tile shows *entry "…" missing* |
 | `komodo` | `api_key` → `apps/server/komodo/api-tessera/API_KEY`, `api_secret` → `…/API_SECRET` | the tile shows *entry "…" missing* |
 | `gatus` | `token` → `apps/server/gatus/api-tessera/TOKEN` | asked without authentication |
-| `backup-ui`, `crontab-ui` | `username` → `apps/server/<kind>/api-tessera/USERNAME`, `password` → `…/PASSWORD` (a user written in the file as plain text is used as it is) | asked without authentication |
+| `backup-ui`, `crontab-ui` | `username` → `apps/server/<kind>/api-tessera/USERNAME`, `password` → `…/PASSWORD` (a user written in the file as plain text is used as it is) | asked without authentication while both fields are empty; with one of them written, the tile shows *entry "…" missing* for the other |
 | `glances` | none | — |
 
 A written field always wins: a `token`, or a `username` with a `password`, replaces the
-standard authentication of the kind. Empty fields are never filled in the file; the settings
-show the standard entry as the placeholder of the empty field (*Default: …*).
+standard authentication of the kind. A `username` or a `password` written alone takes the other
+half from its standard entry, and then that entry is needed: without it the tile names it
+instead of dropping the written field and asking without authentication. Empty fields are never
+filled in the file; the settings show the standard entry as the placeholder of the empty field
+(*Default: …*). An entry whose value is empty (or only white space or a line ending) counts as
+missing, on the tiles as in the settings.
 
 When an entry is missing that a tile needs, the tile says *entry "…" missing* with its name (in
 the tile's language), and `tesserac fx status` gives the uniform text of the Latinum
 applications, in English like the rest of the status: *The entry
 "apps/server/argocd/api-tessera/TOKEN" is missing from the Windows Credential Manager. Castellan
 creates it from Vault (apps/server/argocd/api-tessera#TOKEN); without Castellan, store it by hand
-under Settings › Credentials.*
+under Settings › Credentials.* Tessera has this long text in English only: the status, the log
+and the settings are English throughout, and a tile has room only for the short form, which
+follows its `language`.
 
 **The app list for Castellan.** So that Castellan knows which entries to create, Tessera keeps
 its app list in `%LOCALAPPDATA%\Latinum\credentials\tessera.json` (format 1, app `tessera`,
@@ -1411,7 +1417,9 @@ of the automatic updates (`latinum/github/releases` from
 listed: Tessera cannot know where their values come from. The daemon writes the list at its start
 and after every configuration it applies (a refused configuration leaves it as it is), only when
 its content changes, atomically (a temporary file in the same folder, then a rename; one more
-attempt after a failure); errors are only logged. The entries are sorted by name (ordinal), at
+attempt after a failure); errors are only logged. A list that still could not be written is
+tried once more after 5 seconds and again after the next configuration the daemon applies, even
+when its content is the same; there is no loop of attempts. The entries are sorted by name (ordinal), at
 most 128 entries and 64 KB (the entries at the end are left out and logged, never the update
 token). Two fields whose entries differ only in upper and lower case are refused by the
 configuration check (the Credential Manager does not tell them apart), and so is a field that

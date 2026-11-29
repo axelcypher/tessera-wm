@@ -26,8 +26,9 @@ use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
 
 use super::PathMap;
 
-/// Whether the generic credential `target` exists. Its value is in memory of the system for a
-/// moment (`CredReadW` returns it) and is wiped and freed without being looked at.
+/// Whether the generic credential `target` holds a value, by the rule of the tiles
+/// ([`crate::credentials::presence`]: an empty value counts as missing). The value is in memory of
+/// the system for a moment (`CredReadW` returns it); it is checked, then wiped and freed.
 pub(super) fn credential_exists(target: &str) -> Result<bool, String> {
     let name: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
     let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
@@ -36,15 +37,21 @@ pub(super) fn credential_exists(target: &str) -> Result<bool, String> {
     match unsafe { CredReadW(PCWSTR(name.as_ptr()), CRED_TYPE_GENERIC, None, &raw mut credential) } {
         Ok(()) => {
             // SAFETY: `CredReadW` succeeded, so `credential` is valid until `CredFree`; the blob
-            // has `CredentialBlobSize` bytes (or is null), wiped before it is freed.
+            // has `CredentialBlobSize` bytes (or is null when empty), wiped before it is freed.
             unsafe {
                 let c = &*credential;
-                if !c.CredentialBlob.is_null() && c.CredentialBlobSize > 0 {
-                    std::slice::from_raw_parts_mut(c.CredentialBlob, c.CredentialBlobSize as usize).fill(0);
+                let blob = if c.CredentialBlob.is_null() || c.CredentialBlobSize == 0 {
+                    &mut [][..]
+                } else {
+                    std::slice::from_raw_parts_mut(c.CredentialBlob, c.CredentialBlobSize as usize)
+                };
+                let present = crate::credentials::presence(blob);
+                for b in blob.iter_mut() {
+                    std::ptr::write_volatile(b, 0);
                 }
                 CredFree(credential.cast_const().cast());
+                present
             }
-            Ok(true)
         }
         Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(false),
         Err(e) => Err(e.message()),
