@@ -116,6 +116,7 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Nachtrag: Kacheln wie die Info-Leiste der Homepage, ohne Karte) | 15 | 8.9 | **bestanden** | [phase-9-attempt-15.md](phase-9-attempt-15.md) |
 | 9 – Wallpaper-Widgets (Nachprüfung P9v15-N1 bis N5; Nachtrag: Striche so hoch wie der Inhalt, Kacheln eines Monitors gleich hoch) | 16 | 9.0 | **bestanden** | [phase-9-attempt-16.md](phase-9-attempt-16.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: kurze Striche innerhalb einer Kachel, 24 px, mittig) | 17 | 9.1 | **bestanden** | [phase-9-attempt-17.md](phase-9-attempt-17.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: Zugangsdaten der Kacheln aus Standardpfaden, App-Liste für Castellan) | 18 | 9.1 | **bestanden** | [phase-9-attempt-18.md](phase-9-attempt-18.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
@@ -187,6 +188,13 @@ abgelegt und begründet die vergebene Note.
   `crates/fx/src/review_p9a17.rs` übernommen. Offen, niedrig und optional: P9v17-N2 (y und Höhe
   des Strichs nicht gerundet, bei 125 % und 150 % liegen die Enden zwischen zwei Pixeln). Der
   Direct2D-Renderer ist nur gebaut, nicht am echten Bildschirm geprüft.
+- **Phase 9, Nachtrag Zugangsdaten aus Standardpfaden (Versuch 18):** Leere Zugangsfelder der
+  Kacheln lesen den Standard-Eintrag im Windows-Tresor, den Castellan aus Vault füllt;
+  `vault:`-Verweis, App-Liste `tessera.json` (Daemon), Einstellungsseite „Credentials“. Mit 9.1
+  bestanden. Offen, alle niedrig: P9v18-N1 bis P9v18-N5 (Passwort ohne Standard-Benutzer fällt
+  still weg; erneuter Schreibversuch der Liste erst bei der nächsten Änderung; leerer Eintrag als
+  „Present“; langer Text für fehlende Einträge ungenutzt; Undo-Speicher der Eingabe); werden vor
+  dem Merge behoben und nachgeprüft. Windows-Laufzeit (echter Tresor) nur gebaut.
 - **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
   (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
   8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in
