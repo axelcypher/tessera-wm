@@ -38,9 +38,11 @@ Die Doku liegt in `docs/`. Eine Funktionsliste steht im README.
   waren, wechseln nicht nachträglich und warten, bis helen zurück ist (GitHub bricht sie nach 24 h
   ab). Das Linux-Image (`helen/actions-runner`, Dockerfile auf helen) bringt build-essential, curl,
   tar und coreutils mit; jeder Windows-Runner hat eigene Rust-Ordner (`CARGO_HOME`/`RUSTUP_HOME`),
-  `dtolnay/rust-toolchain` stellt sich also nicht gegenseitig um.
-- **Übernahme:** per Pull Request `dev` → `main`, erst nach bestandenem Review. Der
-  Auftraggeber merged.
+  `dtolnay/rust-toolchain` stellt sich also nicht gegenseitig um. Für den Paketbau braucht der
+  Windows-Runner das .NET SDK und Zugang zu `api.nuget.org`: WiX wird je Job von dort in den
+  temporären Ordner des Jobs geladen.
+- **Übernahme:** Feature-, Fix- und Dependabot-PRs nach `dev`, Releases per PR `dev` → `main`;
+  gemergt wird nach bestandenem Review und grüner CI (Automerge, siehe oben).
 
 ## Review-Stand
 

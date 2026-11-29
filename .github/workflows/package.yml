@@ -161,9 +161,12 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          dotnet tool install --global wix --version 5.0.2
+          # Into the job's temporary folder and from nuget.org by name: the self-hosted runner on
+          # helen has no NuGet source configured and must not keep a global tool between jobs.
+          $tools = Join-Path $env:RUNNER_TEMP 'wix-tool'
+          dotnet tool install wix --version 5.0.2 --tool-path $tools --add-source https://api.nuget.org/v3/index.json
           if ($LASTEXITCODE -ne 0) { throw "cannot install wix" }
-          wix build packaging/wix/Tessera.wxs -arch x64 `
+          & (Join-Path $tools 'wix.exe') build packaging/wix/Tessera.wxs -arch x64 `
             -d Version=${{ steps.info.outputs.msi }} -d FullVersion=${{ steps.info.outputs.version }} `
             -d BinDir=target\release -d RootDir=. -d NoticesFile=target\THIRD-PARTY-NOTICES.html `
             -o "dist/${{ steps.info.outputs.name }}.msi"
