@@ -1,17 +1,17 @@
 //! The status tiles of the widgets tab (`kubernetes`, `glances`, `crontab-ui`, `backup-ui`,
-//! `gatus`, `argocd`, `komodo`): the preview, laid out like on the wallpaper
-//! ([`tessera_homelab::tile_layout`]) with example figures, and the settings of a tile.
+//! `gatus`, `argocd`, `komodo`): how the preview paints a tile laid out like on the wallpaper
+//! ([`tessera_homelab::tile_layout`]) with example figures, the tile at its real size, the rows
+//! that place it below the preview and the settings of a tile.
 
 use std::sync::Arc;
 
 use chrono::Utc;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
-use eframe::egui::{self, Align2, Color32, FontId, Galley, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
+use eframe::egui::{self, Color32, FontId, Galley, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 use tessera_config::widget::{LEVEL_RANGE, REFRESH_RANGE, TILE_SCALE_RANGE, WallpaperWidget, WidgetKind};
-use tessera_homelab::layout::{self, Align, ICON_BOX, Rgba, Run, Shape as TileShape, TileLayout, icon_strokes, place};
-use tessera_homelab::{TileResult, sample, tile_layout};
+use tessera_homelab::layout::{self, Align, ICON_BOX, Rgba, Run, Shape as TileShape, TileLayout, icon_strokes};
 
-use super::{UNIT, color_row, place_on_click, position_editor, preview_canvas, preview_caption, slider};
+use super::{UNIT, color_row, position_editor, slider};
 use crate::keypath::KeyPath;
 use crate::ui::widgets::{self, Ctx};
 
@@ -71,11 +71,11 @@ const fn example_url(kind: WidgetKind) -> &'static str {
 /// The ground of the previews for light figures (the default): dark like a wallpaper.
 const DARK_GROUND: Color32 = Color32::from_rgb(0x1b, 0x23, 0x3a);
 /// The ground of the previews for dark figures.
-const LIGHT_GROUND: Color32 = Color32::from_rgb(0xcb, 0xd5, 0xe1);
+pub(super) const LIGHT_GROUND: Color32 = Color32::from_rgb(0xcb, 0xd5, 0xe1);
 
 /// Whether the figures of `w` are dark (a dark `color`, for a light wallpaper): the tile has no
 /// card of its own, so the previews then show it on [`LIGHT_GROUND`].
-fn dark_figures(w: &WallpaperWidget) -> bool {
+pub(super) fn dark_figures(w: &WallpaperWidget) -> bool {
     let c = w.color();
     0.2126 * f32::from(c.r) + 0.7152 * f32::from(c.g) + 0.0722 * f32::from(c.b) < 128.0
 }
@@ -148,7 +148,7 @@ fn put_pair(painter: &Painter, area: Rect, k: f32, (value, tag): (&Run, &Run), g
 }
 
 /// Paints a tile laid out in pixels at `origin`, `k` points per pixel.
-fn paint_tile(painter: &Painter, origin: Pos2, k: f32, tile: &TileLayout) {
+pub(super) fn paint_tile(painter: &Painter, origin: Pos2, k: f32, tile: &TileLayout) {
     let at = |x: f32, y: f32| origin + Vec2::new(x * k, y * k);
     let rect = |r: [f32; 4]| Rect::from_min_size(at(r[0], r[1]), Vec2::new(r[2] * k, r[3] * k));
     for shape in &tile.shapes {
@@ -210,53 +210,39 @@ fn paint_tile(painter: &Painter, origin: Pos2, k: f32, tile: &TileLayout) {
     }
 }
 
-/// The preview of a status tile: a stand-in monitor with the tile at its position, laid out with
-/// example figures, and the tile at its real size below. A click or a drag on the monitor moves
-/// the tile.
-pub(super) fn tile_preview(
-    ui: &mut Ui,
-    ctx: &mut Ctx<'_>,
-    widget: &WallpaperWidget,
-    path: &KeyPath,
-    (monitor, dpi_scale): ([f32; 2], f32),
-) {
-    let now = Utc::now();
-    let result = sample(widget.kind, now).map(|data| TileResult { data: Ok(data), at: now, failing_since: None });
-    let (rect, response, painter) = preview_canvas(ui, monitor);
+/// The tile at its real size (at 100 % scaling, with the widget's own size), below the preview.
+pub(super) fn real_size(ui: &mut Ui, widget: &WallpaperWidget) {
+    let tile = crate::widget_area::example_tile(widget, 1.0, Utc::now());
+    let k = 1.0 / ui.ctx().pixels_per_point();
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new("At its real size:").weak());
+    let (area, _) = ui.allocate_exact_size(Vec2::new(tile.size[0] * k, tile.size[1] * k), Sense::hover());
+    let painter = ui.painter_at(area.expand(1.0));
     let dark = dark_figures(widget);
-    // The ring and the caption.
-    let ink = if dark { Color32::from_black_alpha(170) } else { Color32::from_white_alpha(170) };
-    if dark {
-        painter.rect_filled(rect, 0.0, LIGHT_GROUND);
-    }
-    let k = rect.width() / monitor[0];
-    let [x, y] = widget.position();
-    let anchor = Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
-    if widget.enabled {
-        let tile = tile_layout(widget, result.as_ref(), dpi_scale, now);
-        let at = place([0.0, 0.0, monitor[0], monitor[1]], widget.position(), widget.anchor.fraction(), tile.size);
-        paint_tile(&painter, rect.min + Vec2::new(at[0] * k, at[1] * k), k, &tile);
-    }
-    painter.circle_stroke(anchor, 3.0, Stroke::new(1.0_f32, ink));
-    preview_caption(
-        &painter,
-        rect,
-        Align2::LEFT_BOTTOM,
-        "Preview with example figures. Click to place the tile (the ring marks its position).",
-        ink,
+    painter.rect_filled(area.expand(1.0), 0.0, if dark { LIGHT_GROUND } else { DARK_GROUND });
+    paint_tile(&painter, area.min, k, &tile);
+}
+
+/// The rows that place a tile, below the preview: its position, its anchor and its size.
+pub(super) fn tile_placement(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget) {
+    let p = path.key("position");
+    widgets::row_with_help(
+        ui,
+        ctx,
+        &p,
+        "Position",
+        Some("Where the tile sits; click the preview to place it."),
+        Some("Fractions of the monitor: x from the left, y from the top. The tile stays inside its monitor."),
+        |ui, ctx| position_editor(ui, ctx, &p, w),
     );
-    place_on_click(ctx, path, &response, rect);
-    // The tile at its real size (at 100 % scaling, with the widget's own size).
-    if widget.enabled {
-        let tile = tile_layout(widget, result.as_ref(), 1.0, now);
-        let k = 1.0 / ui.ctx().pixels_per_point();
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new("At its real size:").weak());
-        let (area, _) = ui.allocate_exact_size(Vec2::new(tile.size[0] * k, tile.size[1] * k), Sense::hover());
-        let painter = ui.painter_at(area.expand(1.0));
-        painter.rect_filled(area.expand(1.0), 0.0, if dark { LIGHT_GROUND } else { DARK_GROUND });
-        paint_tile(&painter, area.min, k, &tile);
-    }
+    let p = path.key("anchor");
+    widgets::row(ui, ctx, &p, "Anchor", Some("Which point of the tile sits at the position."), |ui, ctx| {
+        widgets::edit_choice(ui, ctx, &p, w.anchor.as_str(), &ANCHOR_CHOICES);
+    });
+    let p = path.key("scale");
+    widgets::row(ui, ctx, &p, "Size", Some("On top of the monitor's scaling; 1 = 212 pixels wide."), |ui, ctx| {
+        slider(ui, ctx, &p, w.scale, TILE_SCALE_RANGE, "×");
+    });
 }
 
 /// A row with a secret reference (`vault:`, `credman:` or `env:`); the field shows what the file
@@ -295,33 +281,8 @@ fn edit_optional(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, current: &str, hin
 #[allow(clippy::too_many_lines)]
 pub(super) fn tile_settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget) {
     let kind = w.kind;
-    crate::ui::kit::section(ui, "Tile", None, |ui| {
+    crate::ui::kit::section(ui, "Tile", Some(super::PLACED_WITH_PREVIEW), |ui| {
         widgets::grid(ui, (path, "tile"), |ui| {
-            let p = path.key("position");
-            widgets::row_with_help(
-                ui,
-                ctx,
-                &p,
-                "Position",
-                Some("Where the tile sits; click the preview to place it."),
-                Some("Fractions of the monitor: x from the left, y from the top. The tile stays inside its monitor."),
-                |ui, ctx| position_editor(ui, ctx, &p, w),
-            );
-            let p = path.key("anchor");
-            widgets::row(ui, ctx, &p, "Anchor", Some("Which point of the tile sits at the position."), |ui, ctx| {
-                widgets::edit_choice(ui, ctx, &p, w.anchor.as_str(), &ANCHOR_CHOICES);
-            });
-            let p = path.key("scale");
-            widgets::row(
-                ui,
-                ctx,
-                &p,
-                "Size",
-                Some("On top of the monitor's scaling; 1 = 212 pixels wide."),
-                |ui, ctx| {
-                    slider(ui, ctx, &p, w.scale, TILE_SCALE_RANGE, "×");
-                },
-            );
             color_row(ui, ctx, path, w);
             let p = path.key("opacity");
             widgets::row(ui, ctx, &p, "Opacity", Some("Of the whole tile."), |ui, ctx| {

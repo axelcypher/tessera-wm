@@ -1307,8 +1307,8 @@ runs a short thin line (24 pixels at 1.0, centred), so that it reads as a part o
 not as the border between two tiles. As on the homepage, the tiles of a monitor (of all monitors
 when one wallpaper spans them) are all as tall as the tallest one (a host with three disks:
 three rows) and centre their figures in that height, so that the names line up; with two rows a
-tile is 78 pixels tall at 1.0. The preview in the settings app shows a tile on its own, at its
-own height. `crontab-ui` lists its jobs in one wider column (time, then name). Without an answer
+tile is 78 pixels tall at 1.0. The preview in the settings app lays every tile out with example
+figures of two rows. `crontab-ui` lists its jobs in one wider column (time, then name). Without an answer
 from Longhorn, `kubernetes` says *no data* in yellow there. Bars and values turn yellow or red
 at `warn_at` and `critical_at`; names of what is down or failed are red.
 

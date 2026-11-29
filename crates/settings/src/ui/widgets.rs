@@ -644,11 +644,16 @@ fn row_line(ui: &mut Ui) {
 /// A grid for field rows: the labels in a column of [`theme::LABEL_WIDTH`], every row at least
 /// [`theme::ROW_HEIGHT`] high and [`theme::ROW_GAP`] apart.
 pub(crate) fn grid(ui: &mut Ui, id: impl std::hash::Hash, body: impl FnOnce(&mut Ui)) {
+    grid_with(ui, id, theme::LABEL_WIDTH, body);
+}
+
+/// [`grid`] with the labels in a column of `label_width` (a narrow column, e.g. below a preview).
+pub(crate) fn grid_with(ui: &mut Ui, id: impl std::hash::Hash, label_width: f32, body: impl FnOnce(&mut Ui)) {
     let spacing = [theme::COLUMN_GAP, theme::ROW_GAP];
     egui::Grid::new(id)
         .num_columns(3)
         .spacing(spacing)
-        .min_col_width(theme::LABEL_WIDTH)
+        .min_col_width(label_width)
         .min_row_height(theme::ROW_HEIGHT)
         .show(ui, body);
 }
