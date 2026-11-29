@@ -1105,6 +1105,12 @@ impl App {
             rules_page::page(ui, &mut ctx);
             return;
         }
+        // So do the wallpaper widgets: the preview stays in view while the settings scroll.
+        if page == Page::Wallpaper && fx::wallpaper_scrolls_itself(sub.as_ref()) {
+            let mut ctx = Ctx { doc: &mut self.doc, state: &mut self.state, live: &self.live };
+            fx::wallpaper(ui, &mut ctx);
+            return;
+        }
         // Every subpage starts at the top.
         egui::ScrollArea::vertical().id_salt((page.name(), sub)).auto_shrink([false, false]).show(ui, |ui| {
             if !page.wide() {

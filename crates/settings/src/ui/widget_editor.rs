@@ -1,6 +1,10 @@
 //! The widgets tab of the wallpaper page (`[[wallpaper.widgets]]`): the list of widgets with
-//! their "⋯" menus, the "New widget" row and the editor of the selected widget with a preview
-//! and the settings of its kind. The preview of an audio trace runs the same simulation as the
+//! their "⋯" menus, the "New widget" row, the settings of the selected widget and its preview.
+//! The preview shows the selected widget on its monitor with every other widget there (dimmed),
+//! outlines the area each takes and marks in red where two overlap ([`crate::widget_area`]); a
+//! click selects another widget, a drag moves one, and the rows that place the selected widget
+//! sit right below it. On a wide window the preview has a column of its own that stays in view
+//! while the settings scroll. The preview of an audio trace runs the same simulation as the
 //! renderer (`tessera_config::trace`), driven by a made-up beat
 //! ([`tessera_config::trace::simulated_input`]); that of a lyrics widget is a still made-up line
 //! in the widget's font size, colour, alignment and width.
@@ -9,6 +13,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::Utc;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Galley, Mesh, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2,
@@ -22,23 +27,53 @@ use tessera_config::widget::{
     TraceMode, WallpaperWidget, WidgetKind,
 };
 use tessera_core::snapshot::MonitorSnapshot;
+use tessera_homelab::layout::TileLayout;
 use toml::{Table, Value};
 
-use crate::keypath::{KeyPath, Seg};
-
 use crate::choices::Source;
+use crate::keypath::{KeyPath, Seg};
+use crate::widget_area::{self, Footprint, Monitor, Overlap, Point, PreviewMonitor};
 
-use super::monitor_list;
 use super::widgets::{self, Ctx, ElementOp, MenuItem};
+use super::{monitor_list, theme};
 
 mod tile_editor;
 
-/// Width of the preview in points (at most).
+/// Width of the preview in points (at most) in one column with the settings.
 const PREVIEW_WIDTH: f32 = 640.0;
 /// Frame interval of the preview animation.
 const PREVIEW_FRAME: Duration = Duration::from_millis(33);
-/// The monitor the preview stands for when the window manager does not report one.
-const PREVIEW_MONITOR: [f32; 2] = [1920.0, 1080.0];
+/// The share of the page the column of the preview takes at most beside the settings.
+const PANE_SHARE: f32 = 0.5;
+/// The narrowest column of the preview beside the settings.
+const PANE_MIN_WIDTH: f32 = 400.0;
+/// The widest column of the preview beside the settings.
+const PANE_MAX_WIDTH: f32 = 960.0;
+/// The narrowest the list and the settings get beside the preview (their widest row, "Opens" of
+/// a tile, needs about this much); on a narrower page the preview is in their column.
+const SETTINGS_MIN_WIDTH: f32 = 650.0;
+/// Between the columns, with a line in the middle.
+const SPLIT_GAP: f32 = 2.0 * theme::GAP_L + 1.0;
+/// The lowest the columns get (a page that gives no height: inside another scroll area).
+const SPLIT_MIN_HEIGHT: f32 = 320.0;
+/// What the column of the preview needs below the monitor: the monitor stays so low that the
+/// help, the overlap line and the rows that place the widget fit below it.
+const PANE_BELOW_CANVAS: f32 = 190.0;
+/// The lowest the monitor of the preview gets.
+const CANVAS_MIN_HEIGHT: f32 = 140.0;
+/// The opacity of the other widgets on the preview.
+const OTHERS_OPACITY: f32 = 0.5;
+/// How far around a widget's area a click on the preview still takes it, in points.
+const GRIP_SLACK: f32 = 3.0;
+/// The smallest area a click takes a widget by (a small dot), in points.
+const GRIP_MIN: f32 = 16.0;
+/// The label column of the rows below the preview (narrower than the settings').
+const PLACEMENT_LABEL_WIDTH: f32 = 100.0;
+/// The sign of an overlap, in the list and below the preview.
+const OVERLAP_SIGN: &str = "⚠";
+/// The second half of the help below the preview.
+const OTHERS_HELP: &str = "Click or drag to place it; click a dimmed widget to edit it, drag one to move it. Red \
+     marks overlaps.";
 
 /// The preview of one widget.
 struct Preview {
@@ -47,6 +82,16 @@ struct Preview {
     trace: Trace,
     /// Simulated time in seconds.
     time: f64,
+}
+
+/// A widget being dragged on the preview.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Drag {
+    /// The widget (its position in the list).
+    index: usize,
+    /// From the pointer to the widget's position, in monitor pixels; `None`: the position
+    /// follows the pointer (a drag that did not start on a widget).
+    grab: Option<Point>,
 }
 
 /// State of the widgets tab (not part of the configuration).
@@ -59,6 +104,10 @@ pub(crate) struct WidgetEditor {
     /// The monitor chosen in the "New widget" row (`None` = every monitor).
     new_monitor: Option<usize>,
     preview: Option<Preview>,
+    /// The monitor the preview shows (its index) when the widget is on several.
+    preview_monitor: Option<usize>,
+    /// The drag on the preview.
+    drag: Option<Drag>,
 }
 
 impl fmt::Debug for WidgetEditor {
@@ -67,6 +116,8 @@ impl fmt::Debug for WidgetEditor {
             .field("selected", &self.selected)
             .field("new_kind", &self.new_kind)
             .field("new_monitor", &self.new_monitor)
+            .field("preview_monitor", &self.preview_monitor)
+            .field("drag", &self.drag)
             .finish_non_exhaustive()
     }
 }
@@ -234,19 +285,6 @@ const LAST_WORD_CHOICES: &[(&str, &str)] = &[("stay", "stays in the line"), ("br
 /// A made-up line of a song, for the preview of a lyrics widget.
 const SAMPLE_LINE: &str = "Paint the evening silver while the city hums along";
 
-/// The size of a monitor in pixels and its DPI scale (1.0 = 96 DPI, clamped like the renderer
-/// does): the monitor `index`, else the first one reported, else 1920×1080 at 100 %.
-fn monitor_geometry(monitors: &[MonitorSnapshot], index: Option<usize>) -> ([f32; 2], f32) {
-    index
-        .and_then(|i| monitors.iter().find(|m| m.index == i))
-        .or_else(|| monitors.first())
-        .filter(|m| m.rect.width > 0 && m.rect.height > 0)
-        .map_or((PREVIEW_MONITOR, 1.0), |m| {
-            let scale = if m.dpi > 0 { (m.dpi as f32 / 96.0).clamp(0.5, 4.0) } else { 1.0 };
-            ([m.rect.width as f32, m.rect.height as f32], scale)
-        })
-}
-
 /// What a "⋯" menu of a widget does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WidgetOp {
@@ -275,20 +313,26 @@ pub(crate) const DESCRIPTION: &str = "Widgets are drawn over the wallpaper on th
      backups, uptime, Argo CD or Komodo), each a tile of its own that you place freely; a click on a tile opens the \
      system in the browser.";
 
-/// The widget editor (the subpage "Widgets" of the Wallpaper page).
+/// The widget editor (the subpage "Widgets" of the Wallpaper page). On a wide enough window the
+/// preview of the selected widget has a column of its own beside the list and the settings, with
+/// the rows that place the widget right below it, so that it stays in view while the settings
+/// scroll; on a narrow one everything is one column with the preview right below the list. Both
+/// columns scroll on their own: the subpage is not inside the scroll area of the other pages
+/// (see `fx::wallpaper_scrolls_itself`).
 pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let mut editor = std::mem::take(&mut ctx.state.widget_editor);
     editor_body(ui, ctx, &mut editor);
     ctx.state.widget_editor = editor;
 }
 
+/// Whether the preview has a column of its own beside the list and the settings at `width`.
+fn side_by_side(width: f32) -> bool {
+    width >= SETTINGS_MIN_WIDTH + SPLIT_GAP + PANE_MIN_WIDTH
+}
+
 fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor) {
-    let wp = KeyPath::parse("wallpaper");
-    let list = wp.key("widgets");
-    super::kit::section_title(ui, Some((ctx, &list)), "Widgets on the wallpaper", None);
-    let items: Vec<Value> = ctx.value(&list).and_then(|v| v.as_array().cloned()).unwrap_or_default();
-    let len = items.len();
-    let locked = ctx.locked(&list);
+    let list = KeyPath::parse("wallpaper.widgets");
+    let len = ctx.value(&list).and_then(|v| v.as_array().map(Vec::len)).unwrap_or(0);
     // A problem picked from the list selects its widget.
     if let Some(target) = ctx.state.highlight.as_ref().filter(|h| h.starts_with(&list))
         && let Some(Seg::Index(i)) = target.segments().get(2)
@@ -298,11 +342,100 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor) {
     if editor.selected.is_none_or(|i| i >= len) {
         editor.selected = (len > 0).then_some(0);
     }
+    let width = ui.available_width();
+    let height = ui.available_height();
+    // Inside another scroll area the height has no end: then everything is one column.
+    if !side_by_side(width) || !height.is_finite() {
+        egui::ScrollArea::vertical().id_salt("widget-editor").auto_shrink([false, false]).show(ui, |ui| {
+            main_column(ui, ctx, editor, true);
+            ui.add_space(theme::PAGE_END);
+        });
+        return;
+    }
+    // The settings get what they need, the preview the rest (at most half the page). Each column
+    // is cut to its rectangle, so that a wide row never pushes the other one aside.
+    let height = height.max(SPLIT_MIN_HEIGHT);
+    let pane = (width - SETTINGS_MIN_WIDTH - SPLIT_GAP).min(width * PANE_SHARE).clamp(PANE_MIN_WIDTH, PANE_MAX_WIDTH);
+    let whole = Rect::from_min_size(ui.cursor().min, Vec2::new(width, height));
+    let left = Rect::from_min_size(whole.min, Vec2::new(width - pane - SPLIT_GAP, height));
+    let right = Rect::from_min_max(Pos2::new(whole.right() - pane, whole.top()), whole.max);
+    let column = |ui: &mut Ui, rect: Rect| {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(Align::Min)));
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        child
+    };
+    let mut settings_column = column(ui, left);
+    egui::ScrollArea::vertical().id_salt("widget-editor-settings").auto_shrink([false, false]).show(
+        &mut settings_column,
+        |ui| {
+            main_column(ui, ctx, editor, false);
+            ui.add_space(theme::PAGE_END);
+        },
+    );
+    let mut preview_column = column(ui, right);
+    egui::ScrollArea::vertical().id_salt("widget-editor-preview").auto_shrink([false, false]).show(
+        &mut preview_column,
+        |ui| {
+            preview_pane(ui, ctx, editor, Vec2::new(PANE_MAX_WIDTH, height - PANE_BELOW_CANVAS));
+            ui.add_space(theme::PAGE_END);
+        },
+    );
+    // A line between the columns.
+    let border = theme::of(theme::theme_of(ui.visuals())).border;
+    ui.painter().vline(left.right() + SPLIT_GAP / 2.0, whole.y_range(), Stroke::new(1.0_f32, border));
+    ui.advance_cursor_after_rect(whole);
+}
+
+/// "Overlaps Gatus and Argo CD." for the overlaps of a widget (`(other, monitor index)`), with
+/// the monitors when there are several.
+fn overlap_note(widgets: &[WallpaperWidget], found: &[(usize, usize)], several_monitors: bool) -> Option<String> {
+    if found.is_empty() {
+        return None;
+    }
+    let mut others: Vec<usize> = found.iter().map(|(o, _)| *o).collect();
+    others.sort_unstable();
+    others.dedup();
+    let names: Vec<String> = others.iter().filter_map(|o| widgets.get(*o).map(|w| w.label(*o))).collect();
+    let mut text = format!("Overlaps {}", joined(&names));
+    if several_monitors {
+        let mut on: Vec<usize> = found.iter().map(|(_, m)| *m).collect();
+        on.sort_unstable();
+        on.dedup();
+        let on: Vec<String> = on.iter().map(ToString::to_string).collect();
+        text.push_str(&format!(" on monitor {}", on.join(", ")));
+    }
+    text.push('.');
+    Some(text)
+}
+
+/// "a", "a and b", "a, b and c".
+fn joined(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The list (a ⚠ marks a widget that overlaps another), the "New widget" row, the warnings and
+/// the settings of the selected widget; with `preview` (one column) its preview between the
+/// warnings and the settings.
+fn main_column(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor, preview: bool) {
+    let wp = KeyPath::parse("wallpaper");
+    let list = wp.key("widgets");
+    super::kit::section_title(ui, Some((ctx, &list)), "Widgets on the wallpaper", None);
+    let items: Vec<Value> = ctx.value(&list).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    let len = items.len();
+    let locked = ctx.locked(&list);
+    let all: Vec<WallpaperWidget> = items.iter().map(widget_of).collect();
+    let known = widget_area::monitors(live_monitors(ctx), &all);
+    let several = known.len() > 1;
+    let overlaps = widget_area::overlaps_by_widget(&all, &known, Utc::now());
 
     ui.add_enabled_ui(!locked, |ui| {
         for (i, item) in items.iter().enumerate() {
             let p = list.index(i);
-            let w = widget_of(item);
+            let w = &all[i];
             ui.horizontal(|ui| {
                 let mut text = format!("{}. {} — {}", i + 1, w.label(i), monitors_text(&w.monitors));
                 if !w.enabled {
@@ -312,6 +445,9 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor) {
                     editor.selected = Some(i);
                 }
                 widgets::problem_icon(ui, ctx, &p);
+                if let Some(note) = overlaps.get(i).and_then(|found| overlap_note(&all, found, several)) {
+                    ui.label(RichText::new(OVERLAP_SIGN).color(widgets::warning())).on_hover_text(note);
+                }
                 match widget_menu(ui, i, len) {
                     Some(WidgetOp::Duplicate) => {
                         ctx.insert(&list, i + 1, item.clone());
@@ -342,7 +478,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor) {
         return;
     };
     let path = list.index(index);
-    let widget = widget_of(&items[index]);
+    let widget = &all[index];
     ui.separator();
     if !ctx.value(&wp.key("enabled")).and_then(|v| v.as_bool()).unwrap_or(false) {
         ui.label(
@@ -361,32 +497,16 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor) {
             .color(widgets::warning()),
         );
     }
-    let monitors = ctx.live.snapshot.as_ref().map(|s| s.monitors.as_slice()).unwrap_or_default();
-    let monitor = monitor_geometry(
-        monitors,
-        widget.monitors.iter().find_map(|m| match m {
-            BarMonitor::Index(i) => Some(*i),
-            _ => None,
-        }),
-    );
-    match widget.kind {
-        WidgetKind::AudioTrace => trace_preview(ui, ctx, editor, index, &widget, &path, monitor),
-        WidgetKind::Lyrics => {
-            editor.preview = None;
-            lyrics_preview(ui, ctx, &widget, &path, monitor);
-        }
-        WidgetKind::Kubernetes
-        | WidgetKind::Glances
-        | WidgetKind::CrontabUi
-        | WidgetKind::BackupUi
-        | WidgetKind::Gatus
-        | WidgetKind::ArgoCd
-        | WidgetKind::Komodo => {
-            editor.preview = None;
-            tile_editor::tile_preview(ui, ctx, &widget, &path, monitor);
-        }
+    if preview {
+        preview_pane(ui, ctx, editor, Vec2::new(PREVIEW_WIDTH, f32::INFINITY));
+        ui.add_space(theme::GAP_L);
     }
-    ui.add_enabled_ui(!ctx.locked(&path), |ui| settings(ui, ctx, &path, &widget));
+    ui.add_enabled_ui(!ctx.locked(&path), |ui| settings(ui, ctx, &path, widget));
+}
+
+/// The monitors the window manager reports (none without it).
+fn live_monitors<'a>(ctx: &'a Ctx<'_>) -> &'a [MonitorSnapshot] {
+    ctx.live.snapshot.as_ref().map(|s| s.monitors.as_slice()).unwrap_or_default()
 }
 
 /// The "New widget" row: a kind, a monitor and **Add widget**.
@@ -483,13 +603,17 @@ pub(crate) fn polylines(segments: &[[f32; 4]]) -> Vec<Vec<[f32; 2]>> {
     lines
 }
 
-/// The stand-in monitor of a preview: its rectangle (as wide as there is room, at most
-/// [`PREVIEW_WIDTH`], in the monitor's aspect ratio) with a dark gradient, the response to clicks
-/// and drags on it and a painter clipped to it.
-fn preview_canvas(ui: &mut Ui, monitor: [f32; 2]) -> (Rect, egui::Response, Painter) {
-    let width = ui.available_width().clamp(160.0, PREVIEW_WIDTH);
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, width * monitor[1] / monitor[0]), Sense::click_and_drag());
+/// The stand-in monitor of a preview: its rectangle (as wide as there is room and at most `max`
+/// wide and high, in the monitor's aspect ratio, but not lower than [`CANVAS_MIN_HEIGHT`]) with a
+/// dark gradient, the response to clicks and drags on it and a painter clipped to it.
+fn preview_canvas(ui: &mut Ui, monitor: [f32; 2], max: Vec2) -> (Rect, egui::Response, Painter) {
+    let ratio = monitor[1] / monitor[0];
+    let mut width = ui.available_width().min(max.x).max(160.0);
+    let max_height = max.y.max(CANVAS_MIN_HEIGHT);
+    if width * ratio > max_height {
+        width = (max_height / ratio).max(160.0);
+    }
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, width * ratio), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     let mut mesh = Mesh::default();
     let (top, bottom) = (Color32::from_rgb(0x1b, 0x23, 0x3a), Color32::from_rgb(0x0b, 0x0d, 0x14));
@@ -504,53 +628,402 @@ fn preview_canvas(ui: &mut Ui, monitor: [f32; 2]) -> (Rect, egui::Response, Pain
     (rect, response, painter)
 }
 
-/// A line of explanation in a corner of a preview (`align`: the top or bottom left corner).
-fn preview_caption(painter: &Painter, rect: Rect, align: Align2, text: &str, color: Color32) {
-    let pos = if align == Align2::LEFT_TOP {
-        rect.left_top() + Vec2::new(8.0, 6.0)
-    } else {
-        rect.left_bottom() + Vec2::new(8.0, -6.0)
+/// A line of explanation in the top left corner of a preview.
+fn preview_caption(painter: &Painter, rect: Rect, text: &str, color: Color32) {
+    painter.text(rect.left_top() + Vec2::new(8.0, 6.0), Align2::LEFT_TOP, text, FontId::proportional(12.0), color);
+}
+
+/// A widget on the preview.
+struct Item {
+    /// Its position in the list.
+    index: usize,
+    widget: WallpaperWidget,
+    /// The area it takes on the monitor.
+    area: Footprint,
+    /// The layout of a status tile with the example figures of its kind.
+    tile: Option<TileLayout>,
+}
+
+/// What the preview shows: the monitor, the enabled widgets on it (the selected one also when it
+/// is on none of the monitors) and where they overlap.
+struct Scene {
+    monitor: Monitor,
+    /// The selected widget (its position in the list), drawn also when the monitor does not
+    /// show it (a widget that is off is not drawn).
+    selected: usize,
+    widget: WallpaperWidget,
+    items: Vec<Item>,
+    overlaps: Vec<Overlap>,
+}
+
+impl Scene {
+    fn new(widgets: &[WallpaperWidget], selected: usize, on: &PreviewMonitor, now: chrono::DateTime<Utc>) -> Self {
+        let monitor = on.monitor;
+        let items: Vec<Item> = widgets
+            .iter()
+            .enumerate()
+            .filter(|(i, w)| w.enabled && (*i == selected || on.shows(w)))
+            .map(|(index, w)| {
+                let tile = w.is_tile().then(|| widget_area::example_tile(w, monitor.scale, now));
+                let area = match &tile {
+                    Some(t) => widget_area::tile_footprint(w, &monitor, t.size),
+                    None => widget_area::footprint(w, &monitor, now),
+                };
+                Item { index, widget: w.clone(), area, tile }
+            })
+            .collect();
+        let areas: Vec<(usize, &Footprint)> = items.iter().map(|i| (i.index, &i.area)).collect();
+        let overlaps = widget_area::overlaps(&areas);
+        let widget = widgets.get(selected).cloned().unwrap_or_default();
+        Self { monitor, selected, widget, items, overlaps }
+    }
+
+    fn item(&self, index: usize) -> Option<&Item> {
+        self.items.iter().find(|i| i.index == index)
+    }
+
+    /// The widgets `index` overlaps.
+    fn partners(&self, index: usize) -> Vec<usize> {
+        self.overlaps
+            .iter()
+            .filter_map(|o| match o.pair {
+                (a, b) if a == index => Some(b),
+                (a, b) if b == index => Some(a),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The widget a click at `p` (monitor pixels) takes, within `slack` pixels of its grip and
+    /// on a grip at least `min` pixels wide and high: the selected one first (it is drawn on
+    /// top), then the others from the top.
+    fn hit(&self, p: Point, slack: f32, min: f32) -> Option<usize> {
+        let takes = |item: &Item| {
+            let [x, y, w, h] = item.area.grip;
+            let (ex, ey) = (slack.max((min - w) / 2.0), slack.max((min - h) / 2.0));
+            p[0] >= x - ex && p[0] <= x + w + ex && p[1] >= y - ey && p[1] <= y + h + ey
+        };
+        self.item(self.selected)
+            .filter(|i| takes(i))
+            .or_else(|| self.items.iter().rev().filter(|i| i.index != self.selected).find(|i| takes(i)))
+            .map(|i| i.index)
+    }
+
+    /// A widget's name.
+    fn name(&self, index: usize) -> String {
+        self.item(index).map_or_else(|| self.widget.label(index), |i| i.widget.label(index))
+    }
+}
+
+/// The preview of the selected widget with the other widgets on its monitor, how they overlap
+/// and the rows that place it. The monitor is drawn at most `max` points wide and high.
+fn preview_pane(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor, max: Vec2) {
+    let list = KeyPath::parse("wallpaper.widgets");
+    let all: Vec<WallpaperWidget> =
+        ctx.value(&list).and_then(|v| v.as_array().map(|a| a.iter().map(widget_of).collect())).unwrap_or_default();
+    super::kit::section_title(ui, None, "Preview", None);
+    let Some(index) = editor.selected.filter(|i| *i < all.len()) else {
+        editor.preview = None;
+        widgets::hint(ui, "Add a widget: the preview shows it with the other widgets on its monitor.");
+        return;
     };
-    painter.text(pos, align, text, FontId::proportional(12.0), color);
+    let path = list.index(index);
+    let widget = all[index].clone();
+    let known = widget_area::monitors(live_monitors(ctx), &all);
+    let on: Vec<&PreviewMonitor> = known.iter().filter(|m| m.shows(&widget)).collect();
+    let choices: Vec<&PreviewMonitor> = if on.is_empty() { known.iter().collect() } else { on.clone() };
+    let Some(monitor) = editor
+        .preview_monitor
+        .and_then(|i| choices.iter().find(|m| m.index == i))
+        .or_else(|| choices.first())
+        .map(|m| (*m).clone())
+    else {
+        return;
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("On").weak());
+        if choices.len() > 1 {
+            widgets::combo((&path, "preview-monitor")).selected_text(monitor.label()).show_ui(ui, |ui| {
+                for m in &choices {
+                    if ui.selectable_label(m.index == monitor.index, m.label()).clicked() {
+                        editor.preview_monitor = Some(m.index);
+                    }
+                }
+            });
+        } else {
+            let resp = ui.label(RichText::new(monitor.label()).weak());
+            if monitor.stand_in {
+                resp.on_hover_text(
+                    "The window manager reports no monitors: the preview stands for a 1920 × 1080 monitor at 100 %.",
+                );
+            }
+        }
+    });
+    if on.is_empty() {
+        ui.label(
+            RichText::new("This widget is on none of these monitors; the preview shows it here anyway.")
+                .color(widgets::warning()),
+        );
+    }
+    let scene = Scene::new(&all, index, &monitor, Utc::now());
+    scene_canvas(ui, ctx, editor, &scene, &list, max);
+    let what = match widget.kind {
+        WidgetKind::AudioTrace => "A made-up beat: 9 s of music, then 9 s of silence.",
+        WidgetKind::Lyrics => "A made-up line, fully sung; the ring marks the position.",
+        _ => "Example figures; the ring marks the position.",
+    };
+    ui.add(egui::Label::new(RichText::new(format!("{what} {OTHERS_HELP}")).size(theme::SMALL_SIZE).weak()).wrap());
+    overlap_line(ui, &scene);
+    ui.add_space(theme::GAP_S);
+    ui.add_enabled_ui(!ctx.locked(&path), |ui| {
+        widgets::grid_with(ui, (&path, "placement"), PLACEMENT_LABEL_WIDTH, |ui| match widget.kind {
+            WidgetKind::AudioTrace => trace_placement(ui, ctx, &path, &widget),
+            WidgetKind::Lyrics => lyrics_placement(ui, ctx, &path, &widget),
+            WidgetKind::Kubernetes
+            | WidgetKind::Glances
+            | WidgetKind::CrontabUi
+            | WidgetKind::BackupUi
+            | WidgetKind::Gatus
+            | WidgetKind::ArgoCd
+            | WidgetKind::Komodo => tile_editor::tile_placement(ui, ctx, &path, &widget),
+        });
+    });
+    if widget.is_tile() && widget.enabled {
+        tile_editor::real_size(ui, &widget);
+    }
 }
 
-/// A click or a drag on the preview sets `position` of the widget at `path` (unless it is
-/// locked); a drag is one undo step.
-fn place_on_click(ctx: &mut Ctx<'_>, path: &KeyPath, response: &egui::Response, rect: Rect) {
-    if !ctx.locked(&path.key("position"))
-        && (response.clicked() || response.dragged())
-        && let Some(pos) = response.interact_pointer_pos()
-    {
-        let x = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-        let y = ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
-        ctx.set(&path.key("position"), Value::Array(vec![rounded(x, 3), rounded(y, 3)]));
+/// The line below the preview: whether the selected widget overlaps others on this monitor
+/// (red), only others overlap (yellow) or nothing does.
+fn overlap_line(ui: &mut Ui, scene: &Scene) {
+    if !scene.widget.enabled {
+        ui.label(RichText::new("This widget is off (Show): it is not drawn.").weak());
+        return;
     }
-    if response.drag_stopped() {
-        ctx.doc.end_edit();
+    let mine = scene.partners(scene.selected);
+    let names = |list: &[usize]| joined(&list.iter().map(|i| scene.name(*i)).collect::<Vec<_>>());
+    let (text, color) = if !mine.is_empty() {
+        (format!("{OVERLAP_SIGN} Overlaps {} on this monitor.", names(&mine)), widgets::error())
+    } else if scene.overlaps.is_empty() {
+        ("No overlaps on this monitor.".to_owned(), widgets::ok())
+    } else {
+        let pairs: Vec<String> =
+            scene.overlaps.iter().map(|o| format!("{} and {}", scene.name(o.pair.0), scene.name(o.pair.1))).collect();
+        (format!("No overlap for this widget; these overlap: {}.", pairs.join("; ")), widgets::warning())
+    };
+    ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
+}
+
+/// The outline of an area: solid for a tile, dashed for the space lyrics or a trace may take.
+fn outline(painter: &Painter, points: Vec<Pos2>, stroke: Stroke, dashed: bool) {
+    if points.len() < 3 {
+        return;
+    }
+    if dashed {
+        let mut closed = points;
+        closed.push(closed[0]);
+        painter.add(Shape::dashed_line(&closed, stroke, 5.0, 3.0));
+    } else {
+        painter.add(Shape::closed_line(points, stroke));
     }
 }
 
-/// The live preview of an audio trace: a stand-in monitor with the widget, driven by a made-up
-/// beat. A click or a drag on it moves the dot.
-fn trace_preview(
-    ui: &mut Ui,
+/// The monitor of the preview with every widget on it: the others dimmed, the selected one on top
+/// (an audio trace runs its simulation), each area outlined (the selected one in the accent
+/// colour, overlapping ones in red) and the parts two widgets share filled red. Clicks and drags
+/// on it go to [`canvas_input`].
+fn scene_canvas(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor, scene: &Scene, list: &KeyPath, max: Vec2) {
+    let m = scene.monitor;
+    let (rect, response, painter) = preview_canvas(ui, m.size, max);
+    let k = rect.width() / m.size[0];
+    let at = |p: Point| Pos2::new(rect.left() + p[0] * k, rect.top() + p[1] * k);
+    let dark = scene.widget.is_tile() && tile_editor::dark_figures(&scene.widget);
+    if dark {
+        painter.rect_filled(rect, 0.0, tile_editor::LIGHT_GROUND);
+    }
+    let ink = if dark { Color32::from_black_alpha(170) } else { Color32::from_white_alpha(170) };
+    let mut others = painter.clone();
+    others.multiply_opacity(OTHERS_OPACITY);
+    for item in scene.items.iter().filter(|i| i.index != scene.selected) {
+        paint_item(&others, rect, &m, item);
+    }
+    let mut running = false;
+    match scene.item(scene.selected) {
+        Some(item) if item.widget.kind == WidgetKind::AudioTrace => {
+            running = paint_live_trace(ui, &painter, editor, item, rect, &m);
+        }
+        Some(item) => {
+            editor.preview = None;
+            paint_item(&painter, rect, &m, item);
+        }
+        None => editor.preview = None,
+    }
+    let red = widgets::error();
+    for o in &scene.overlaps {
+        let region: Vec<Pos2> = o.region.iter().map(|p| at(*p)).collect();
+        painter.add(Shape::convex_polygon(region, red.gamma_multiply(0.35), Stroke::NONE));
+    }
+    for item in &scene.items {
+        let stroke = if !scene.partners(item.index).is_empty() {
+            Stroke::new(1.5_f32, red)
+        } else if item.index == scene.selected {
+            Stroke::new(1.5_f32, theme::palette().accent_fg)
+        } else {
+            Stroke::new(1.0_f32, ink.gamma_multiply(0.5))
+        };
+        outline(&painter, item.area.outline.iter().map(|p| at(*p)).collect(), stroke, !item.widget.is_tile());
+    }
+    // The ring at the position of lyrics and tiles (a trace has its dot).
+    if scene.widget.kind != WidgetKind::AudioTrace {
+        let [x, y] = scene.widget.position();
+        let anchor = Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
+        painter.circle_stroke(anchor, 3.0, Stroke::new(1.0_f32, ink));
+    }
+    canvas_input(ui, ctx, editor, scene, &response, rect, list);
+    if running {
+        ui.ctx().request_repaint_after(PREVIEW_FRAME);
+    }
+}
+
+/// Clicks and drags on the preview. A click on another widget selects it, a click on the free
+/// area places the selected widget there (a click on the selected widget leaves it). A drag that
+/// starts on a widget selects it and moves it with the pointer, keeping the offset to where its
+/// position lies as drawn ([`Footprint::at`], also when the widget was moved into the monitor);
+/// one that starts elsewhere moves the selected widget's position with the pointer. A drag is
+/// one undo step; a locked position does not move.
+fn canvas_input(
+    ui: &Ui,
     ctx: &mut Ctx<'_>,
     editor: &mut WidgetEditor,
-    index: usize,
-    widget: &WallpaperWidget,
-    path: &KeyPath,
-    (monitor, dpi_scale): ([f32; 2], f32),
+    scene: &Scene,
+    response: &egui::Response,
+    rect: Rect,
+    list: &KeyPath,
 ) {
-    let (rect, response, painter) = preview_canvas(ui, monitor);
+    let size = scene.monitor.size;
+    let k = rect.width() / size[0];
+    let to_px = |p: Pos2| [(p.x - rect.left()) / k, (p.y - rect.top()) / k];
+    let (slack, min) = (GRIP_SLACK / k, GRIP_MIN / k);
+    let place = |ctx: &mut Ctx<'_>, index: usize, p: Point| {
+        let path = list.index(index).key("position");
+        let (x, y) = (p[0] / size[0], p[1] / size[1]);
+        if !ctx.locked(&path) && x.is_finite() && y.is_finite() {
+            ctx.set(&path, Value::Array(vec![rounded(x.clamp(0.0, 1.0), 3), rounded(y.clamp(0.0, 1.0), 3)]));
+        }
+    };
+    let select = |editor: &mut WidgetEditor, index: usize| {
+        if editor.selected != Some(index) {
+            editor.selected = Some(index);
+            editor.preview = None;
+            ui.ctx().request_repaint();
+        }
+    };
+    if response.drag_started() {
+        let origin = ui.input(|i| i.pointer.press_origin()).or_else(|| response.interact_pointer_pos());
+        editor.drag = origin.map(|origin| {
+            let p = to_px(origin);
+            match scene.hit(p, slack, min) {
+                Some(index) => {
+                    select(editor, index);
+                    let grab = scene.item(index).map(|i| [i.area.at[0] - p[0], i.area.at[1] - p[1]]);
+                    Drag { index, grab }
+                }
+                None => Drag { index: scene.selected, grab: None },
+            }
+        });
+    }
+    if response.dragged()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let drag = *editor.drag.get_or_insert(Drag { index: scene.selected, grab: None });
+        let p = to_px(pos);
+        place(ctx, drag.index, drag.grab.map_or(p, |g| [p[0] + g[0], p[1] + g[1]]));
+    }
+    if response.drag_stopped() {
+        editor.drag = None;
+        ctx.doc.end_edit();
+    }
+    if response.clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let p = to_px(pos);
+        match scene.hit(p, slack, min) {
+            Some(index) if index != scene.selected => select(editor, index),
+            Some(_) => {}
+            None => {
+                place(ctx, scene.selected, p);
+                ctx.doc.end_edit();
+            }
+        }
+    }
+    if editor.drag.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if let Some(pos) = response.hover_pos() {
+        match scene.hit(to_px(pos), slack, min) {
+            Some(index) if index != scene.selected => {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                response
+                    .clone()
+                    .on_hover_text_at_pointer(format!("{}: click to edit it, drag to move it", scene.name(index)));
+            }
+            Some(_) => ui.ctx().set_cursor_icon(egui::CursorIcon::Grab),
+            None => {}
+        }
+    }
+}
+
+/// A widget as the preview draws it (the selected trace is drawn by [`paint_live_trace`]).
+fn paint_item(painter: &Painter, rect: Rect, m: &Monitor, item: &Item) {
+    let k = rect.width() / m.size[0];
+    match (&item.tile, item.widget.kind) {
+        (Some(tile), _) => {
+            let origin = rect.min + Vec2::new(item.area.grip[0] * k, item.area.grip[1] * k);
+            tile_editor::paint_tile(painter, origin, k, tile);
+        }
+        (None, WidgetKind::Lyrics) => paint_lyrics(painter, rect, m, &item.widget),
+        (None, _) => paint_still_trace(painter, rect, m, &item.widget),
+    }
+}
+
+/// An audio trace that is not selected: its dot and a flat line to the edge (it does not move).
+fn paint_still_trace(painter: &Painter, rect: Rect, m: &Monitor, widget: &WallpaperWidget) {
+    let opacity = widget.opacity.clamp(0.0, 1.0);
+    if opacity <= 0.0 {
+        return;
+    }
+    let k = rect.width() / m.size[0];
+    let at = |p: Point| Pos2::new(rect.left() + p[0] * k, rect.top() + p[1] * k);
+    let color = color32(widget.color().to_f32(), opacity);
+    let (dot, _) = widget_area::trace_dot(widget, m);
+    let d = TraceSettings::from_widget(widget).direction;
+    let length = 2.0 * (m.size[0] + m.size[1]);
+    let end = [dot[0] + d[0] * length, dot[1] + d[1] * length];
+    let thickness = widget.thickness.clamp(THICKNESS_RANGE.0, THICKNESS_RANGE.1) * m.scale * k;
+    painter.line_segment([at(dot), at(end)], Stroke::new(thickness.max(1.0), color));
+    let radius = widget.dot_size.clamp(DOT_SIZE_RANGE.0, DOT_SIZE_RANGE.1) * m.scale * k / 2.0;
+    if radius > 0.0 {
+        painter.circle_filled(at(dot), radius.max(1.0), color);
+    }
+}
+
+/// The selected audio trace, driven by a made-up beat, with its phase in the top left corner;
+/// whether it animates (while it is on screen and the window has the focus: the settings app has
+/// no animation loop otherwise).
+fn paint_live_trace(
+    ui: &Ui,
+    painter: &Painter,
+    editor: &mut WidgetEditor,
+    item: &Item,
+    rect: Rect,
+    m: &Monitor,
+) -> bool {
+    let (widget, index, monitor, dpi_scale) = (&item.widget, item.index, m.size, m.scale);
     let settings = TraceSettings::from_widget(widget);
-    let preview = match editor.preview.take() {
+    let mut preview = match editor.preview.take() {
         Some(p) if p.index == index => p,
         _ => Preview { index, trace: Trace::new(settings), time: 0.0 },
     };
-    let mut preview = preview;
     preview.trace.set_settings(settings);
-    // It animates while it is on screen and the window has the focus (the settings app has no
-    // animation loop otherwise).
     let running = ui.is_rect_visible(rect) && ui.input(|i| i.focused);
     let dt = if running { ui.input(|i| i.stable_dt).clamp(0.0, 0.1) } else { 0.0 };
     preview.time += f64::from(dt);
@@ -569,7 +1042,7 @@ fn trace_preview(
     let glow = widget.glow.clamp(0.0, 1.0);
     // The renderer's formula, at the scale of the preview.
     let glow_radius = glow_radius(thickness, glow, scale);
-    if widget.enabled && opacity > 0.0 {
+    if opacity > 0.0 {
         let mut segments = Vec::new();
         preview.trace.segments(monitor, &mut segments);
         let lines = polylines(&segments);
@@ -593,26 +1066,15 @@ fn trace_preview(
             painter.circle_filled(at(p), dot.max(1.0), color32(color, alpha * opacity));
         }
     }
-    let state = preview.trace.state();
-    let text = match state {
+    let text = match preview.trace.state() {
         TraceState::Drawing => "drawing (music plays)",
         TraceState::Silent => "silent: the line goes flat",
         TraceState::Stopped => "stopped: the rest runs out",
         TraceState::Idle => "idle: nothing to draw",
     };
-    preview_caption(&painter, rect, Align2::LEFT_TOP, text, Color32::from_white_alpha(200));
-    preview_caption(
-        &painter,
-        rect,
-        Align2::LEFT_BOTTOM,
-        "Preview with a made-up beat: 9 s of music, then 9 s of silence. Click to place the dot.",
-        Color32::from_white_alpha(170),
-    );
-    place_on_click(ctx, path, &response, rect);
+    preview_caption(painter, rect, text, Color32::from_white_alpha(200));
     editor.preview = Some(preview);
-    if running {
-        ui.ctx().request_repaint_after(PREVIEW_FRAME);
-    }
+    running
 }
 
 /// The text of a lyrics widget laid out like on the wallpaper: lines at most `max_width` wide,
@@ -649,50 +1111,39 @@ fn lyrics_galley(
     galley
 }
 
-/// The still preview of a lyrics widget: a stand-in monitor with a made-up line in the widget's
-/// size (grown with the monitor's DPI scale and shrunk with the preview, like a trace), colour,
-/// opacity, alignment, width and shadow, anchored at its position (a small ring marks it). A
-/// click or a drag on it moves the text. It does not animate.
-fn lyrics_preview(
-    ui: &mut Ui,
-    ctx: &mut Ctx<'_>,
-    widget: &WallpaperWidget,
-    path: &KeyPath,
-    (monitor, dpi_scale): ([f32; 2], f32),
-) {
-    let (rect, response, painter) = preview_canvas(ui, monitor);
-    let scale = rect.width() / monitor[0] * dpi_scale;
+/// A lyrics widget: a made-up line in the widget's size (grown with the monitor's DPI scale and
+/// shrunk with the preview, like a trace), colour, opacity, alignment, width and shadow, anchored
+/// at its position. It does not animate.
+fn paint_lyrics(painter: &Painter, rect: Rect, m: &Monitor, widget: &WallpaperWidget) {
     let opacity = widget.opacity.clamp(0.0, 1.0);
-    let [x, y] = widget.position();
-    let anchor = Pos2::new(rect.left() + x * rect.width(), rect.top() + y * rect.height());
-    if widget.enabled && opacity > 0.0 {
-        let size = widget.font_size.clamp(FONT_SIZE_RANGE.0, FONT_SIZE_RANGE.1) * scale;
-        let max_width = widget.max_width.clamp(MAX_WIDTH_RANGE.0, MAX_WIDTH_RANGE.1) * rect.width();
-        let color = color32(widget.color().to_f32(), opacity);
-        let galley = lyrics_galley(&painter, SAMPLE_LINE, size, max_width, widget.align, color);
-        // The anchor is the vertical centre of the lines.
-        let pos = anchor - Vec2::new(0.0, galley.size().y / 2.0);
-        if widget.shadow {
-            // A soft dark shadow: two offset copies, the outer one fainter.
-            let step = (1.5 * scale).max(1.0);
-            for (offset, alpha) in [(2.0 * step, 0.25), (step, 0.45)] {
-                let shade = Color32::from_black_alpha((alpha * opacity * 255.0).round() as u8);
-                painter.galley_with_override_text_color(pos + Vec2::splat(offset), galley.clone(), shade);
-            }
-        }
-        painter.galley(pos, galley, color);
+    if opacity <= 0.0 {
+        return;
     }
-    painter.circle_stroke(anchor, 3.0, Stroke::new(1.0_f32, Color32::from_white_alpha(120)));
-    preview_caption(&painter, rect, Align2::LEFT_TOP, "while a song plays", Color32::from_white_alpha(200));
-    preview_caption(
-        &painter,
-        rect,
-        Align2::LEFT_BOTTOM,
-        "Preview with a made-up line, fully sung. Click to place the text (the ring marks its position).",
-        Color32::from_white_alpha(170),
-    );
-    place_on_click(ctx, path, &response, rect);
+    let k = rect.width() / m.size[0];
+    let scale = k * m.scale;
+    // Where the renderer puts the lines: the block moved into the monitor.
+    let block = widget_area::lyrics_block(widget, m);
+    let [x, y] = widget_area::lyrics_anchor(widget, block);
+    let anchor = rect.min + Vec2::new(x * k, y * k);
+    let size = widget.font_size.clamp(FONT_SIZE_RANGE.0, FONT_SIZE_RANGE.1) * scale;
+    let max_width = block[2] * k;
+    let color = color32(widget.color().to_f32(), opacity);
+    let galley = lyrics_galley(painter, SAMPLE_LINE, size, max_width, widget.align, color);
+    // The anchor is the vertical centre of the lines.
+    let pos = anchor - Vec2::new(0.0, galley.size().y / 2.0);
+    if widget.shadow {
+        // A soft dark shadow: two offset copies, the outer one fainter.
+        let step = (1.5 * scale).max(1.0);
+        for (offset, alpha) in [(2.0 * step, 0.25), (step, 0.45)] {
+            let shade = Color32::from_black_alpha((alpha * opacity * 255.0).round() as u8);
+            painter.galley_with_override_text_color(pos + Vec2::splat(offset), galley.clone(), shade);
+        }
+    }
+    painter.galley(pos, galley, color);
 }
+
+/// The intro of the groups whose placing rows sit below the preview.
+const PLACED_WITH_PREVIEW: &str = "Where the widget sits and how much room it takes are set with the preview.";
 
 /// The settings of a widget: those every kind shares, then those of its kind (the keys of the
 /// other kind are not shown; the problems list names those that are set).
@@ -789,27 +1240,42 @@ fn color_row(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget
     widgets::row(ui, ctx, &p, "Colour", None, |ui, ctx| widgets::edit_color(ui, ctx, &p, current.as_ref()));
 }
 
+/// The rows that place a lyrics widget, below the preview: the position, the alignment and the
+/// max width (the block its text may take).
+fn lyrics_placement(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget) {
+    let p = path.key("position");
+    widgets::row_with_help(
+        ui,
+        ctx,
+        &p,
+        "Position",
+        Some("Where the text sits; click the preview to place it."),
+        Some(
+            "Fractions of the monitor: x from the left, y from the top. The lines are centred on y; x is where they \
+             start, their centre or where they end (see Alignment).",
+        ),
+        |ui, ctx| position_editor(ui, ctx, &p, w),
+    );
+    let p = path.key("align");
+    widgets::row(ui, ctx, &p, "Alignment", Some("How the lines sit at the position."), |ui, ctx| {
+        widgets::edit_choice(ui, ctx, &p, w.align.as_str(), ALIGN_CHOICES);
+    });
+    let p = path.key("max_width");
+    widgets::row_with_help(
+        ui,
+        ctx,
+        &p,
+        "Max width",
+        Some("Of the monitor width; a longer line wraps onto a second line, then gets smaller."),
+        None,
+        |ui, ctx| slider(ui, ctx, &p, w.max_width, MAX_WIDTH_RANGE, ""),
+    );
+}
+
 /// The settings of a lyrics widget: the look of the text and where the lyrics come from.
 fn lyrics_settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget) {
-    super::kit::section(ui, "Text", None, |ui| {
+    super::kit::section(ui, "Text", Some(PLACED_WITH_PREVIEW), |ui| {
         widgets::grid(ui, (path, "text"), |ui| {
-            let p = path.key("position");
-            widgets::row_with_help(
-                ui,
-                ctx,
-                &p,
-                "Position",
-                Some("Where the text sits; click the preview to place it."),
-                Some(
-                    "Fractions of the monitor: x from the left, y from the top. The lines are centred on y; x is \
-                     where they start, their centre or where they end (see Alignment).",
-                ),
-                |ui, ctx| position_editor(ui, ctx, &p, w),
-            );
-            let p = path.key("align");
-            widgets::row(ui, ctx, &p, "Alignment", Some("How the lines sit at the position."), |ui, ctx| {
-                widgets::edit_choice(ui, ctx, &p, w.align.as_str(), ALIGN_CHOICES);
-            });
             let p = path.key("font_family");
             widgets::row_with_help(
                 ui,
@@ -831,16 +1297,6 @@ fn lyrics_settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &Wallpaper
                 slider(ui, ctx, &p, w.font_size, FONT_SIZE_RANGE, " px");
             });
             color_row(ui, ctx, path, w);
-            let p = path.key("max_width");
-            widgets::row_with_help(
-                ui,
-                ctx,
-                &p,
-                "Max width",
-                Some("Of the monitor width; a longer line wraps onto a second line, then gets smaller."),
-                None,
-                |ui, ctx| slider(ui, ctx, &p, w.max_width, MAX_WIDTH_RANGE, ""),
-            );
             let p = path.key("shadow");
             widgets::row_with_help(
                 ui,
@@ -876,67 +1332,79 @@ fn lyrics_settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &Wallpaper
     );
 }
 
+/// The rows that place an audio trace, below the preview: the dot, the direction and the height
+/// (the band its line sweeps).
+fn trace_placement(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget) {
+    let p = path.key("position");
+    widgets::row_with_help(
+        ui,
+        ctx,
+        &p,
+        "Dot position",
+        Some("Where the dot sits; click the preview to place it."),
+        Some("Fractions of the monitor: x from the left, y from the top."),
+        |ui, ctx| position_editor(ui, ctx, &p, w),
+    );
+    let p = path.key("direction");
+    widgets::row_with_help(
+        ui,
+        ctx,
+        &p,
+        "Direction",
+        Some("Where the line travels; it leaves the screen on that side."),
+        Some("An angle counts counterclockwise from right: 0 = right, 90 = up, 180 = left."),
+        |ui, ctx| {
+            let named = w.direction.name();
+            let shown = named.map_or_else(|| format!("{}°", w.direction.degrees()), str::to_owned);
+            let unset = widgets::is_unset(ctx, &p);
+            widgets::combo((path, "direction")).selected_text(widgets::value_text(shown, unset)).show_ui(ui, |ui| {
+                for name in ["left", "right", "up", "down"] {
+                    if ui.selectable_label(named == Some(name), name).clicked() && named != Some(name) {
+                        ctx.set(&p, Value::String(name.to_owned()));
+                    }
+                }
+                if ui.selectable_label(named.is_none(), "angle").clicked() && named.is_some() {
+                    ctx.set(&p, Value::Float(f64::from(w.direction.degrees())));
+                }
+            });
+            if let TraceDirection::Degrees(_) = w.direction {
+                let before = w.direction.degrees();
+                let mut deg = before;
+                let resp = widgets::add_value(
+                    ui,
+                    unset,
+                    egui::DragValue::new(&mut deg)
+                        .range(0.0..=359.9)
+                        .clamp_existing_to_range(false)
+                        .speed(1.0)
+                        .suffix("°"),
+                );
+                if resp.changed() && deg.to_bits() != before.to_bits() {
+                    ctx.set(&p, rounded(deg, 1));
+                }
+                if resp.drag_stopped() || resp.lost_focus() {
+                    ctx.doc.end_edit();
+                }
+            }
+        },
+    );
+    let p = path.key("amplitude");
+    widgets::row_with_help(
+        ui,
+        ctx,
+        &p,
+        "Height",
+        Some("How far the dot jumps at most, as a fraction of the monitor height."),
+        None,
+        |ui, ctx| slider(ui, ctx, &p, w.amplitude, AMPLITUDE_RANGE, ""),
+    );
+}
+
 /// The settings of an audio trace: the look of the line and how it follows the music.
 #[allow(clippy::too_many_lines)]
 fn trace_settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget) {
-    super::kit::section(ui, "Line", None, |ui| {
+    super::kit::section(ui, "Line", Some(PLACED_WITH_PREVIEW), |ui| {
         widgets::grid(ui, (path, "line"), |ui| {
-            let p = path.key("position");
-            widgets::row_with_help(
-                ui,
-                ctx,
-                &p,
-                "Dot position",
-                Some("Where the dot sits; click the preview to place it."),
-                Some("Fractions of the monitor: x from the left, y from the top."),
-                |ui, ctx| position_editor(ui, ctx, &p, w),
-            );
-            let p = path.key("direction");
-            widgets::row_with_help(
-                ui,
-                ctx,
-                &p,
-                "Direction",
-                Some("Where the line travels; it leaves the screen on that side."),
-                Some("An angle counts counterclockwise from right: 0 = right, 90 = up, 180 = left."),
-                |ui, ctx| {
-                    let named = w.direction.name();
-                    let shown = named.map_or_else(|| format!("{}°", w.direction.degrees()), str::to_owned);
-                    let unset = widgets::is_unset(ctx, &p);
-                    widgets::combo((path, "direction")).selected_text(widgets::value_text(shown, unset)).show_ui(
-                        ui,
-                        |ui| {
-                            for name in ["left", "right", "up", "down"] {
-                                if ui.selectable_label(named == Some(name), name).clicked() && named != Some(name) {
-                                    ctx.set(&p, Value::String(name.to_owned()));
-                                }
-                            }
-                            if ui.selectable_label(named.is_none(), "angle").clicked() && named.is_some() {
-                                ctx.set(&p, Value::Float(f64::from(w.direction.degrees())));
-                            }
-                        },
-                    );
-                    if let TraceDirection::Degrees(_) = w.direction {
-                        let before = w.direction.degrees();
-                        let mut deg = before;
-                        let resp = widgets::add_value(
-                            ui,
-                            unset,
-                            egui::DragValue::new(&mut deg)
-                                .range(0.0..=359.9)
-                                .clamp_existing_to_range(false)
-                                .speed(1.0)
-                                .suffix("°"),
-                        );
-                        if resp.changed() && deg.to_bits() != before.to_bits() {
-                            ctx.set(&p, rounded(deg, 1));
-                        }
-                        if resp.drag_stopped() || resp.lost_focus() {
-                            ctx.doc.end_edit();
-                        }
-                    }
-                },
-            );
             let p = path.key("speed");
             widgets::row_with_help(
                 ui,
@@ -946,16 +1414,6 @@ fn trace_settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperW
                 Some("Monitor widths per second: 0.2 crosses the screen in 5 seconds."),
                 None,
                 |ui, ctx| slider(ui, ctx, &p, w.speed, SPEED_RANGE, " widths/s"),
-            );
-            let p = path.key("amplitude");
-            widgets::row_with_help(
-                ui,
-                ctx,
-                &p,
-                "Height",
-                Some("How far the dot jumps at most, as a fraction of the monitor height."),
-                None,
-                |ui, ctx| slider(ui, ctx, &p, w.amplitude, AMPLITUDE_RANGE, ""),
             );
             color_row(ui, ctx, path, w);
             let p = path.key("thickness");
@@ -1165,6 +1623,9 @@ mod tests {
     use crate::ui::widgets::{Live, UiState};
     use tessera_config::widget::TraceBand;
 
+    /// The monitor the preview stands for without the window manager.
+    const PREVIEW_MONITOR: [f32; 2] = widget_area::STAND_IN;
+
     /// C6/C12: the sliders cover the ranges the configuration allows and nothing is clamped by
     /// showing it: allowed values beyond the old slider ends (speed 1.5, thickness 15, dot size
     /// 30, timeout 20, threshold 0.8, position 1.4) and values outside the ranges stay.
@@ -1257,21 +1718,21 @@ mod tests {
             id: format!("M{index}"),
             name: format!("Monitor {index}"),
             alias: None,
-            rect: tessera_core::Rect::new(0, 0, width, height),
+            rect: tessera_core::Rect::new(i32::try_from(index).unwrap() * 4000, 0, width, height),
             work_area: tessera_core::Rect::new(0, 0, width, height),
             dpi,
             focused_workspace: 0,
             workspaces: Vec::new(),
         };
-        let monitors = [monitor(0, 2560, 1440, 120), monitor(1, 3840, 2160, 192), monitor(2, 800, 600, 0)];
-        assert_eq!(monitor_geometry(&monitors, Some(1)), ([3840.0, 2160.0], 2.0));
-        assert_eq!(monitor_geometry(&monitors, Some(7)), ([2560.0, 1440.0], 1.25), "the first one");
-        assert_eq!(monitor_geometry(&monitors, None), ([2560.0, 1440.0], 1.25));
-        assert_eq!(monitor_geometry(&monitors, Some(2)), ([800.0, 600.0], 1.0), "no DPI reported");
-        assert_eq!(monitor_geometry(&[monitor(0, 1920, 1080, 960)], None).1, 4.0, "clamped");
-        assert_eq!(monitor_geometry(&[], Some(0)), (PREVIEW_MONITOR, 1.0), "no window manager");
+        let snapshot = [monitor(0, 2560, 1440, 120), monitor(1, 3840, 2160, 192), monitor(2, 800, 600, 0)];
+        let known = widget_area::monitors(&snapshot, &[]);
+        let geometry: Vec<([f32; 2], f32)> = known.iter().map(|m| (m.monitor.size, m.monitor.scale)).collect();
+        assert_eq!(geometry, [([2560.0, 1440.0], 1.25), ([3840.0, 2160.0], 2.0), ([800.0, 600.0], 1.0)]);
+        assert_eq!(widget_area::Monitor::new([1920.0, 1080.0], 960).scale, 4.0, "clamped");
+        let stand_in = widget_area::monitors(&[], &[]);
+        assert_eq!((stand_in[0].monitor.size, stand_in[0].monitor.scale), (PREVIEW_MONITOR, 1.0), "no window manager");
         // At 200 % the line of a 3840 px wide monitor in a 640 px wide preview: 2.5 px × 2 / 6.
-        let (size, dpi_scale) = monitor_geometry(&monitors, Some(1));
+        let (size, dpi_scale) = geometry[1];
         let scale = 640.0 / size[0] * dpi_scale;
         assert!((2.5 * scale - 2.5 * 2.0 / 6.0).abs() < 1e-6);
         assert!((glow_radius(2.5, 1.0, scale) - glow_radius(2.5, 1.0, 2.0) / 6.0).abs() < 1e-5);
@@ -1578,11 +2039,216 @@ mod tests {
         assert_eq!(widget.map(|w| toml::to_string(&w).unwrap()).as_deref(), Some("kind = \"lyrics\"\n"));
         assert!(added.iter().any(|(t, _)| t == SAMPLE_LINE), "{added:?}");
 
+        // A click on the selected widget leaves it; one on the free area above puts it there.
         click(&added, SAMPLE_LINE, &mut d);
+        assert_eq!(d.user_value(&KeyPath::parse("wallpaper.widgets[0].position")), None);
+        let text = at(&added, SAMPLE_LINE);
+        for events in crate::ui::test_support::click(text - Vec2::new(0.0, 60.0)) {
+            tab_frame(&c, events, &mut d, &mut state);
+        }
         let position = d.user_value(&KeyPath::parse("wallpaper.widgets[0].position")).cloned();
         let position = position.and_then(|p| p.as_array().cloned()).unwrap();
         assert_eq!(position.len(), 2);
-        let y = position[1].as_float().unwrap();
-        assert!((y - 0.82).abs() < 0.05, "clicked on the text at its default height: {y}");
+        let (x, y) = (position[0].as_float().unwrap(), position[1].as_float().unwrap());
+        assert!((0.2..0.8).contains(&x) && (0.3..0.75).contains(&y), "above the text: {x} {y}");
+    }
+
+    /// One frame of the widgets tab `width` points wide (4000 high).
+    fn sized_frame(
+        c: &egui::Context,
+        width: f32,
+        events: Vec<egui::Event>,
+        d: &mut crate::document::Document,
+        state: &mut UiState,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 4000.0))),
+            events,
+            ..egui::RawInput::default()
+        };
+        let live = Live::default();
+        c.run(input, |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                let mut ctx = Ctx { doc: &mut *d, state: &mut *state, live: &live };
+                editor(ui, &mut ctx);
+            });
+        })
+    }
+
+    /// A few frames, so that the layout settles.
+    fn settled(
+        c: &egui::Context,
+        width: f32,
+        d: &mut crate::document::Document,
+        state: &mut UiState,
+    ) -> egui::FullOutput {
+        let mut out = sized_frame(c, width, Vec::new(), d, state);
+        for _ in 0..3 {
+            out = sized_frame(c, width, Vec::new(), d, state);
+        }
+        out
+    }
+
+    fn context() -> egui::Context {
+        let c = egui::Context::default();
+        crate::ui::theme::install(&c);
+        c
+    }
+
+    /// Where `text` is drawn (the first time).
+    fn text_at(out: &egui::FullOutput, text: &str) -> egui::Rect {
+        let all = crate::ui::test_support::drawn_texts(out);
+        all.iter()
+            .find(|(t, ..)| t == text)
+            .map(|(_, _, r)| *r)
+            .unwrap_or_else(|| panic!("{text}: {:?}", all.iter().map(|t| &t.0).collect::<Vec<_>>()))
+    }
+
+    /// The monitor of the preview: the mesh with its dark gradient.
+    fn canvas_at(out: &egui::FullOutput) -> egui::Rect {
+        let top = Color32::from_rgb(0x1b, 0x23, 0x3a);
+        crate::ui::test_support::shapes(out)
+            .iter()
+            .find_map(|s| match s {
+                Shape::Mesh(m) if m.vertices.len() == 4 && m.vertices[0].color == top => {
+                    Some(egui::Rect::from_two_pos(m.vertices[0].pos, m.vertices[2].pos))
+                }
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    /// The centre of a widget's grip on the preview of the stand-in monitor.
+    fn grip_centre(canvas: egui::Rect, w: &WallpaperWidget) -> egui::Pos2 {
+        let monitor = Monitor::new(widget_area::STAND_IN, 0);
+        let [x, y, width, height] = widget_area::footprint(w, &monitor, Utc::now()).grip;
+        let k = canvas.width() / widget_area::STAND_IN[0];
+        canvas.min + Vec2::new((x + width / 2.0) * k, (y + height / 2.0) * k)
+    }
+
+    const TWO_TILES: &str = "[wallpaper]\nenabled = true\n\
+        [[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"https://gatus.example.internal\"\nposition = [0.1, 0.1]\n\
+        [[wallpaper.widgets]]\nkind = \"argocd\"\nurl = \"https://argocd.example.internal\"\nposition = [0.6, 0.6]\n";
+
+    /// On a wide page the preview has a column of its own beside the list and the settings, with
+    /// the rows that place the widget right below it (and only there); no row of the settings
+    /// reaches into it. On a narrow page it sits in the one column, between the list and the
+    /// settings.
+    #[test]
+    fn the_preview_stays_beside_the_settings_on_a_wide_page() {
+        for width in [1100.0, 1600.0] {
+            let c = context();
+            let mut d = doc(TWO_TILES);
+            let mut state = UiState::default();
+            let out = settled(&c, width, &mut d, &mut state);
+            let (list, preview) = (text_at(&out, "Widgets on the wallpaper"), text_at(&out, "Preview"));
+            assert!((list.top() - preview.top()).abs() < 2.0, "{width}: side by side {list:?} {preview:?}");
+            let canvas = canvas_at(&out);
+            for placing in ["Position", "Anchor", "Size"] {
+                let r = text_at(&out, placing);
+                assert!(r.left() >= canvas.left() && r.top() > canvas.bottom(), "{width}: {placing} at {r:?}");
+            }
+            let texts = crate::ui::test_support::drawn_texts(&out);
+            assert_eq!(texts.iter().filter(|t| t.0 == "Position").count(), 1, "{width}: once");
+            for setting in ["Name", "Address", "Open nothing", "Colour"] {
+                let r = text_at(&out, setting);
+                assert!(r.right() <= canvas.left(), "{width}: {setting} at {r:?} reaches the preview at {canvas:?}");
+            }
+            assert!(!d.is_dirty());
+        }
+        let c = context();
+        let mut d = doc(TWO_TILES);
+        let out = settled(&c, 900.0, &mut d, &mut UiState::default());
+        let canvas = canvas_at(&out);
+        assert!(text_at(&out, "Add widget").bottom() < canvas.top(), "below the list");
+        assert!(text_at(&out, "Position").top() > canvas.bottom());
+        assert!(text_at(&out, "Name").top() > text_at(&out, "Size").bottom(), "the settings below the placing rows");
+    }
+
+    /// The preview shows the other widgets of the monitor and marks overlaps: the line below it
+    /// names the widgets the selected one overlaps, or those that overlap each other, and the list
+    /// marks every widget that overlaps another.
+    #[test]
+    fn overlaps_are_named_below_the_preview_and_marked_in_the_list() {
+        let text = "[wallpaper]\nenabled = true\n\
+            [[wallpaper.widgets]]\nkind = \"backup-ui\"\nposition = [0.1, 0.1]\n\
+            [[wallpaper.widgets]]\nkind = \"gatus\"\nposition = [0.12, 0.1]\n\
+            [[wallpaper.widgets]]\nkind = \"komodo\"\nposition = [0.7, 0.7]\n";
+        let c = context();
+        let mut d = doc(text);
+        let mut state = UiState::default();
+        state.widget_editor.selected = Some(1);
+        let out = settled(&c, 1600.0, &mut d, &mut state);
+        let texts: Vec<String> = crate::ui::test_support::drawn_texts(&out).into_iter().map(|t| t.0).collect();
+        assert!(shows(&texts, "⚠ Overlaps backup-ui #1 on this monitor."), "{texts:?}");
+        assert_eq!(texts.iter().filter(|t| *t == OVERLAP_SIGN).count(), 2, "both overlapping widgets: {texts:?}");
+        // The other widgets are drawn: the example figures of Komodo's tile.
+        assert!(shows(&texts, "17/18"), "{texts:?}");
+
+        state.widget_editor.selected = Some(2);
+        let out = settled(&c, 1600.0, &mut d, &mut state);
+        let texts: Vec<String> = crate::ui::test_support::drawn_texts(&out).into_iter().map(|t| t.0).collect();
+        assert!(shows(&texts, "No overlap for this widget; these overlap: backup-ui #1 and gatus #2."), "{texts:?}");
+        assert!(!d.is_dirty());
+
+        let mut d = doc(TWO_TILES);
+        let out = settled(&c, 1600.0, &mut d, &mut UiState::default());
+        let texts: Vec<String> = crate::ui::test_support::drawn_texts(&out).into_iter().map(|t| t.0).collect();
+        assert!(shows(&texts, "No overlaps on this monitor."), "{texts:?}");
+        assert!(!shows(&texts, OVERLAP_SIGN), "{texts:?}");
+    }
+
+    /// A click on another widget in the preview selects it and writes nothing; a drag that starts
+    /// on a widget selects it and moves it by as much as the pointer moves (not its corner to
+    /// the pointer), in one undo step, and leaves the others alone.
+    #[test]
+    fn the_preview_selects_and_moves_the_widget_under_the_pointer() {
+        let c = context();
+        let mut d = doc(TWO_TILES);
+        let mut state = UiState::default();
+        state.widget_editor.selected = Some(0);
+        let out = settled(&c, 1600.0, &mut d, &mut state);
+        let canvas = canvas_at(&out);
+        let argo = widget_of(&d.user_value(&KeyPath::parse("wallpaper.widgets[1]")).cloned().unwrap());
+        let at = grip_centre(canvas, &argo);
+        for events in crate::ui::test_support::click(at) {
+            sized_frame(&c, 1600.0, events, &mut d, &mut state);
+        }
+        assert_eq!(state.widget_editor.selected, Some(1));
+        assert!(!d.is_dirty(), "selecting writes nothing");
+
+        state.widget_editor.selected = Some(0);
+        settled(&c, 1600.0, &mut d, &mut state);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let shift = Vec2::new(48.0, 27.0);
+        sized_frame(&c, 1600.0, vec![egui::Event::PointerMoved(at), button(at, true)], &mut d, &mut state);
+        for step in 1..=6 {
+            let p = at + shift * (step as f32 / 6.0);
+            sized_frame(&c, 1600.0, vec![egui::Event::PointerMoved(p)], &mut d, &mut state);
+        }
+        sized_frame(&c, 1600.0, vec![button(at + shift, false)], &mut d, &mut state);
+        settled(&c, 1600.0, &mut d, &mut state);
+        assert_eq!(state.widget_editor.selected, Some(1), "the dragged widget is selected");
+        let k = canvas.width() / widget_area::STAND_IN[0];
+        let moved = d.user_value(&KeyPath::parse("wallpaper.widgets[1].position")).and_then(Value::as_array).cloned();
+        let moved: Vec<f64> = moved.unwrap().iter().map(|v| v.as_float().unwrap()).collect();
+        let expected = [0.6 + f64::from(shift.x / k / 1920.0), 0.6 + f64::from(shift.y / k / 1080.0)];
+        assert!(
+            (moved[0] - expected[0]).abs() < 0.005 && (moved[1] - expected[1]).abs() < 0.005,
+            "{moved:?} {expected:?}"
+        );
+        let gatus = d.user_value(&KeyPath::parse("wallpaper.widgets[0].position")).cloned();
+        assert_eq!(gatus, Some(Value::Array(vec![Value::Float(0.1), Value::Float(0.1)])), "the other stays");
+        assert!(d.undo());
+        let back = d.user_value(&KeyPath::parse("wallpaper.widgets[1].position")).cloned();
+        assert_eq!(back, Some(Value::Array(vec![Value::Float(0.6), Value::Float(0.6)])), "one undo step");
     }
 }
+
+#[cfg(test)]
+mod review_p9a22_ui;

@@ -123,6 +123,7 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v18-N1 bis N5) | 19 | 9.3 | **bestanden** | [phase-9-attempt-19.md](phase-9-attempt-19.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: Zugangsdaten der Kacheln, `credman:`-Namen nach der Regel, Platzhalter mit Vault-Quelle, Abgleichstest) | 20 | 9.2 | **bestanden** | [phase-9-attempt-20.md](phase-9-attempt-20.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: k3s-Kachel ohne Namen, `credman:`-Namen unter `apps/` nur nach der Regel) | 21 | 9.2 | **bestanden** | [phase-9-attempt-21.md](phase-9-attempt-21.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: Vorschau neben den Einstellungen, alle Widgets, Überlappungen) | 22 | 8.7 | **bestanden** | [phase-9-attempt-22.md](phase-9-attempt-22.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
@@ -178,6 +179,24 @@ abgelegt und begründet die vergebene Note.
 - **Phase 7, Nachtrag WiX-Installation (Versuch 9, bestanden):** WiX kommt je Job aus nuget.org in den
   temporären Ordner des Jobs, weil helen keine NuGet-Quelle hat. P7v9-N1 (Niedrig: Bedarf des Windows-Runners
   nur im Workflow-Kommentar) danach in `HANDOFF.md` behoben, nicht nachgeprüft.
+- **Phase 9, Nachtrag Vorschau der Widgets (Versuch 22):** Auf die Rückmeldung des
+  Auftraggebers (zum Platzieren scrollen, dann keine Vorschau; andere Widgets und Überlappungen
+  nicht sichtbar) steht die Vorschau auf breiter Seite neben Liste und Einstellungen, zeigt alle
+  Widgets des Monitors, markiert Überlappungen (rot, ⚠ in der Liste, Zeile unter der Vorschau),
+  wählt per Klick und verschiebt per Ziehen; die Platzierungs-Regler stehen unter der Vorschau.
+  Mit 8.7 bestanden. Danach behoben, nicht nachgeprüft: P9v22-N1 (mittel: das Ziehen hielt den
+  Abstand zur gespeicherten Position, eine an den Rand geschobene Kachel folgte dem Zeiger erst
+  nach bis zu einer Kachelbreite, `nan` wurde zurückgeschrieben; jetzt hält es den Abstand zur
+  gezeichneten Stelle, `Footprint::at`, und schreibt nur endliche Werte), N2 (ein Klick auf das
+  gewählte Widget lässt es stehen), N3 (die Karten der Abschnitte schneiden an ihrem inneren
+  Rand, damit die Hilfezeilen sie nicht über die linke Spalte hinaus verbreitern), N4 (die
+  Vorschau zeichnet die Lyrics im in den Monitor geschobenen Block), N5 (das Band der Spur
+  enthält den Schein der Linie), N6 (Kommentar an `Scene::selected`). Die Review-Tests sind als
+  `crates/settings/tests/review_p9a22_area.rs` und
+  `crates/settings/src/ui/widget_editor/review_p9a22_ui.rs` übernommen; die Tests zu N1 bis N3
+  prüfen jetzt die Behebung. Der Bericht entstand als Versuch 21 gleichzeitig mit Versuch 21
+  der Zugangsdaten (PR #23); abgelegt als Versuch 22, Nummer und IDs (P9v21 → P9v22) angepasst,
+  sonst unverändert.
 - **Phase 9, Nachtrag Homelab-Statuskacheln (Versuche 13/14):** Sieben Kacheln (`kubernetes`,
   `glances`, `crontab-ui`, `backup-ui`, `gatus`, `argocd`, `komodo`) als freie Wallpaper-Widgets,
   mit 8.4 nicht bestanden. Danach behoben: P9v13-N1 (mittel: `source_error` nannte die Adresse;

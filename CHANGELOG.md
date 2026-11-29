@@ -107,6 +107,13 @@ such as `-rc.1`.
   request into `main` gets a release check (from `dev`, version greater than every tag and not
   tagged yet, changelog section present). The rule for when and with which version a release
   is made is in [docs/releasing.md](docs/releasing.md#when-to-release).
+* Settings, wallpaper widgets: the preview stays beside the list and the settings on a wide
+  page (they scroll on their own) and shows every widget of the monitor, the selected one at
+  full strength and the others dimmed, with a monitor choice. Overlapping widgets are marked in
+  red in the preview and with ⚠ in the list, and the line below the preview names them. Click a
+  widget to edit it, drag it to move it; the rows that place it (position, anchor, size,
+  direction, alignment, max width) sit right below the preview
+  ([docs/settings.md](docs/settings.md#widgets)).
 
 ### Fixed
 

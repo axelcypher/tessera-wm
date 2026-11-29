@@ -70,6 +70,7 @@ pub mod strings;
 pub mod ui;
 pub mod validation;
 pub mod value;
+pub mod widget_area;
 pub mod worker;
 
 use std::process::ExitCode;

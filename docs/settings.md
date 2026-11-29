@@ -337,33 +337,57 @@ hidden while nothing plays or the song is paused), and seven **status tiles** of
 a widget of its own, see [wallpapers.md](wallpapers.md#widgets-homelab-status-tiles)).
 The description of the subpage names them.
 
+The subpage has two columns when the page is wide enough (about 1070 pixels beside the
+navigation): the list and the settings on the left, scrolling on their own, and the preview on
+the right, which stays in view while they scroll. On a narrower page the preview sits below the
+list in one column.
+
 * **List**: one line per widget (its name, or kind and number, and its monitors). Click a line to
-  edit the widget below; its **⋯** menu duplicates it, moves it up or down or removes it.
+  edit the widget; its **⋯** menu duplicates it, moves it up or down or removes it. A widget that
+  overlaps another on one of its monitors has a red **⚠** in its line; the tooltip names the
+  others (and the monitors when there are several).
 * **New widget** row: choose the kind and the monitor (or all monitors), then **Add widget**.
   The list of kinds shows below the audio trace and lyrics, in grey, what they show (also their
   tooltip); the status tiles follow under a heading of their own, with what they show as their
   tooltip. The line below the row repeats it for the chosen kind. The widget starts with just its `kind` (and
   the monitor) and is selected; everything else, position and colour included, uses the
   defaults of its kind.
-* **Preview** of an audio trace: a stand-in monitor (the size of the first monitor the widget is on, or 1920×1080)
-  with the widget, driven by a made-up beat: 9 seconds of music at 112 beats per minute, then 9
+* **Preview**: one monitor with every widget shown there (the same rules as the wallpaper:
+  **Show** and the monitors; a widget that is off is not drawn). A selector picks the monitor when the widget is on
+  several, or there are several to choose from; without a running window manager the monitors are
+  stand-ins of 1920×1080 at 100 % (monitor 0 and every number the widgets name). The selected
+  widget is drawn at full strength, the others dimmed; tiles have a solid outline, the lyrics
+  block and the band the trace sweeps a dashed one. Where two widgets overlap the area is red and
+  both outlines turn red; the line below the preview names the overlaps (*Overlaps Gatus on this
+  monitor.*), or says there are none, or which other widgets overlap each other. The areas are
+  worked out like on the wallpaper: a tile is its rectangle laid out with example figures (a
+  real tile can be taller: a host with three disks, a long list of jobs), the lyrics take two
+  lines of their max width at their font size, the trace the band from the dot to the edge in
+  its direction, as high as its height plus the line with its glow. Click another widget to edit
+  it; drag a widget to move it (it keeps the point where it was grabbed, also when it was pushed
+  against the edge; one step in the undo history); click or drag on the free area to put the
+  selected widget there. A click on the selected widget leaves it where it is. A locked position
+  (the config file sets it) is not moved. Right below the preview are the rows that place the widget:
+  dot position, direction and height of a trace; position, alignment and max width of the
+  lyrics; position, anchor and size of a tile.
+* **Preview** of an audio trace: the selected trace is driven by a made-up beat: 9 seconds of
+  music at 112 beats per minute, then 9
   seconds of silence, so the line goes flat, stops after the timeout and runs out. It runs the
   same simulation as the wallpaper service and shows the phase (drawing, silent, stopped, idle).
   Line, glow and dot are as large relative to the monitor as on its wallpaper: they grow with
   the monitor's DPI scale like in the renderer (100 % without a running window manager) and
-  shrink with the preview. Click or drag in it to place the dot. It animates while it is
-  visible and the window has the focus.
-* **Preview** of a lyrics widget: the same stand-in monitor with a made-up line, fully sung, at
+  shrink with the preview. It animates while it is visible and the window has the focus; the
+  other traces stand still.
+* **Preview** of a lyrics widget: a made-up line, fully sung, at
   the widget's position (a small ring marks it) in its alignment, colour and opacity, about its
   font size (grown with the DPI scale and shrunk with the preview like the trace, in the font of
   the settings app), wrapped at its max width onto two lines and drawn smaller when it does not
-  fit, with the shadow when it is on. Click or drag in it to place the text. It does not
-  animate.
-* **Preview** of a status tile: the same stand-in monitor with the tile at its position (a small
+  fit, with the shadow when it is on. It does not animate.
+* **Preview** of a status tile: the tile at its position (a small
   ring marks the position, `anchor` says which point of the tile sits there), laid out with
   example figures like on the wallpaper (the same layout, drawn in the font of the settings
-  app), and below it the tile at its real size on a dark ground. Click or drag in the monitor to
-  place the tile. It asks no system: the settings app never connects to the homelab.
+  app), and below the placement rows the tile at its real size on a dark ground. It asks no
+  system: the settings app never connects to the homelab.
 * **Warnings** above the preview: wallpapers are off (`[wallpaper] enabled = false`), or audio
   capture is off (`[wallpaper] audio = false`, the audio trace never draws a line; only for an
   audio trace).
@@ -387,8 +411,8 @@ The description of the subpage names them.
   monitor of the **New widget** row lists the connected monitors only. The explanation of
   **Reacts to** suggests the
   loudness for music whose pulses do not match the beat (trap, trance with an off-beat bass).
-* **Settings of a status tile** in two groups. *Tile*: position, anchor, size (on top of the
-  monitor's scaling), colour (text, icons and bars), opacity, language of the labels and, for the cluster,
+* **Settings of a status tile** in two groups. *Tile* (position, anchor and size are below the
+  preview): colour (text, icons and bars), opacity, language of the labels and, for the cluster,
   the host and the backups, the levels for yellow and red. *Source*: the address, the page a
   click opens (empty: the address, or nothing for the cluster and the host; **Open nothing** for
   no page), the interval, and
