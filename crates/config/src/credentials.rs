@@ -16,9 +16,15 @@
 //!   kind's standard path ([`DEFAULTS`], the one place to change them). The standard is applied
 //!   when the tile is fetched ([`tile_auth`]) and never written into the configuration.
 //! * **`vault:` references** name another field in Vault; they are read the same way.
-//!   `credman:` and `env:` references are kept by hand and are not in the app list.
-//! * **App list:** exactly the entries the enabled tiles read through a standard or a `vault:`
-//!   reference, and always the update token ([`needed`], [`app_list`]). The daemon writes it
+//! * **`credman:` names under the naming rule** (`apps/<path>/<FIELD>`,
+//!   [`VaultSource::from_rule_target`]) count as the `vault:` reference they stand for
+//!   (`credman:apps/x/api/TOKEN` as `vault:apps/x/api#TOKEN`): they are read from that entry, in
+//!   the app list with that source, and conflict like `vault:` references. One that names exactly
+//!   the field's standard entry counts as the empty field (the standard). Every other `credman:`
+//!   name and every `env:` reference is kept by hand and is not in the app list.
+//! * **App list:** exactly the entries the enabled tiles read through a standard, a `vault:`
+//!   reference or a `credman:` name under the rule, and always the update token ([`needed`],
+//!   [`app_list`]). The daemon writes it
 //!   ([`write_app_list`]); the settings application lists the same entries and stores a value
 //!   only for one of them.
 //!
@@ -31,6 +37,7 @@
 //! the same user's Credential Manager; whoever can change it can already read and write those
 //! entries. Which Vault fields Castellan may read is decided by its Vault policy, not by the list.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
@@ -169,22 +176,32 @@ pub fn needs_name(kind: WidgetKind) -> bool {
 pub struct Credential {
     /// Its key in the configuration (`token`, `username`, `password`, `api_key`, `api_secret`).
     pub key: &'static str,
-    /// Where it is read: as written in the file, or the standard entry as a `vault:` reference.
+    /// Where it is read: as written in the file (a `credman:` name under the naming rule as the
+    /// `vault:` reference it stands for), or the standard entry as a `vault:` reference.
     pub reference: SecretRef,
-    /// The field is empty and reads its standard entry.
+    /// The field is empty (or names its standard entry as `credman:`) and reads its standard entry.
     pub standard: bool,
 }
 
 impl Credential {
+    /// A field written in the file: a `credman:` name under the naming rule is read as the
+    /// `vault:` reference it stands for ([`VaultSource::from_rule_target`]).
     fn written(key: &'static str, reference: &SecretRef) -> Self {
-        Self { key, reference: reference.clone(), standard: false }
+        let reference = match reference {
+            SecretRef::CredMan(name) => {
+                VaultSource::from_rule_target(name).map_or_else(|| reference.clone(), SecretRef::Vault)
+            }
+            other => other.clone(),
+        };
+        Self { key, reference, standard: false }
     }
 
     fn standard(key: &'static str, source: VaultSource) -> Self {
         Self { key, reference: SecretRef::Vault(source), standard: true }
     }
 
-    /// The Vault field of a standard entry or a `vault:` reference (`None`: `credman:`/`env:`).
+    /// The Vault field of a standard entry, a `vault:` reference or a `credman:` name under the
+    /// naming rule (`None`: other `credman:` names, `env:`).
     #[must_use]
     pub const fn source(&self) -> Option<&VaultSource> {
         self.reference.vault()
@@ -281,9 +298,12 @@ impl TileAuth {
 ///    see [`TileAuth::may_skip`]);
 /// 4. `komodo` also sends its API key and secret, written or standard.
 ///
-/// A field written in the file always wins over a standard.
+/// A field written in the file always wins over a standard; a `credman:` name that is exactly the
+/// field's standard entry counts as the empty field.
 #[must_use]
 pub fn tile_auth(w: &WallpaperWidget) -> TileAuth {
+    let w = as_read(w);
+    let w = w.as_ref();
     let required = kind_defaults(w.kind).is_some_and(|d| d.required);
     let username = w.username.trim();
     let standard = |key: &'static str| standard_source(w, key).map(|s| Credential::standard(key, s));
@@ -320,11 +340,49 @@ pub fn tile_auth(w: &WallpaperWidget) -> TileAuth {
     TileAuth { authorization, api_keys: api_keys.flatten(), required }
 }
 
-/// The standard entry an empty field of `w` reads (`None`: the field has no standard, or it would
-/// not be read because another kind of authentication is written in the file). The settings show
-/// it as the placeholder of the empty field.
+/// Whether `reference` of the field `key` of `w` is a `credman:` name under the naming rule whose
+/// Vault field is the field's standard source: it counts as the empty field.
+fn names_standard(w: &WallpaperWidget, key: &str, reference: Option<&SecretRef>) -> bool {
+    match reference {
+        Some(SecretRef::CredMan(name)) => VaultSource::from_rule_target(name)
+            .is_some_and(|source| standard_source(w, key).is_some_and(|standard| standard == source)),
+        _ => false,
+    }
+}
+
+/// `w` as its credential fields are read: a `credman:` name that is exactly the field's standard
+/// entry is taken for the empty field, so the field reads its standard as if it were empty.
+fn as_read(w: &WallpaperWidget) -> Cow<'_, WallpaperWidget> {
+    let standard = |key: &str, r: &Option<SecretRef>| names_standard(w, key, r.as_ref());
+    let (token, password, api_key, api_secret) = (
+        standard("token", &w.token),
+        standard("password", &w.password),
+        standard("api_key", &w.api_key),
+        standard("api_secret", &w.api_secret),
+    );
+    if !(token || password || api_key || api_secret) {
+        return Cow::Borrowed(w);
+    }
+    let mut read = w.clone();
+    for (empty, field) in [
+        (token, &mut read.token),
+        (password, &mut read.password),
+        (api_key, &mut read.api_key),
+        (api_secret, &mut read.api_secret),
+    ] {
+        if empty {
+            *field = None;
+        }
+    }
+    Cow::Owned(read)
+}
+
+/// The Vault field of the standard entry an empty field of `w` reads (`None`: the field has no
+/// standard, or it would not be read because another kind of authentication is written in the
+/// file). The settings show it as the placeholder of the empty field
+/// (`Default: apps/server/argocd/api-tessera#TOKEN`, [`VaultSource::display`]).
 #[must_use]
-pub fn standard_target(w: &WallpaperWidget, key: &str) -> Option<String> {
+pub fn empty_field_source(w: &WallpaperWidget, key: &str) -> Option<VaultSource> {
     let mut probe = w.clone();
     // The empty field as the tile reads it.
     match key {
@@ -340,7 +398,7 @@ pub fn standard_target(w: &WallpaperWidget, key: &str) -> Option<String> {
         .into_iter()
         .find(|c| c.standard && c.key == key)
         .and_then(Credential::source)
-        .map(VaultSource::target)
+        .cloned()
 }
 
 /// The uniform text of the Latinum applications when the entry of `source` is missing: the
@@ -358,8 +416,8 @@ pub fn missing_entry_text(source: &VaultSource) -> String {
     )
 }
 
-/// A field of an enabled tile that reads an entry under the shared rule (a standard or a
-/// `vault:` reference).
+/// A field of an enabled tile that reads an entry under the shared rule (a standard, a `vault:`
+/// reference or a `credman:` name under the naming rule).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldUse {
     /// The position of the tile in `[[wallpaper.widgets]]`.
@@ -372,7 +430,7 @@ pub struct FieldUse {
     pub key: &'static str,
     /// Where Castellan takes the value from; the entry is its [`VaultSource::target`].
     pub source: VaultSource,
-    /// The field is empty and reads its standard.
+    /// The field is empty (or names its standard entry) and reads its standard.
     pub standard: bool,
 }
 
@@ -540,7 +598,8 @@ pub fn update_token(german: bool) -> Option<Needed> {
 }
 
 /// The entries Tessera reads from the Credential Manager under the shared rule: every empty field
-/// with a standard and every `vault:` reference of the enabled tiles, and always the update token
+/// with a standard, every `vault:` reference and every `credman:` name under the naming rule of the
+/// enabled tiles, and always the update token
 /// (`purpose` in German or English). Sorted by entry name in ordinal (byte) order, one entry per
 /// name ignoring case (several fields of one entry are named together in `purpose`); the fields of
 /// a [`Conflict`] are left out. Not limited: [`app_list`] applies the limits of the file.

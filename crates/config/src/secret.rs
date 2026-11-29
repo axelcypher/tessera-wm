@@ -10,7 +10,11 @@
 //!   Credential Manager entry named after it by the rule shared by the Latinum applications
 //!   (`<mount>/<path>/<FIELD>`), which Castellan fills from exactly that field. The entry is in
 //!   Tessera's app list for Castellan.
-//! * `credman:` is any generic credential, kept by hand; it is not in the app list.
+//! * `credman:` is any generic credential, kept by hand; it is not in the app list. The one
+//!   exception is a name that follows the rule, `apps/<path>/<FIELD>`
+//!   ([`VaultSource::from_rule_target`]): it counts as the `vault:` reference
+//!   `vault:apps/<path>#<FIELD>` it stands for, is in the app list with that source, and names
+//!   the field's standard entry when it is exactly that one ([`crate::credentials`]).
 //! * `env:` is an environment variable of the user.
 //!
 //! Text without one of these prefixes is taken for a secret written into the file by mistake: it
@@ -108,6 +112,22 @@ impl VaultSource {
         format!("{}/{}#{}", self.mount, self.path, self.field)
     }
 
+    /// The source whose entry is `name`, if `name` follows the naming rule with the mount of the
+    /// standard paths: `apps/<path>/<FIELD>` (first segment exactly
+    /// [`crate::credentials::MOUNT`], at least three segments, the last one the field), with mount,
+    /// path and field valid for [`Self::new`] and [`Self::target`] exactly `name`. A `credman:`
+    /// name of this form counts as the `vault:` reference of this source; every other name is kept
+    /// by hand.
+    #[must_use]
+    pub fn from_rule_target(name: &str) -> Option<Self> {
+        let (place, field) = name.rsplit_once('/')?;
+        let (mount, path) = place.split_once('/')?;
+        if mount != crate::credentials::MOUNT {
+            return None;
+        }
+        Self::new(mount, path, field).filter(|source| source.target() == name)
+    }
+
     /// Parses `<mount>/<path>#<field>` (the part after `vault:`).
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
@@ -123,7 +143,9 @@ pub enum SecretRef {
     /// A field in Vault: read from the Credential Manager entry named after it
     /// ([`VaultSource::target`]), which Castellan fills.
     Vault(VaultSource),
-    /// A generic credential of the Windows Credential Manager, by its name (target).
+    /// A generic credential of the Windows Credential Manager, by its name (target). A name under
+    /// the naming rule (`apps/<path>/<FIELD>`) is read like the `vault:` reference it stands for
+    /// ([`VaultSource::from_rule_target`]).
     CredMan(String),
     /// An environment variable of the user.
     Env(String),
@@ -335,6 +357,37 @@ mod tests {
             assert!(plain.contains(part), "{part}: {plain}");
         }
         assert!(!plain.contains("cmdkey"), "{plain}");
+    }
+
+    /// A `credman:` name under the naming rule stands for its Vault field; any other name does not.
+    #[test]
+    fn rule_names_stand_for_their_vault_field() {
+        let s = VaultSource::from_rule_target("apps/server/argocd/api-tessera/TOKEN").unwrap();
+        assert_eq!((s.mount(), s.path(), s.field()), ("apps", "server/argocd/api-tessera", "TOKEN"));
+        assert_eq!(s.display(), "apps/server/argocd/api-tessera#TOKEN");
+        // Three segments are the least: mount, one path segment, field.
+        assert_eq!(VaultSource::from_rule_target("apps/x/TOKEN").unwrap().display(), "apps/x#TOKEN");
+        assert!(VaultSource::from_rule_target("apps/1/2/3/4/5/6/7/8/T").is_some());
+        for other in [
+            "apps/TOKEN",
+            "apps",
+            "",
+            "Apps/server/x/TOKEN",
+            "kv/server/x/TOKEN",
+            "tessera/argocd",
+            "latinum/github/releases",
+            "/apps/server/x/TOKEN",
+            "apps/server/x/TOKEN/",
+            "apps//x/TOKEN",
+            "apps/server/../x/TOKEN",
+            "apps/data/x/TOKEN",
+            "apps/server x/TOKEN",
+            "apps/server/x/TÖKEN",
+            "apps/1/2/3/4/5/6/7/8/9/T",
+        ] {
+            assert_eq!(VaultSource::from_rule_target(other), None, "{other:?}");
+        }
+        assert!(VaultSource::from_rule_target(&format!("apps/x/{}", "f".repeat(65))).is_none());
     }
 
     #[test]

@@ -1370,7 +1370,7 @@ usual case: the tile reads its *standard entry*) or names where the secret is ke
 |---|---|
 | empty | the standard entry of the kind (table below) |
 | `"vault:<mount>/<path>#<FIELD>"` | the Credential Manager entry `<mount>/<path>/<FIELD>`: the field of Vault that Castellan copies there (`vault:apps/server/argocd/api-tessera#TOKEN` reads `apps/server/argocd/api-tessera/TOKEN`) |
-| `"credman:<name>"` | any generic credential of the Windows Credential Manager, by its name |
+| `"credman:<name>"` | any generic credential of the Windows Credential Manager, by its name; a name under the naming rule, `apps/<path>/<FIELD>` (first segment exactly `apps`, at least three segments, the parts valid as for `vault:`), counts as `"vault:apps/<path>#<FIELD>"` (below) |
 | `"env:<NAME>"` | an environment variable |
 
 Tessera never asks Vault itself: every reference is read from the Windows Credential Manager of
@@ -1395,8 +1395,9 @@ A written field always wins: a `token`, or a `username` with a `password`, repla
 standard authentication of the kind. A `username` or a `password` written alone takes the other
 half from its standard entry, and then that entry is needed: without it the tile names it
 instead of dropping the written field and asking without authentication. Empty fields are never
-filled in the file; the settings show the standard entry as the placeholder of the empty field
-(*Default: …*). An entry whose value is empty (or only white space or a line ending) counts as
+filled in the file; the settings show the Vault field of the standard entry as the placeholder of
+the empty field (*Default: apps/server/argocd/api-tessera#TOKEN*; the entry's name with `/`
+appears only under **System › Credentials**). An entry whose value is empty (or only white space or a line ending) counts as
 missing, on the tiles as in the settings.
 
 When an entry is missing that a tile needs, the tile says *entry "…" missing* with its name (in
@@ -1411,10 +1412,14 @@ follows its `language`.
 **The app list for Castellan.** So that Castellan knows which entries to create, Tessera keeps
 its app list in `%LOCALAPPDATA%\Latinum\credentials\tessera.json` (format 1, app `tessera`,
 UTF-8 without byte order mark): one entry for each credential that the enabled tiles read from a
-standard entry or a `vault:` reference (on a wallpaper that is switched on), and always the token
-of the automatic updates (`latinum/github/releases` from
-`apps/extern/github/latinum-releases-read#TOKEN`). `credman:` and `env:` references are not
-listed: Tessera cannot know where their values come from. The daemon writes the list at its start
+standard entry, a `vault:` reference or a `credman:` name under the naming rule (on a wallpaper
+that is switched on), and always the token of the automatic updates (`latinum/github/releases`
+from `apps/extern/github/latinum-releases-read#TOKEN`). A `credman:` name under the rule
+(`credman:apps/server/k3s/api-reader/TOKEN`) counts like the `vault:` reference it stands for
+(`vault:apps/server/k3s/api-reader#TOKEN`): it is read from that entry, listed with that Vault
+field, a missing entry gets the same text, and it conflicts like a `vault:` reference; one that
+is exactly the field's standard entry counts as the empty field. Other `credman:` names and
+`env:` references are not listed: Tessera cannot know where their values come from. The daemon writes the list at its start
 and after every configuration it applies (a refused configuration leaves it as it is), only when
 its content changes, atomically (a temporary file in the same folder, then a rename; one more
 attempt after a failure); errors are only logged. A list that still could not be written is
@@ -1463,8 +1468,8 @@ Until then the tile says *certificate refused*.
 
 **What a tile shows when it has no figures.** *…* until the first answer; when a request
 fails, a red *–* with *Error* and below it the reason (*no answer*, *certificate refused*, *access denied*, *HTTP 503*, *unreadable
-answer*, *entry "…" missing* for a standard entry or a `vault:` reference, *credential missing* for
-`credman:` and `env:`) and since when. The last figures are not kept on the tile while
+answer*, *entry "…" missing* for a standard entry, a `vault:` reference or a `credman:` name under
+the naming rule, *credential missing* for other `credman:` names and `env:`) and since when. The last figures are not kept on the tile while
 the system does not answer, so a stale figure never looks current. A tile whose `url` cannot be
 used (no host, a port outside 1–65535, another scheme) is refused by the configuration check and,
 should it reach the service anyway, is neither asked nor drawn.

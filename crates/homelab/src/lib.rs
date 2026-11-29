@@ -31,6 +31,8 @@ pub mod view;
 mod win;
 
 #[cfg(test)]
+mod app_list_match;
+#[cfg(test)]
 mod review_p9a18;
 #[cfg(test)]
 mod review_p9a19;

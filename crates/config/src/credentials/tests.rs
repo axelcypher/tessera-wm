@@ -158,24 +158,122 @@ fn tiles_read_their_standard_entries() {
     assert_eq!(c.source().unwrap().target(), "apps/server/other/api-tessera/TOKEN");
 }
 
-/// The placeholder of an empty field: its standard entry, if it would be read.
+/// The placeholder of an empty field: the Vault field of its standard entry, if it would be read.
 #[test]
-fn placeholders_name_the_standard_entry() {
+fn placeholders_name_the_standard_source() {
+    let shown = |w: &WallpaperWidget, key: &str| empty_field_source(w, key).map(|s| s.display());
     let argo = widget(WidgetKind::ArgoCd, |w| w.token = Some(SecretRef::CredMan("x".into())));
-    assert_eq!(standard_target(&argo, "token").as_deref(), Some("apps/server/argocd/api-tessera/TOKEN"));
+    assert_eq!(shown(&argo, "token").as_deref(), Some("apps/server/argocd/api-tessera#TOKEN"));
     let backup = widget(WidgetKind::BackupUi, |_| {});
-    assert_eq!(standard_target(&backup, "username").as_deref(), Some("apps/server/backup-ui/api-tessera/USERNAME"));
-    assert_eq!(standard_target(&backup, "password").as_deref(), Some("apps/server/backup-ui/api-tessera/PASSWORD"));
-    assert_eq!(standard_target(&backup, "token"), None);
+    assert_eq!(shown(&backup, "username").as_deref(), Some("apps/server/backup-ui/api-tessera#USERNAME"));
+    assert_eq!(shown(&backup, "password").as_deref(), Some("apps/server/backup-ui/api-tessera#PASSWORD"));
+    assert_eq!(shown(&backup, "token"), None);
     // A written token: user and password are not read, so no standard is shown for them.
     let backup = widget(WidgetKind::BackupUi, |w| w.token = Some(SecretRef::Env("T".into())));
-    assert_eq!(standard_target(&backup, "username"), None);
+    assert_eq!(shown(&backup, "username"), None);
     let komodo = widget(WidgetKind::Komodo, |_| {});
-    assert_eq!(standard_target(&komodo, "api_secret").as_deref(), Some("apps/server/komodo/api-tessera/API_SECRET"));
+    assert_eq!(shown(&komodo, "api_secret").as_deref(), Some("apps/server/komodo/api-tessera#API_SECRET"));
     let k8s = widget(WidgetKind::Kubernetes, |w| w.name = "k3s".into());
-    assert_eq!(standard_target(&k8s, "token").as_deref(), Some("apps/server/k3s/api-tessera/TOKEN"));
-    assert_eq!(standard_target(&widget(WidgetKind::Kubernetes, |_| {}), "token"), None);
-    assert_eq!(standard_target(&widget(WidgetKind::Glances, |_| {}), "token"), None);
+    assert_eq!(shown(&k8s, "token").as_deref(), Some("apps/server/k3s/api-tessera#TOKEN"));
+    assert_eq!(
+        empty_field_source(&k8s, "token").map(|s| s.target()).as_deref(),
+        Some("apps/server/k3s/api-tessera/TOKEN")
+    );
+    assert_eq!(shown(&widget(WidgetKind::Kubernetes, |_| {}), "token"), None);
+    assert_eq!(shown(&widget(WidgetKind::Glances, |_| {}), "token"), None);
+}
+
+/// A `credman:` name under the naming rule counts as the `vault:` reference it stands for; the
+/// field's own standard entry counts as the empty field; any other `credman:` name is kept by hand.
+#[test]
+fn credman_names_under_the_rule_count_as_vault_references() {
+    // The standard entry named by hand: the field counts as empty.
+    let argo = widget(WidgetKind::ArgoCd, |w| {
+        w.token = Some(SecretRef::lenient("credman:apps/server/argocd/api-tessera/TOKEN"))
+    });
+    assert_eq!(tile_auth(&argo), tile_auth(&widget(WidgetKind::ArgoCd, |_| {})));
+    // backup-ui: a password naming its standard entry is the empty password, so both halves are
+    // standards and the authentication stays optional.
+    let backup = widget(WidgetKind::BackupUi, |w| {
+        w.password = Some(SecretRef::lenient("credman:apps/server/backup-ui/api-tessera/PASSWORD"));
+    });
+    let auth = tile_auth(&backup);
+    assert_eq!(auth, tile_auth(&widget(WidgetKind::BackupUi, |_| {})));
+    assert!(auth.credentials().iter().all(|c| c.standard && auth.may_skip(c)));
+    // gatus with a written user and password and a token naming the standard: basic
+    // authentication, as with the token left empty.
+    let gatus = widget(WidgetKind::Gatus, |w| {
+        w.token = Some(SecretRef::lenient("credman:apps/server/gatus/api-tessera/TOKEN"));
+        w.username = "u".into();
+        w.password = Some(SecretRef::lenient("env:P"));
+    });
+    assert!(matches!(tile_auth(&gatus).authorization, Authorization::Basic { .. }));
+    // Another entry under the rule: read like `vault:apps/server/other/api#TOKEN`.
+    let other =
+        widget(WidgetKind::ArgoCd, |w| w.token = Some(SecretRef::lenient("credman:apps/server/other/api/TOKEN")));
+    let auth = tile_auth(&other);
+    let c = auth.credentials()[0];
+    assert!(!c.standard && !auth.may_skip(c));
+    assert_eq!(c.reference, SecretRef::lenient("vault:apps/server/other/api#TOKEN"));
+    // Outside the rule: kept by hand, no source.
+    for name in [
+        "credman:tessera/argocd",
+        "credman:Apps/server/x/TOKEN",
+        "credman:apps/TOKEN",
+        "credman:latinum/github/releases",
+    ] {
+        let w = widget(WidgetKind::ArgoCd, |w| w.token = Some(SecretRef::lenient(name)));
+        let auth = tile_auth(&w);
+        assert_eq!(auth.credentials()[0].source(), None, "{name}");
+        assert!(matches!(auth.credentials()[0].reference, SecretRef::CredMan(_)), "{name}");
+    }
+
+    let c = config(
+        r#"
+[[wallpaper.widgets]]
+kind = "argocd"
+url = "https://argocd.example.internal"
+token = "credman:apps/server/argocd/api-tessera/TOKEN"
+
+[[wallpaper.widgets]]
+kind = "glances"
+url = "https://nas.example.internal"
+password = "credman:apps/server/nas/api-tessera/PASSWORD"
+username = "glances"
+
+[[wallpaper.widgets]]
+kind = "gatus"
+url = "https://gatus.example.internal"
+token = "credman:tessera/gatus"
+"#,
+    );
+    let n = needed(&c, false);
+    assert_eq!(
+        targets(&n),
+        ["apps/server/argocd/api-tessera/TOKEN", "apps/server/nas/api-tessera/PASSWORD", "latinum/github/releases"]
+    );
+    assert_eq!(n[0].source.display(), "apps/server/argocd/api-tessera#TOKEN");
+    assert_eq!(n[1].source.display(), "apps/server/nas/api-tessera#PASSWORD");
+    assert!(conflicts(&c).is_empty());
+
+    // Conflicts as for `vault:` references: one entry name ignoring case with different fields.
+    let c = config(
+        r#"
+[[wallpaper.widgets]]
+kind = "kubernetes"
+name = "k3s"
+url = "https://k3s.example.internal:6443"
+
+[[wallpaper.widgets]]
+kind = "argocd"
+url = "https://argocd.example.internal"
+token = "credman:apps/server/K3s/api-tessera/TOKEN"
+"#,
+    );
+    let found = conflicts(&c);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].sources(), ["apps/server/k3s/api-tessera#TOKEN", "apps/server/K3s/api-tessera#TOKEN"]);
+    assert_eq!(targets(&needed(&c, false)), ["latinum/github/releases"]);
 }
 
 #[test]
