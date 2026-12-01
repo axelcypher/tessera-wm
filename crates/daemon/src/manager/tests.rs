@@ -327,6 +327,10 @@ fn recovery(m: &Manager<Desktop>) -> RecoveryState {
     store::load_json(&m.options.recovery_file).unwrap().unwrap_or_default()
 }
 
+fn ids_of_topmost(state: &RecoveryState) -> Vec<WindowId> {
+    state.topmost.iter().map(|t| t.window.id).collect()
+}
+
 fn ids(list: &[SessionWindow]) -> Vec<WindowId> {
     list.iter().map(|w| w.id).collect()
 }
@@ -579,6 +583,9 @@ fn always_on_top_given_back_at_start_is_set_again_before_the_window_carries_it_o
     let mut m = env.manager(d);
     m.start();
     assert!(m.platform.windows[&pip].info.flags.topmost);
+    // The recovery file is written on the writer thread: wait for it, or the next instance can
+    // read it before it exists (it did on the Windows runner).
+    assert_eq!(ids_of_topmost(&recovery(&m)), vec![pip]);
 
     // The process dies; the window does not process requests at the next start yet.
     let Manager { platform: mut desktop, .. } = m;
