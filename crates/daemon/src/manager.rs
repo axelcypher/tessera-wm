@@ -401,6 +401,23 @@ impl<P: Platform> Manager<P> {
             self.tracked.captionless.remove(&identity.id);
             self.tracked_dirty = true;
         }
+        // Likewise the always-on-top state (the rules set it again once the window is managed).
+        // The window's thread carries the request out later: until then the window still reports
+        // the state the previous instance set, so the core is told the given-back state instead.
+        let mut topmost_given_back = BTreeMap::new();
+        for t in std::mem::take(&mut self.tracked.topmost).into_values() {
+            if self.platform.window_info(t.window.id).is_some_and(|info| t.window.matches(&info)) {
+                self.platform.apply(&Effect::SetTopmost { window: t.window.id, topmost: t.restore });
+                topmost_given_back.insert(t.window.id, t.restore);
+            }
+            self.tracked_dirty = true;
+        }
+        let given_back = |mut info: tessera_core::WindowInfo| {
+            if let Some(&topmost) = topmost_given_back.get(&info.id) {
+                info.flags.topmost = topmost;
+            }
+            info
+        };
         if self.tracked.desktop_icons.any() {
             // A previous instance changed the desktop icons and did not undo it. They stay listed
             // until this instance stops cleanly.
@@ -470,7 +487,7 @@ impl<P: Platform> Manager<P> {
                     .iter()
                     .map(|w| w.id)
                     .chain(session.hidden.iter().copied())
-                    .filter_map(|w| self.platform.window_info(w).map(|i| (w, i)))
+                    .filter_map(|w| self.platform.window_info(w).map(|i| (w, given_back(i))))
                     .collect();
                 let orphans = self.wm.restore_session(&session, &alive);
                 self.flush();
@@ -504,7 +521,7 @@ impl<P: Platform> Manager<P> {
                 && !info.flags.cloaked
             {
                 let now = self.now();
-                self.wm.handle_event(Event::WindowShown(info), now);
+                self.wm.handle_event(Event::WindowShown(given_back(info)), now);
                 self.flush();
             }
         }
@@ -683,6 +700,14 @@ impl<P: Platform> Manager<P> {
                 self.titlebar_restores.insert(w);
             } else {
                 self.tracked.captionless.remove(&w);
+            }
+        }
+        // `SetWindowPos` does not wait for the window, so the list is done with (a hung window
+        // carries out the request once it responds again).
+        for t in std::mem::take(&mut self.tracked.topmost).into_values() {
+            let give_back = Effect::SetTopmost { window: t.window.id, topmost: t.restore };
+            if !effects.contains(&give_back) {
+                self.platform.apply(&give_back);
             }
         }
         if self.tracked.desktop_icons.any() {
@@ -956,6 +981,13 @@ impl<P: Platform> Manager<P> {
                             self.tracked_dirty = true;
                         }
                     }
+                    self.platform.apply(e);
+                }
+                Effect::SetTopmost { window, topmost } => {
+                    // Listed until the window has its own state back: a crash in between must not
+                    // leave it above the others (or below windows it belongs above).
+                    let identity = self.identity(*window);
+                    self.tracked_dirty |= self.tracked.set_topmost(|| identity, *window, *topmost);
                     self.platform.apply(e);
                 }
                 _ => self.platform.apply(e),
@@ -2086,7 +2118,8 @@ impl<P: Platform> Manager<P> {
     }
 
     /// What [`Self::shutdown`] does, from the recovery list alone (used when `shutdown` failed):
-    /// shows the windows Tessera hid, gives back opacity and title bars, and waits for the style
+    /// shows the windows Tessera hid, gives back opacity, title bars and the always-on-top state,
+    /// and waits for the style
     /// worker and the writer. The recovery file keeps what it lists, so a change that could not
     /// be made is made by the next start.
     fn emergency_restore(&mut self) {
@@ -2101,6 +2134,9 @@ impl<P: Platform> Manager<P> {
         }
         for w in self.tracked.captionless.keys().copied().collect::<Vec<_>>() {
             self.platform.apply(&Effect::SetTitlebar { window: w, visible: true });
+        }
+        for t in self.tracked.topmost.values() {
+            self.platform.apply(&Effect::SetTopmost { window: t.window.id, topmost: t.restore });
         }
         if self.tracked.desktop_icons.any() {
             self.platform.set_desktop_icons(Look::NORMAL);
@@ -2160,6 +2196,7 @@ impl<P: Platform> Manager<P> {
             .keys()
             .chain(self.tracked.transparent.keys())
             .chain(self.tracked.captionless.keys())
+            .chain(self.tracked.topmost.keys())
             .copied()
             .filter(|w| !self.wm.is_managed(*w))
             .collect();

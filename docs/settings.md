@@ -550,8 +550,8 @@ many open windows it matches. Then the essentials:
   stack group for Tile and Tessera decides; Ignore shows nothing else. A key that is set but has
   no effect with the behaviour is listed with the reason (for example *no effect with Float*) and
   a **Remove** button.
-* **More options** (collapsed; its title says how many are set): title bar, focus border,
-  transparency when unfocused, **Also take windows Tessera normally skips** (`action =
+* **More options** (collapsed; its title says how many are set): **Always on top**
+  (`always_on_top`: on, off or not set), title bar, focus border, transparency when unfocused, **Also take windows Tessera normally skips** (`action =
   "manage"`; for Float only with a fixed position and size or On every workspace), the
   compatibility options, the app's own extra conditions (class, title, path) and, with window
   variants, whether all matching variants apply in order or only the first (`windows_match`).

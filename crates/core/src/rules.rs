@@ -352,6 +352,11 @@ pub struct Rule {
     /// `remove_titlebar_applications`; `toggle-title-bars` switches the removal on and off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub titlebar: Option<bool>,
+    /// Keep the window above all other windows (`true`), or take that away from it (`false`,
+    /// also when its application makes it always on top itself), while Tessera manages it. Not
+    /// set: left to the application. Dialogs follow their window: `false` does not apply to them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always_on_top: Option<bool>,
     /// Compatibility options for applications with unusual window behaviour.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<RuleOption>,
@@ -520,6 +525,10 @@ pub struct WindowVariant {
     /// Keep the title bar (`false` removes it while the window is managed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub titlebar: Option<bool>,
+    /// Keep the window above all other windows, or take that away from it (see the rule's
+    /// `always_on_top`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always_on_top: Option<bool>,
     /// Compatibility options (in addition to the rule's).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<RuleOption>,
@@ -769,6 +778,7 @@ impl Rule {
             transparency: v.transparency,
             border: v.border,
             titlebar: v.titlebar,
+            always_on_top: v.always_on_top,
             options: v.options.clone(),
             windows_match: WindowsMatch::default(),
             conditions: ConditionsMatch::default(),
@@ -780,7 +790,7 @@ impl Rule {
     /// Whether the rule only makes sense for a managed window: it places the window (`workspace`,
     /// `monitor`, `slot`, `stack`, `follow`), gives it a geometry, makes it sticky or sends it to the
     /// scratchpad, sets its border,
-    /// transparency or title bar, or sets the option `layered` or `slow-start`. Such a configured
+    /// transparency, title bar or always-on-top state, or sets the option `layered` or `slow-start`. Such a configured
     /// rule lifts an `ignore` of the base layer (the community rules) that it covers (see
     /// [`Rule::covers`]): the window is managed.
     #[must_use]
@@ -796,6 +806,7 @@ impl Rule {
             || self.transparency.is_some()
             || self.border.is_some()
             || self.titlebar.is_some()
+            || self.always_on_top.is_some()
             || self.options.iter().any(|o| matches!(o, RuleOption::Layered | RuleOption::SlowStart))
     }
 
@@ -1766,6 +1777,9 @@ pub struct RuleOutcome {
     pub border: bool,
     /// Keep the title bar (default `true`).
     pub titlebar: bool,
+    /// Keep the window always on top (`Some(true)`) or not (`Some(false)`); `None` leaves it to
+    /// the application.
+    pub always_on_top: Option<bool>,
     /// Accumulated compatibility options of all matching rules.
     pub options: Vec<RuleOption>,
     /// Indices of the rules that matched, in order.
@@ -1789,6 +1803,7 @@ impl Default for RuleOutcome {
             transparency: true,
             border: true,
             titlebar: true,
+            always_on_top: None,
             options: Vec::new(),
             matched: Vec::new(),
         }
@@ -1995,6 +2010,9 @@ impl RuleSet {
             }
             if let Some(t) = rule.titlebar {
                 out.titlebar = t;
+            }
+            if rule.always_on_top.is_some() {
+                out.always_on_top = rule.always_on_top;
             }
             for o in &rule.options {
                 if !out.options.contains(o) {
@@ -2677,6 +2695,8 @@ mod tests {
             placed(|r| r.border = Some(false)),
             placed(|r| r.transparency = Some(false)),
             placed(|r| r.titlebar = Some(false)),
+            placed(|r| r.always_on_top = Some(true)),
+            placed(|r| r.always_on_top = Some(false)),
             placed(|r| r.options = vec![RuleOption::Layered]),
         ];
         for user in lifting {

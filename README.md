@@ -11,8 +11,8 @@ commands, and able to migrate a komorebi setup in one step.
   sticky windows, a scratchpad, workspaces per monitor, layout rules by window count.
 * **Built-in hotkeys** with binding modes — no whkd or AutoHotkey needed.
 * **Window rules** by executable, class, title or path (equals, contains, prefix, suffix,
-  regex): ignore, float or tile windows and give applications a fixed workspace, monitor,
-  position or size. komorebi's **community application rules** are downloaded and kept up to
+  regex): ignore, float or tile windows, give applications a fixed workspace, monitor,
+  position or size, and keep windows always on top (or not). komorebi's **community application rules** are downloaded and kept up to
   date automatically (once a day, below your own rules; can be switched off or locked by
   policy).
 * **Automatic updates:** Tessera looks for a new release, announces it in the tray and installs

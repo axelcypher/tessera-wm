@@ -2834,6 +2834,13 @@
             }
           ]
         },
+        "always_on_top": {
+          "description": "Keep the window above all other windows (`true`), or take that away from it (`false`,\nalso when its application makes it always on top itself), while Tessera manages it. Not\nset: left to the application. Dialogs follow their window: `false` does not apply to them.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "apps": {
           "description": "An app group: the apps the rule is for, each with conditions of its own (instead of the\nrule's `exe`, `class`, `title` and `path`). The rule's keys and variants apply to all of\nthem; an app's own rule wins over its group wherever it stands.",
           "type": "array",
@@ -4895,6 +4902,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "always_on_top": {
+          "description": "Keep the window above all other windows, or take that away from it (see the rule's\n`always_on_top`).",
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "border": {

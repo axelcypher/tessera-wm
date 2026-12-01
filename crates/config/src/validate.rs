@@ -426,6 +426,7 @@ fn variant_keys(v: &WindowVariant) -> Vec<&'static str> {
         ("transparency", v.transparency.is_some()),
         ("border", v.border.is_some()),
         ("titlebar", v.titlebar.is_some()),
+        ("always_on_top", v.always_on_top.is_some()),
         ("options", !v.options.is_empty()),
     ]
     .into_iter()
@@ -456,6 +457,7 @@ fn own_keys(rule: &Rule, v: &WindowVariant) -> Rule {
         transparency: v.transparency,
         border: v.border,
         titlebar: v.titlebar,
+        always_on_top: v.always_on_top,
         options: v.options.clone(),
         ..Rule::default()
     }

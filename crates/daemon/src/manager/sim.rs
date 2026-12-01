@@ -333,6 +333,8 @@ struct OsWindow {
     caption_removed: bool,
     /// A title bar removed by Tessera cannot be attributed (lost state file writes).
     caption_waived: bool,
+    /// An always-on-top state set by Tessera cannot be attributed (lost state file writes).
+    topmost_waived: bool,
     /// The application does not respond to messages sent to it (the style worker's changes of
     /// the window wait). Requests posted to it are processed whenever the test lets them run,
     /// as for any application.
@@ -596,6 +598,7 @@ impl Sim {
             alpha_waived: false,
             caption_removed: false,
             caption_waived: false,
+            topmost_waived: false,
             hung: false,
             minimize_skipped: false,
             user_moved: false,
@@ -1202,6 +1205,13 @@ impl Sim {
             Effect::Close(w) => self.post(w, Req::Close, Why::User),
             Effect::SetAlpha { window, alpha } => self.submit_style(window, StyleOp::Alpha(alpha)),
             Effect::SetTitlebar { window, visible } => self.submit_style(window, StyleOp::Titlebar(visible)),
+            Effect::SetTopmost { window, topmost } => {
+                // `SetWindowPos` with `SWP_ASYNCWINDOWPOS`, applied at once (for an application
+                // that does not respond the request waits in its queue; not modelled).
+                if let Some(o) = self.windows.get_mut(&window) {
+                    o.info.flags.topmost = topmost;
+                }
+            }
             Effect::SetBorder { .. } | Effect::Stackbars(_) => {}
             Effect::Recheck { .. } | Effect::Exec(_) | Effect::StateChanged(_) => {
                 self.violation(format!("{effect:?} was passed to the platform"));
@@ -1697,7 +1707,7 @@ fn config_text(hiding: HidingBehaviour, variant: u8) -> String {
          [[rules]]\nexe = \"ws2.exe\"\nworkspace = \"2\"\n\
          [[rules]]\nexe = \"follow.exe\"\nworkspace = \"3\"\nfollow = true\n\
          [[rules]]\nexe = \"slow.exe\"\noptions = [\"slow-start\"]\n\
-         [[rules]]\nexe = \"float.exe\"\naction = \"float\"\n\
+         [[rules]]\nexe = \"float.exe\"\naction = \"float\"\nalways_on_top = true\n\
          [[rules]]\nexe = \"player.exe\"\naction = \"manage\"\n\
          [[rules]]\nexe = \"app2.exe\"\ntitlebar = false\n\
          [[rules]]\nexe = \"app0.exe\"\nstack = \"chat\"\n\
@@ -2142,7 +2152,7 @@ impl World {
     }
 }
 
-/// After a stop: nothing is hidden, minimized, transparent, layered or without its title bar
+/// After a stop: nothing is hidden, minimized, transparent, layered, without its title bar or always on top
 /// because of Tessera. The style changes of a window that does not respond wait; the process ends without
 /// them, so the window must be in the recovery list (the next start makes the changes).
 fn check_restored(sim: &Sim, recovery: Option<&RecoveryState>, context: &str) {
@@ -2160,6 +2170,11 @@ fn check_restored(sim: &Sim, recovery: Option<&RecoveryState>, context: &str) {
             && !listed(recovery.map(|r| &r.captionless), o)
         {
             problems.push(format!("{w} is still without its title bar: {}", o.describe()));
+        }
+        // No window of the test is always on top by itself: only Tessera makes one so
+        // (`always_on_top` of float.exe), and `SetWindowPos` never waits for the window.
+        if o.info.flags.topmost && !o.topmost_waived {
+            problems.push(format!("{w} is still always on top: {}", o.describe()));
         }
         // A listed window still layered must keep an alpha below 255: at full opacity the next
         // start could not tell it from a window that uses layering itself (P3v13-N1).
@@ -2285,6 +2300,7 @@ impl World {
                     o.minimized_ambiguous = true;
                     o.alpha_waived = true;
                     o.caption_waived = true;
+                    o.topmost_waived = true;
                 }
             }
         }

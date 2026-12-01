@@ -161,6 +161,15 @@ pub enum Effect {
         /// Whether the title bar is shown.
         visible: bool,
     },
+    /// Make a window always on top (`topmost: true`) or take that away from it, without moving,
+    /// showing or activating it (`always_on_top` rules). Taking it away places the window above
+    /// the windows that are not always on top.
+    SetTopmost {
+        /// The window to change.
+        window: WindowId,
+        /// Whether the window is always on top.
+        topmost: bool,
+    },
     /// Set (or clear with `None`) the border state of a window.
     SetBorder {
         /// The window to change.
