@@ -632,10 +632,11 @@ hide_on_focus_loss = true  # hides as soon as another application gets the focus
   gets its own state back.
 * `hide_on_focus_loss = true` hides the shown scratchpad window as soon as another window gets
   the focus (a click on another window, the desktop or the taskbar), instead of leaving it behind
-  that window. Its own dialogs and popups keep it shown: windows of the same process that belong
-  to it (dialogs) or that Tessera does not manage (flyouts, tool windows). Another window of the
+  that window. Its own dialogs and popups keep it shown: windows of the same process that have an
+  owner (dialogs) or that Tessera does not manage (flyouts, tool windows). Another window of the
   same program that Tessera manages hides it like any other window: Windows Terminal, Explorer,
-  browsers and Electron applications keep all their windows in one process. It only hides once it
+  browsers and Electron applications keep all their windows in one process (a dialog of such
+  another window still counts as one of its own and keeps it shown). It only hides once it
   has had the focus since it was shown, so focus changes Windows reports late (after a quick
   double `toggle-scratchpad`, for one) do not hide it. It keeps its place in the scratchpad, so
   the next `toggle-scratchpad` shows the same window again (hiding it with `toggle-scratchpad`

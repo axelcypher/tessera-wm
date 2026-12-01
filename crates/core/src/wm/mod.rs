@@ -2022,6 +2022,18 @@ impl WindowManager {
         self.scratchpad_focused = None;
     }
 
+    /// The scratchpad window shown again by Windows (restored from the taskbar, back from another
+    /// virtual desktop) may have reported its focus before the restore or uncloak event: then it has
+    /// the focus since being shown. Not for windows Tessera shows itself, where the reported
+    /// foreground can be from before.
+    fn scratchpad_focus_from_foreground(&mut self) {
+        if let Some(v) = self.scratchpad_visible
+            && self.foreground.as_ref().is_some_and(|f| f.id == v)
+        {
+            self.scratchpad_focused = Some(v);
+        }
+    }
+
     /// Whether a window is in the scratchpad: shown or hidden there, or minimized or on another
     /// virtual desktop from there (it returns to the scratchpad).
     fn in_scratchpad(&self, w: WindowId) -> bool {

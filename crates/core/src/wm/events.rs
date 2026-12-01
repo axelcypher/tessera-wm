@@ -555,6 +555,9 @@ impl WindowManager {
         if show_hidden {
             self.show_scratchpad(w);
         }
+        if self.scratchpad_visible == Some(w) {
+            self.scratchpad_focus_from_foreground();
+        }
         self.known_visible.insert(w, true);
         self.self_hidden.remove(&w);
         self.focus_location_of(w);
@@ -734,6 +737,9 @@ impl WindowManager {
             self.windows.remove(&w);
             return;
         }
+        if self.scratchpad_visible == Some(w) {
+            self.scratchpad_focus_from_foreground();
+        }
         self.prune_park_snapshots();
         if marked {
             // It held the marker when it was parked: it gets it back if its workspace has none
@@ -839,7 +845,9 @@ impl WindowManager {
     /// the same process that is owned (a dialog) or that Tessera does not manage (a popup or tool
     /// window), except the desktop and the taskbar. Another managed window of the same program
     /// (a second Terminal or browser window) is not: Windows Terminal, Explorer, browsers and
-    /// Electron applications keep all their windows in one process.
+    /// Electron applications keep all their windows in one process. Limitation: a dialog of such
+    /// another window also counts (`WindowInfo` does not tell which window owns it; that would
+    /// need the root owner from the shell).
     fn own_window_of(&self, of: &WindowInfo, other: &WindowInfo) -> bool {
         /// Explorer's desktop and taskbar: windows of `explorer.exe` like its folder windows.
         const SHELL: [&str; 4] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"];

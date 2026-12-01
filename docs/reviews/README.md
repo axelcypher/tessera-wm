@@ -171,9 +171,16 @@ abgelegt und begründet die vergebene Note.
   gezeigte Fenster seit dem Zeigen den Fokus hatte) und P16v2-N3 (Review-Tests samt Zufallstest
   als `crates/core/src/wm/tests_p16v2.rs` übernommen, Desktop-Test ergänzt, die Daemon-Simulation
   läuft mit `scratchpad.always_on_top` und `hide_on_focus_loss`, die Warnung bei fehlendem
-  gepinntem Monitor kommt einmal). Offen, niedrig: Die Simulation kennt weiterhin kein
-  `always_on_top = false`, und das Harness wendet `SetTopmost` sofort an. Unter echtem Windows
-  nicht geprüft (Checkliste in HANDOFF.md).
+  gepinntem Monitor kommt einmal). Die Nachprüfung (im selben Bericht) bestätigt M1, N1 und N2
+  als behoben; ihre zwei neuen niedrigen Befunde sind danach bearbeitet, nicht nachgeprüft: Kommt
+  der Fokusbericht vor dem Wiederherstellen aus der Taskleiste oder vor der Rückkehr von einem
+  anderen Desktop, zählt das Fenster jetzt als fokussiert (Test
+  `scratchpad_options_hide_on_focus_loss_with_the_focus_report_first`); dass ein Dialog eines
+  anderen Fensters desselben Prozesses als eigenes zählt, ist als Grenze dokumentiert (lösbar nur
+  mit dem Wurzelbesitzer). Die Simulation schaltet die Scratchpad-Optionen nur noch in
+  Konfiguration 0 und Variante 4 ein, in 1 bis 3 gilt der Standard. Offen, niedrig: Die
+  Simulation kennt weiterhin kein `always_on_top = false`, und das Harness wendet `SetTopmost`
+  sofort an. Unter echtem Windows nicht geprüft (Checkliste in HANDOFF.md).
 - **Phase 16 (Always on top in Fensterregeln):** Versuch 1 (`always_on_top = true/false` in
   `[[rules]]` und `[[rules.windows]]`, Wunsch des Auftraggebers vom 28.11.2026) mit 8.9 bestanden.
   Die niedrigen Befunde sind danach behoben, nicht nachgeprüft: P16-N1 (Berichte kurz nach der

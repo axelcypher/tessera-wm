@@ -270,3 +270,33 @@ Nachtrag ist bestanden.
 Die Befunde aus Versuch 1 sind sauber und mit Tests behoben. Für eine 1 fehlt eine robustere
 Bestimmung der „eigenen Fenster“ beim Ausblenden bei Fokusverlust; die zwei Fokus-Wettläufe sind
 nur Randfälle.
+
+## Nachprüfung der Nachbesserung (d272b89)
+
+Vom selben Review-Agenten (Reasoning high) nach der Nachbesserung, unverändert übernommen.
+
+Nachprüfung von `d272b89`: M1, N1 und N2 sind behoben, N3 nur teilweise. Die Nachbesserung bringt einen neuen niedrigen Fehler mit, `hide_on_focus_loss` greift damit in einem Fall nicht mehr, in dem es vorher griff.
+
+**Prüfungen:**
+- `cargo fmt` ist sauber.
+- Clippy für core und daemon ist ohne Befund, unter Linux und mit dem Windows-Ziel.
+- `cargo test -p tessera-core -j 3`: 507 bestanden, 1 ignoriert.
+- `cargo test -p tessera-daemon -j 3`: 355 bestanden, 3 ignoriert.
+- Die Property-Tests des Kerns sind grün: 14 Tests mit je 20 000 Fällen, darunter `p16v2_random` und `p16v1_random`.
+- Die Daemon-Simulation `random_desktop_sessions` ist mit 1 000 Fällen grün.
+- Meine zwei Sondentests hatte ich nur vorübergehend eingebunden; `git status` ist sauber.
+
+**Status je Befund:**
+- **P16v2-M1: behoben.** `own_window_of` (`events.rs:843`) zählt als eigene Fenster nur besitzte oder nicht verwaltete Fenster desselben Prozesses. Desktop und Taskleiste sind ausgenommen. Der Aufruf nach `try_manage` ist dafür nötig und richtig. Doku und Hilfetext sind angepasst, und es gibt Tests, auch für Desktop und Flyout.
+- **P16v2-N1: behoben.** Das neue Merkmal `scratchpad_focused` ersetzt den Vergleich mit dem letzten Vordergrund. Ein Fokusbericht ohne Fensterinformation lässt es unberührt.
+- **P16v2-N2: behoben.** `set_scratchpad_visible` (`mod.rs:2020`) setzt das Merkmal bei jedem Zeigen und Ausblenden zurück. Alle Stellen, die den Sichtbarkeitszustand setzen, laufen jetzt darüber.
+- **P16v2-N3: teilweise behoben.**
+  - Erledigt: Der Zufallstest und die Positivtests sind übernommen. Die Warnung bei fehlendem Monitor kommt nur noch einmal (`commands.rs:1410-1416`).
+  - Offen: Harness und Simulation wenden `SetTopmost` weiterhin sofort an. Die Simulation hat weder eine Regel mit `false` noch eine Topmost-Prüfung während der Sitzung.
+  - Die neue Simulationskonfiguration (`sim.rs:1703`) schaltet `hide_on_focus_loss` und `always_on_top` für alle Simulationsläufe ein. Der Standardfall (beides aus) wird dort nicht mehr geprüft.
+
+**Neue Befunde:**
+- **Niedrig, durch die Nachbesserung entstanden:** `mod.rs:2020-2023` zusammen mit `events.rs:822-836`. Das Merkmal wird nur durch einen Fokusbericht gesetzt, der nach dem Zeigen kommt. Meldet Windows die Aktivierung vor dem Ereignis, das das Fenster wieder zeigt, bleibt es leer, obwohl das Fenster den Fokus hat. Das passiert beim Wiederherstellen aus der Taskleiste (Fokus vor Wiederherstellen) und vermutlich bei der Rückkehr von einem anderen virtuellen Desktop (Fokus vor dem Uncloak-Ereignis). Der nächste Klick auf ein anderes Programm blendet dann nicht aus. Bestätigt mit einem Sondentest (`probe_focus_report_before_restore`, schlägt fehl). Vor der Nachbesserung hätte der alte Vergleich hier ausgeblendet. Vorschlag: In `restore_minimized` und `place_back`, die Windows auslöst, das Merkmal setzen, wenn der gemeldete Vordergrund schon dieses Fenster ist. Bei den Befehlen (`toggle-scratchpad`) bleibt es leer, damit N2 nicht zurückkommt.
+- **Niedrig, Randfall:** `events.rs:848`. Ein besitztes Fenster desselben Prozesses zählt als eigenes, auch wenn es zu einem anderen Fenster gehört, etwa der Dialog eines zweiten, gekachelten Terminalfensters. Das Scratchpad bleibt dann sichtbar (per Sondentest bestätigt). Die Doku sagt dagegen „that belong to it (dialogs)“. Ganz lösen ließe sich das nur mit dem Wurzelbesitzer (`GA_ROOTOWNER`) in `WindowInfo`.
+
+**Code-Review-Note für den Gesamtstand des PRs: 2 (gut).** Die Nachbesserung ist klein, sauber gekapselt (`set_scratchpad_visible`, `own_window_of`) und gut getestet, und sie behebt M1, N1 und N2 an der Ursache. Für eine 1 fehlen der Fall „Fokus vor dem Wiederherstellen“ und die verbliebenen Lücken in der Simulation.

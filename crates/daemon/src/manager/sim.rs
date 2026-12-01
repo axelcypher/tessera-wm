@@ -1687,7 +1687,9 @@ impl Platform for Sim {
 // The test driver
 // ------------------------------------------------------------------------------------------------
 
-/// Hiding mode, base configuration and variants used by `Reload`.
+/// Hiding mode, base configuration and variants used by `Reload`. The scratchpad options
+/// (`always_on_top`, `hide_on_focus_loss`) are on in the start configuration (0) and in variant 4
+/// and off (the default) in variants 1 to 3, so both cases and the switch between them are simulated.
 fn config_text(hiding: HidingBehaviour, variant: u8) -> String {
     let hiding = match hiding {
         HidingBehaviour::Hide => "hide",
@@ -1695,12 +1697,13 @@ fn config_text(hiding: HidingBehaviour, variant: u8) -> String {
     };
     let workspaces = if variant == 3 { "[\"1\", \"2\"]" } else { "[\"1\", \"2\", \"3\"]" };
     let transparency = variant != 1;
+    let scratchpad = matches!(variant, 0 | 4);
     let mut text = format!(
         "[daemon]\nwatch_config = false\nnotify_errors = false\n\
          [general]\nwindow_hiding = \"{hiding}\"\ndefault_workspaces = {workspaces}\n\
          [layout]\ncontainer_padding = 0\nworkspace_padding = 0\n\
          [transparency]\nenabled = {transparency}\nalpha = 200\n\
-         [scratchpad]\nalways_on_top = true\nhide_on_focus_loss = true\n\
+         [scratchpad]\nalways_on_top = {scratchpad}\nhide_on_focus_loss = {scratchpad}\n\
          [hotkeys]\nenabled = true\n\
          [hotkeys.bindings]\n\"alt+1\" = \"focus-workspace 0\"\n\"alt+2\" = \"focus-workspace 1\"\n\
          \"alt+3\" = \"focus-workspace 2\"\n\"alt+shift+2\" = \"move-to-workspace 1\"\n\"alt+m\" = \"minimize\"\n\

@@ -208,6 +208,46 @@ fn scratchpad_options_hide_on_focus_loss_desktop_and_popups_of_the_same_process(
     h.assert_consistent();
 }
 
+/// P16v2 re-check: Windows may report the activation of a scratchpad window restored from the
+/// taskbar, or back from another virtual desktop, before the restore or uncloak report. It still
+/// counts as focused since being shown: the next focus loss hides it.
+#[test]
+fn scratchpad_options_hide_on_focus_loss_with_the_focus_report_first() {
+    // Restored from the taskbar.
+    let mut h = scratchpad_options_harness(|s| s.scratchpad.hide_on_focus_loss = true);
+    let editor = h.spawn(1, "editor.exe");
+    let term = h.spawn(2, "term.exe");
+    h.cmd("toggle-scratchpad").unwrap();
+    h.user_minimize(term);
+    h.click(editor);
+    assert!(!h.os_visible(term));
+    h.os.get_mut(&term).unwrap().minimized = false;
+    h.user_minimized.remove(&term);
+    h.foreground = Some(term);
+    h.event(Event::WindowFocused(Some(h.info(term))));
+    h.event(Event::WindowRestored(h.info(term)));
+    assert!(h.os_visible(term), "restored from the taskbar: shown");
+    assert_eq!(h.foreground, Some(term));
+    h.click(editor);
+    assert!(!h.os_visible(term), "restored: hidden at the next focus loss");
+    h.assert_consistent();
+
+    // Back from another virtual desktop.
+    h.cmd("toggle-scratchpad").unwrap();
+    assert_eq!(h.foreground, Some(term));
+    rv4_cloak(&mut h, term);
+    assert!(h.wm.windows.get(&term).is_some_and(|m| m.parked.is_some()), "parked on the other desktop");
+    h.os.get_mut(&term).unwrap().info.flags.cloaked = false;
+    h.foreground = Some(term);
+    h.event(Event::WindowFocused(Some(h.info(term))));
+    rv4_uncloak(&mut h, term);
+    assert!(h.os_visible(term), "back from the other desktop: shown");
+    assert_eq!(h.foreground, Some(term));
+    h.click(editor);
+    assert!(!h.os_visible(term), "back from the other desktop: hidden at the next focus loss");
+    h.assert_consistent();
+}
+
 /// Without `hide_on_focus_loss` the scratchpad window stays shown behind the focused window (the
 /// behaviour so far).
 #[test]
