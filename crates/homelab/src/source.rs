@@ -144,6 +144,9 @@ impl Drop for TileThread {
 }
 
 fn set_plan(planned: &mut HashMap<TileQuery, Planned>, queries: Vec<TileQuery>, now: Instant) {
+    // First forget what rested long enough, so that it comes back fresh, however long nothing
+    // else happened in the meantime.
+    forget_rested(planned, now);
     for (q, p) in planned.iter_mut() {
         if queries.contains(q) {
             p.resting = None;
@@ -154,7 +157,6 @@ fn set_plan(planned: &mut HashMap<TileQuery, Planned>, queries: Vec<TileQuery>, 
     for q in queries {
         planned.entry(q).or_insert(Planned { due: now, in_flight: false, failing_since: None, resting: None });
     }
-    forget_rested(planned, now);
 }
 
 /// Forgets the queries that rested for [`REST`] (unless a fetch is in flight: its result comes
@@ -466,5 +468,6 @@ mod tests {
         assert!(!planned.contains_key(&a), "rested long enough");
         assert!(planned.contains_key(&b), "its request runs");
         assert_eq!(planned.get(&c).map(|p| p.resting), Some(None), "planned again");
+        assert_eq!(planned.get(&c).map(|p| p.due), Some(now + REST), "fresh: due at once");
     }
 }

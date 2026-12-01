@@ -7,7 +7,9 @@
 //! * Only the tiles of visible keys are fetched; with no key visible the source fetches nothing.
 //!   The latest result of every tile of the configuration is kept, so a key that comes back into
 //!   view (another page, a folder) shows it at once; the source asks its system again at its
-//!   usual turn ([`tessera_homelab::source`]: a query that left the plan rests).
+//!   usual turn ([`tessera_homelab::source`]: a query that left the plan rests). A tile that was
+//!   out of view for [`REST`] or longer comes back without its old result, as the source has
+//!   forgotten it too and asks at once.
 //! * A key's image is sent only when it differs from the one it shows.
 //! * A short press (under [`LONG_PRESS`]) opens the key's page: its own `link` setting, else the
 //!   tile's (`link`, else `url` for crontab-ui, backup-ui, Gatus, Argo CD and Komodo). A long
@@ -20,6 +22,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use tessera_config::widget::{WallpaperWidget, WebTarget};
+use tessera_homelab::source::REST;
 use tessera_homelab::tile::tile_view;
 use tessera_homelab::view::Tone;
 use tessera_homelab::{Lang, TileQuery, TileResult};
@@ -78,6 +81,8 @@ pub struct Plugin {
     keys: BTreeMap<String, Key>,
     results: HashMap<TileQuery, TileResult>,
     plan: Vec<TileQuery>,
+    /// Since when each tile that left the plan is out of view.
+    hidden: HashMap<TileQuery, Instant>,
 }
 
 impl Plugin {
@@ -91,6 +96,7 @@ impl Plugin {
             keys: BTreeMap::new(),
             results: HashMap::new(),
             plan: Vec::new(),
+            hidden: HashMap::new(),
         }
     }
 
@@ -114,12 +120,12 @@ impl Plugin {
                 });
                 key.settings = settings;
                 key.action = e.action;
+                self.replan(now.mono, &mut out);
                 self.draw(&e.context, now, &mut out);
-                self.replan(&mut out);
             }
             Incoming::WillDisappear(e) => {
                 self.keys.remove(&e.context);
-                self.replan(&mut out);
+                self.replan(now.mono, &mut out);
             }
             Incoming::KeyDown(e) => {
                 if let Some(key) = self.keys.get_mut(&e.context) {
@@ -153,9 +159,9 @@ impl Plugin {
     /// Takes the latest result of `query` and redraws the keys that show it.
     pub fn post(&mut self, query: TileQuery, result: TileResult, now: Now) -> Vec<Effect> {
         let mut out = Vec::new();
-        // A result of a query that is neither planned nor known (a tile that left the
-        // configuration) is dropped.
-        if !self.plan.contains(&query) && !self.results.contains_key(&query) {
+        // A result of a tile that left the configuration is dropped; one of a tile out of view
+        // is kept for the key's return.
+        if !self.tiles.iter().filter_map(TileQuery::of).any(|q| q == query) {
             return out;
         }
         self.results.insert(query.clone(), result);
@@ -181,7 +187,8 @@ impl Plugin {
         self.error = loaded.error;
         let queries: Vec<TileQuery> = self.tiles.iter().filter_map(TileQuery::of).collect();
         self.results.retain(|q, _| queries.contains(q));
-        self.replan(&mut out);
+        self.hidden.retain(|q, _| queries.contains(q));
+        self.replan(now.mono, &mut out);
         self.draw_all(now, &mut out);
         out
     }
@@ -269,11 +276,23 @@ impl Plugin {
 
     /// Plans the queries of the visible keys (each once) if they changed. The results of the
     /// others are kept for when their keys come back.
-    fn replan(&mut self, out: &mut Vec<Effect>) {
+    /// Plans the tiles of the visible keys. A tile that leaves the plan is out of view from `now`;
+    /// one that comes back after [`REST`] or longer loses its old result.
+    fn replan(&mut self, now: Instant, out: &mut Vec<Effect>) {
         let mut plan: Vec<TileQuery> = Vec::new();
         for key in self.keys.values() {
             if let Some(q) = self.query_of(key).filter(|q| !plan.contains(q)) {
                 plan.push(q);
+            }
+        }
+        for q in self.plan.iter().filter(|q| !plan.contains(q)) {
+            self.hidden.insert(q.clone(), now);
+        }
+        for q in &plan {
+            if let Some(since) = self.hidden.remove(q)
+                && now.saturating_duration_since(since) >= REST
+            {
+                self.results.remove(q);
             }
         }
         if plan != self.plan {
@@ -436,6 +455,24 @@ mod tests {
         p.set_tiles(loaded(), later);
         let out = p.handle(Incoming::WillAppear(key("a", json!({"tile": "Gatus"}))), later);
         assert!(decoded(&images(&out)[0].1).contains(">…</text>"), "forgotten with its tile");
+    }
+
+    /// The first answer of a tile that arrives while its key is out of view is kept; after
+    /// [`REST`] out of view the key comes back without the old result.
+    #[test]
+    fn a_first_answer_out_of_view_is_kept_and_an_old_one_is_forgotten() {
+        let mut p = Plugin::new(Lang::En, loaded());
+        let now = Now::current();
+        p.handle(Incoming::WillAppear(key("a", json!({"tile": "Gatus"}))), now);
+        p.handle(Incoming::WillDisappear(key("a", Value::Null)), now);
+        assert!(p.post(gatus_query(), up(41, 42), now).is_empty());
+        let soon = Now { mono: now.mono + REST - Duration::from_secs(1), ..now };
+        let out = p.handle(Incoming::WillAppear(key("a", json!({"tile": "Gatus"}))), soon);
+        assert!(decoded(&images(&out)[0].1).contains(">41/42</text>"), "the first answer is kept");
+        p.handle(Incoming::WillDisappear(key("a", Value::Null)), soon);
+        let late = Now { mono: soon.mono + REST, ..now };
+        let out = p.handle(Incoming::WillAppear(key("a", json!({"tile": "Gatus"}))), late);
+        assert!(decoded(&images(&out)[0].1).contains(">…</text>"), "too old to be shown");
     }
 
     #[test]

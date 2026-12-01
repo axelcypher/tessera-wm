@@ -131,7 +131,7 @@ P11v4-N1).
   Anmeldeinformationsverwaltung; Tessera muss nicht laufen. Eigene App-Liste für Castellan:
   `%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json`. Die CI baut
   `Tessera-StreamDeck-<version>-windows-x64.streamDeckPlugin` (Doppelklick installiert). Doku:
-  `docs/streamdeck.md`. Abnahme als Phase 17.
+  `docs/streamdeck.md`. Abnahme als Phase 17 (Versuch 2: 8.91, bestanden).
 
 ## Nächste Schritte (in dieser Reihenfolge)
 
@@ -246,9 +246,10 @@ waren dort noch nicht installiert.
   `tessera.toml` umbenennen: Taste sagt nach ≤ 3 s „nicht in tessera.toml“. Liegt
   `%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json` mit den Einträgen vor, und
   übernimmt Castellan sie (auch Einträge, die zugleich in `tessera.json` stehen)? Seite wechseln
-  und zurück: Werte sofort wieder da. Plugin im Task-Manager beenden, während die Einstellungsseite
-  offen ist: Sie sagt nach einigen Sekunden „Das Plugin antwortet nicht“ und zeigt die Kacheln
-  wieder, sobald die App das Plugin neu gestartet hat. Nach dem Aufwachen aus dem Standby sind die
+  und zurück: Werte sofort wieder da. Plugin im Task-Manager beenden und *dann* die Einstellungsseite
+  einer Taste öffnen: Sie sagt erst „Kacheln werden geladen …“, nach einigen Sekunden „Das Plugin
+  antwortet nicht“ und zeigt die Kacheln, sobald die App das Plugin neu gestartet hat (eine schon
+  offene Seite bemerkt das Ende nicht). Nach dem Aufwachen aus dem Standby sind die
   Tasten wieder da. Log:
   `%LOCALAPPDATA%\Tessera\logs\tessera-streamdeck.*.log`.
 
