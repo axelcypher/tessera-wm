@@ -1,6 +1,8 @@
-// The settings of a key: which tile it shows, which column and the page a short press opens.
+// The settings of a key: which tile it shows, which column and the own link a short press opens.
 // The tile names come from the plugin (Tessera's configuration); this page only stores the
-// settings of the key (setSettings), it never sees an address of a system or a secret.
+// settings of the key (setSettings), it never sees an address of a system or a secret. Until the
+// plugin answers, the page says it is loading, and after a few seconds that the plugin does not
+// answer (it may have crashed or been blocked); it keeps asking in case the plugin starts later.
 "use strict";
 
 const WORDS = {
@@ -9,26 +11,30 @@ const WORDS = {
     column: "Spalte",
     first: "erste Spalte",
     second: "zweite Spalte (falls vorhanden)",
-    link: "Seite",
+    link: "Eigener Link",
     linkHint: "Seite der Kachel",
     choose: "– Kachel wählen –",
     missing: " (nicht in tessera.toml)",
     empty: "Tessera hat keine Homelab-Kacheln. Kacheln legst du in den Tessera-Einstellungen unter Widgets an.",
     error: "tessera.toml ist fehlerhaft: ",
-    help: "Kurz drücken öffnet die Seite, lang drücken fragt die Kachel neu ab. Zugangsdaten liest das Plugin wie Tessera aus der Windows-Anmeldeinformationsverwaltung.",
+    loading: "Kacheln werden geladen …",
+    noAnswer: "Das Plugin antwortet nicht. Der Grund steht in seinem Log: %LOCALAPPDATA%\\Tessera\\logs\\tessera-streamdeck.<Datum>.log",
+    help: "Kurz drücken öffnet den eigenen Link oder die Seite der Kachel, lang drücken fragt die Kachel neu ab. Zugangsdaten liest das Plugin wie Tessera aus der Windows-Anmeldeinformationsverwaltung.",
   },
   en: {
     tile: "Tile",
     column: "Column",
     first: "first column",
     second: "second column (if any)",
-    link: "Page",
+    link: "Own link",
     linkHint: "the tile's page",
     choose: "– choose a tile –",
     missing: " (not in tessera.toml)",
     empty: "Tessera has no homelab tiles. Add tiles in Tessera's settings under Widgets.",
     error: "tessera.toml is broken: ",
-    help: "A short press opens the page, a long press fetches the tile again. Like Tessera, the plugin reads credentials from the Windows Credential Manager.",
+    loading: "Loading the tiles …",
+    noAnswer: "The plugin does not answer. The reason is in its log: %LOCALAPPDATA%\\Tessera\\logs\\tessera-streamdeck.<date>.log",
+    help: "A short press opens the own link or the tile's page, a long press fetches the tile again. Like Tessera, the plugin reads credentials from the Windows Credential Manager.",
   },
 };
 
@@ -37,6 +43,14 @@ let uuid = "";
 let action = "";
 let settings = { tile: "", column: 1, link: "" };
 let words = WORDS.en;
+// Whether the plugin has sent the tiles; until then the page waits for it.
+let answered = false;
+let waitedLong = false;
+
+// How long the page waits for the plugin before it says that the plugin does not answer, and how
+// often it asks again meanwhile.
+const NO_ANSWER_AFTER_MS = 4000;
+const ASK_AGAIN_MS = 2000;
 
 const $ = (id) => document.getElementById(id);
 
@@ -51,6 +65,15 @@ function applyWords(lang) {
     el.textContent = words[el.dataset.text];
   }
   $("link").placeholder = words.linkHint;
+  showWaiting();
+}
+
+// The note while the plugin has not answered: loading first, then that it does not answer.
+function showWaiting() {
+  const note = $("waiting");
+  note.hidden = answered;
+  note.classList.toggle("error", waitedLong);
+  note.textContent = waitedLong ? words.noAnswer : words.loading;
 }
 
 function send(message) {
@@ -82,12 +105,18 @@ function showTiles(names, error) {
     select.append(option(name, name));
   }
   if (settings.tile && !names.includes(settings.tile)) {
-    select.append(option(settings.tile, settings.tile + words.missing));
+    // Before the plugin answers, the page does not know whether the tile is still there.
+    select.append(option(settings.tile, settings.tile + (answered ? words.missing : "")));
   }
   select.value = settings.tile || "";
   $("error").hidden = !error;
   $("error").textContent = error ? words.error + error : "";
-  $("empty").hidden = names.length > 0 || Boolean(error);
+  $("empty").hidden = !answered || names.length > 0 || Boolean(error);
+  showWaiting();
+}
+
+function askForTiles() {
+  send({ action, event: "sendToPlugin", context: uuid, payload: { request: "tiles" } });
 }
 
 function showSettings() {
@@ -124,13 +153,26 @@ function connectElgatoStreamDeckSocket(port, inspectorUuid, registerEvent, info,
   socket = new WebSocket("ws://127.0.0.1:" + port);
   socket.onopen = () => {
     send({ event: registerEvent, uuid: inspectorUuid });
-    send({ action, event: "sendToPlugin", context: uuid, payload: { request: "tiles" } });
+    askForTiles();
   };
+  const started = Date.now();
+  const timer = setInterval(() => {
+    if (answered) {
+      clearInterval(timer);
+      return;
+    }
+    if (!waitedLong && Date.now() - started >= NO_ANSWER_AFTER_MS) {
+      waitedLong = true;
+      showWaiting();
+    }
+    askForTiles();
+  }, ASK_AGAIN_MS);
   socket.onmessage = (event) => {
     let message;
     try { message = JSON.parse(event.data); } catch (_) { return; }
     if (message.event === "sendToPropertyInspector" && message.payload) {
       const names = Array.isArray(message.payload.tiles) ? message.payload.tiles.filter((n) => typeof n === "string") : [];
+      answered = true;
       if (message.payload.lang === "de" || message.payload.lang === "en") {
         applyWords(message.payload.lang);
       }

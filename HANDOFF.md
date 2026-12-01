@@ -236,13 +236,20 @@ waren dort noch nicht installiert.
   nur einmal? Pausiert die Abfrage bei Vollbild? `tesserac fx status` zeigt `source_error` bei
   abgeschaltetem Dienst.
 - [ ] **Stream-Deck-Plugin:** `Tessera-StreamDeck-….streamDeckPlugin` aus dem Buildordner per
-  Doppelklick installieren; erscheint die Kategorie „Tessera“ mit „Homelab-Kachel“? Eine Taste
-  belegen, in den Einstellungen eine Kachel wählen: zeigt die Taste Werte, Farben, Icon und Namen
+  Doppelklick installieren; erscheint die Kategorie „Tessera“ mit „Homelab-Kachel“ (mit Icons)?
+  **Zuerst:** Eine Taste belegen; zeigt sie überhaupt ein Bild („Kachel in den Einstellungen
+  wählen“)? Bleibt sie leer, dekodiert die App die prozentkodierte SVG-Data-URL nicht
+  (`crates/streamdeck/src/key.rs`, `data_url`). In den Einstellungen eine Kachel wählen: zeigt die
+  Taste Werte, Farben, Icon und Namen
   (Schrift Segoe UI, nichts abgeschnitten, Prozentzeichen sichtbar)? Spalte 2 bei Glances und
   Kubernetes. Kurz drücken öffnet die App, lang drücken (≥ 0,5 s) zeigt den Haken. Eine Kachel in
   `tessera.toml` umbenennen: Taste sagt nach ≤ 3 s „nicht in tessera.toml“. Liegt
   `%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json` mit den Einträgen vor, und
-  übernimmt Castellan sie? Nach dem Aufwachen aus dem Standby sind die Tasten wieder da. Log:
+  übernimmt Castellan sie (auch Einträge, die zugleich in `tessera.json` stehen)? Seite wechseln
+  und zurück: Werte sofort wieder da. Plugin im Task-Manager beenden, während die Einstellungsseite
+  offen ist: Sie sagt nach einigen Sekunden „Das Plugin antwortet nicht“ und zeigt die Kacheln
+  wieder, sobald die App das Plugin neu gestartet hat. Nach dem Aufwachen aus dem Standby sind die
+  Tasten wieder da. Log:
   `%LOCALAPPDATA%\Tessera\logs\tessera-streamdeck.*.log`.
 
 ## Lokal bauen und testen (Windows)

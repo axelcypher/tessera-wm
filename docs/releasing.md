@@ -60,6 +60,8 @@ folder:
 
 * `Tessera-<version>.<N>-windows-x64.zip`, e.g. `Tessera-0.6.0.712-windows-x64.zip`
 * `Tessera-<version>.<N>-windows-x64.msi`
+* `Tessera-StreamDeck-<version>.<N>-windows-x64.streamDeckPlugin`, the
+  [Stream Deck plugin](streamdeck.md)
 * `Tessera-<version>.<N>-SHA256SUMS.txt`
 
 They are kept as an artifact of the run for 14 days. When the job runs on helen (a self-hosted
@@ -118,11 +120,12 @@ The release workflow runs on every push to `main`. It reads the version from `Ca
 the tag `v<version>` exists already, the run ends with a notice. Otherwise it checks once more
 that the version is greater than every tag and has its changelog section, runs the tests, builds
 the programs with the build number, checks their version resources, generates
-`THIRD-PARTY-NOTICES.html`, packs the zip and the MSI and writes `SHA256SUMS.txt`
+`THIRD-PARTY-NOTICES.html`, packs the zip, the MSI and the Stream Deck plugin and writes
+`SHA256SUMS.txt`
 (`.github/workflows/package.yml`), then sets the annotated tag `v<version>` on the pushed commit
 and publishes a GitHub release (a prerelease when the version has a suffix such as `-rc.1`)
 with notes generated from the merged pull requests. For a public repository it also attests the
-build provenance of the zip and the MSI ([below](#build-provenance)). A tag set with the
+build provenance of the zip, the MSI and the plugin ([below](#build-provenance)). A tag set with the
 workflow's `GITHUB_TOKEN` starts no further workflow, so this run publishes by itself.
 
 Two manual ways remain:
@@ -138,8 +141,9 @@ Two manual ways remain:
   ```
 
 * **Dry run:** the workflow *Release* started by hand on any branch or tag (*Actions → Release →
-  Run workflow*) builds and tests everything and keeps the zip, the MSI and `SHA256SUMS.txt`
-  with the release names as an artifact of the run, without publishing anything.
+  Run workflow*) builds and tests everything and keeps the zip, the MSI, the Stream Deck
+  plugin and `SHA256SUMS.txt` with the release names as an artifact of the run, without
+  publishing anything.
 
 Runs that may publish wait for each other (one concurrency group), so a version is published
 once even when the push to `main` and a tag pushed by hand meet.
@@ -195,8 +199,8 @@ in [installation.md](installation.md#verifying-a-download).
 
 ## Build provenance
 
-Independent of a certificate, the release workflow attests the build provenance of the zip and
-the MSI (job `attest`, `actions/attest-build-provenance`, since its version 4 a wrapper around
+Independent of a certificate, the release workflow attests the build provenance of the zip, the
+MSI and the Stream Deck plugin (job `attest`, `actions/attest-build-provenance`, since its version 4 a wrapper around
 `actions/attest`): a statement, signed through Sigstore with the OpenID Connect token of the
 workflow run, that names the repository, the workflow, the ref and the commit the file was
 built from. Anyone can check a downloaded file with the GitHub CLI:

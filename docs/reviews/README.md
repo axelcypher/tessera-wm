@@ -154,9 +154,20 @@ abgelegt und begründet die vergebene Note.
 | 15 – App-Regeln (Nachprüfung: P15v3-M1, P15v3-N1/N2) | 4 | 8.83 | **bestanden** | [phase-15-attempt-4.md](phase-15-attempt-4.md) |
 | 15 – App-Regeln (Nachprüfung: P15v4-M1, P15v4-N1) | 5 | 9.35 | **bestanden** | [phase-15-attempt-5.md](phase-15-attempt-5.md) |
 | 15 – App-Regeln (Nachtrag: App-Gruppen) | 6 | 9.1 | **bestanden** | [phase-15-attempt-6.md](phase-15-attempt-6.md) |
+| 17 – Stream-Deck-Plugin | 1 | 8.30 | nicht bestanden | [phase-17-attempt-1.md](phase-17-attempt-1.md) |
 
-## Offene Punkte (Stand 29.11.2026)
+## Offene Punkte (Stand 01.12.2026)
 
+- **Phase 17, Stream-Deck-Plugin (Versuch 1, 8.30, nicht bestanden):** P17-M1 (lange Texte von
+  Fernsystemen wurden in quadratischer Zeit eingepasst; jetzt vor dem Einpassen auf 160 Zeichen
+  gekürzt), P17-M2 (ein Seitenwechsel verwarf Ergebnis, laufende Abfrage und „seit“; jetzt ruht
+  eine Abfrage außerhalb des Plans 10 Minuten in `TileThread`, und das Plugin behält die
+  Ergebnisse), P17-N1 (Einstellungsseite ohne Antwort des Plugins; jetzt Ladezustand, danach „Das
+  Plugin antwortet nicht“ mit dem Pfad des Logs), P17-N2 (U+FFFE/U+FFFF im SVG), P17-N3
+  (50-ms-Abfrage der Schleife; jetzt Lese-Thread und `select!`) und P17-N4 (Doku) behoben,
+  Nachprüfung in Versuch 2. Die Review-Tests sind in `crates/streamdeck/tests/behaviour.rs`
+  übernommen, die Einstellungsseite hat einen eigenen Test (`tests/pi_page.rs` mit node). Am Gerät
+  nicht geprüft: Data-URL, Schrift, Paket per Doppelklick, Übernahme der App-Liste durch Castellan.
 - **Phase 1, Nachtrag Transparenz-Modi (Versuch 15):** Auf den Wunsch des Auftraggebers vom
   28.11. (im Transparenzmodus scheinen überlappende Fenster durcheinander durch, ohne Blur lösen;
   alle Varianten umschaltbar) mit 8.8 bestanden: `transparency.mode` (`uniform`, `overlap`,

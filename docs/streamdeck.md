@@ -24,7 +24,8 @@ plugin, right-click it in the application's list of plugins (*Preferences › Pl
 choose *Uninstall*.
 
 The package is a zip archive of the folder `io.github.axelcypher.tessera.sdPlugin` with the
-executable, the manifest, the images and the settings page; CI builds it from
+executable, the manifest, the images, the settings page, `LICENSE` and
+`THIRD-PARTY-NOTICES.html`; CI builds it from
 [`crates/streamdeck/plugin`](../crates/streamdeck/plugin) with the version of the release
 (`docs/releasing.md`).
 
@@ -88,6 +89,11 @@ seconds), even when several keys show it. A long press asks at once, but never t
 the same tile at the same time. With no visible key the plugin asks nothing. After the computer
 wakes up, the keys are drawn again.
 
+Turning to another page and back does not start a tile afresh: the key shows the last answer at
+once (with *since* of an error kept), a request that is still running is not sent a second time,
+and the system is asked again at its usual turn. A tile that has been out of sight for ten
+minutes is forgotten and asked at once when it comes back.
+
 ## Credentials
 
 The plugin reads credentials exactly like Tessera
@@ -128,6 +134,9 @@ Errors of the configuration are also sent to the Stream Deck application's log o
 
 * **The list of tiles is empty:** `tessera.toml` has no status tile with a usable `url`, or the
   file cannot be read (the settings page names the error).
+* **The settings page says that the plugin does not answer:** the plugin is not running, for
+  example because it crashed, was blocked or could not start WinHTTP. The reason is in its log;
+  the page keeps asking and shows the tiles as soon as the plugin answers.
 * **A key says that an entry is missing:** the entry is not in the Credential Manager. Switch on
   Castellan's automatic sync (or run it once), or store the value by hand in Tessera's settings
   (*System › Credentials*); the entries of tiles that are only on the Stream Deck are in the

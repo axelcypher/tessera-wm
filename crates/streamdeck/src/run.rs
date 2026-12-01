@@ -1,18 +1,24 @@
 //! The connection to the Stream Deck application and the plugin's loop.
 //!
-//! The plugin connects to `ws://127.0.0.1:<port>` (the port from the command line), registers and
-//! then waits for events, at most [`POLL`] at a time, so that results of the source, a changed
-//! configuration (checked every [`CONFIG_CHECK`]) and the clock (every [`TICK`]) are handled in
-//! between. The loop ends when the Stream Deck application closes the connection (it quits or
-//! stops the plugin); the application starts the plugin again when needed.
+//! The plugin connects to `ws://127.0.0.1:<port>` (the port from the command line) and registers.
+//! A thread of its own reads the socket (blocking, without a timeout) and hands the bytes over a
+//! channel; the loop waits on that channel, on the results of the source and on the next check
+//! of the configuration ([`CONFIG_CHECK`]) or redraw for the clock ([`TICK`]), whichever comes
+//! first, and feeds the bytes to the WebSocket, which reads them without waiting ([`Pipe`]). So
+//! the plugin sleeps while nothing happens, and no read is ever cut off by a timeout. Messages
+//! are written to the socket directly. The loop ends when the Stream Deck application closes the
+//! connection (it quits or stops the plugin); the application starts the plugin again when
+//! needed.
 
-use std::io::ErrorKind;
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::collections::VecDeque;
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::Sender;
+use crossbeam_channel::{Receiver, Sender, select};
 use tessera_homelab::{Fetch, Lang, Secrets, TileQuery, TileResult, TileSink, TileThread};
+use tungstenite::handshake::HandshakeError;
 use tungstenite::{Message, WebSocket};
 
 use crate::args::Launch;
@@ -20,14 +26,15 @@ use crate::plugin::{Effect, Now, Plugin};
 use crate::protocol::{Incoming, Outgoing};
 use crate::tiles::TileSource;
 
-/// The longest wait for an event before the other inputs are looked at.
-pub const POLL: Duration = Duration::from_millis(50);
 /// How often the configuration files are checked for changes.
 pub const CONFIG_CHECK: Duration = Duration::from_secs(3);
 /// How often the keys are redrawn for texts that change with the time ("since 12 min").
 pub const TICK: Duration = Duration::from_secs(15);
-/// The longest wait for the connection to the Stream Deck application.
+/// The longest wait for the connection to the Stream Deck application, for its handshake and
+/// for a write.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// The most bytes the reader hands over at once.
+const CHUNK: usize = 16 * 1024;
 
 /// Hands the source's results to the loop.
 struct Sink(Sender<(TileQuery, TileResult)>);
@@ -39,6 +46,57 @@ impl TileSink for Sink {
 
     fn panicked(&self, name: &str) {
         tracing::error!("the thread {name} panicked");
+    }
+}
+
+/// What the reader thread hands over: bytes, or `None` when the connection ended.
+type Chunk = Option<Vec<u8>>;
+
+/// The stream of the WebSocket: reads come from the bytes the reader thread handed over (or
+/// [`ErrorKind::WouldBlock`] while there are none, the end once the connection ended), writes go
+/// to the socket. Dropping it shuts the socket down, which ends the reader thread.
+#[derive(Debug)]
+pub struct Pipe {
+    socket: TcpStream,
+    incoming: VecDeque<u8>,
+    ended: bool,
+}
+
+impl Pipe {
+    fn take(&mut self, chunk: Chunk) {
+        match chunk {
+            Some(bytes) => self.incoming.extend(bytes),
+            None => self.ended = true,
+        }
+    }
+}
+
+impl Read for Pipe {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.incoming.is_empty() {
+            return if self.ended { Ok(0) } else { Err(ErrorKind::WouldBlock.into()) };
+        }
+        let n = buf.len().min(self.incoming.len());
+        for (slot, byte) in buf.iter_mut().zip(self.incoming.drain(..n)) {
+            *slot = byte;
+        }
+        Ok(n)
+    }
+}
+
+impl Write for Pipe {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.socket.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
+}
+
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        let _ = self.socket.shutdown(Shutdown::Both);
     }
 }
 
@@ -56,10 +114,10 @@ pub fn run(
     source: &dyn TileSource,
     lang: Lang,
 ) -> Result<(), String> {
-    let mut socket = connect(launch.port)?;
+    let (mut socket, bytes) = connect(launch.port)?;
     send(&mut socket, &Outgoing::Register { event: launch.register_event.clone(), uuid: launch.uuid.clone() })?;
 
-    let (tx, rx) = crossbeam_channel::unbounded();
+    let (tx, results) = crossbeam_channel::unbounded();
     let source_thread = TileThread::spawn("streamdeck", fetch, secrets, Arc::new(Sink(tx)), Vec::new(), false)
         .map_err(|e| format!("cannot start the tile source: {e}"))?;
     let german = lang == Lang::De;
@@ -71,57 +129,117 @@ pub fn run(
     }
     source.publish(&loaded, german);
     let mut plugin = Plugin::new(lang, loaded);
-    let (mut checked, mut ticked) = (Instant::now(), Instant::now());
+    let (mut next_check, mut next_tick) = (Instant::now() + CONFIG_CHECK, Instant::now() + TICK);
 
     loop {
-        match socket.read() {
-            Ok(Message::Text(text)) => match Incoming::parse(text.as_str()) {
-                Some(event) => apply(&mut socket, &source_thread, plugin.handle(event, Now::current()))?,
-                None => tracing::debug!("a message that is not an event ({} bytes)", text.len()),
-            },
-            Ok(Message::Close(_)) => return Ok(()),
-            Ok(_) => {}
-            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-            Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => return Ok(()),
-            Err(e) => return Err(format!("connection to the Stream Deck application: {e}")),
+        // Messages that are already complete are handled first; then the loop sleeps.
+        loop {
+            match socket.read() {
+                Ok(Message::Text(text)) => match Incoming::parse(text.as_str()) {
+                    Some(event) => apply(&mut socket, &source_thread, plugin.handle(event, Now::current()))?,
+                    None => tracing::debug!("a message that is not an event ({} bytes)", text.len()),
+                },
+                Ok(Message::Close(_)) => return Ok(()),
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => return Ok(()),
+                Err(tungstenite::Error::Protocol(tungstenite::error::ProtocolError::ResetWithoutClosingHandshake)) => {
+                    tracing::info!("the Stream Deck application ended the connection without closing it");
+                    return Ok(());
+                }
+                Err(e) => return Err(format!("connection to the Stream Deck application: {e}")),
+            }
         }
-        for (query, result) in rx.try_iter() {
-            apply(&mut socket, &source_thread, plugin.post(query, result, Now::current()))?;
+        let wake = next_check.min(next_tick);
+        select! {
+            recv(bytes) -> chunk => socket.get_mut().take(chunk.unwrap_or(None)),
+            recv(results) -> result => {
+                if let Ok((query, result)) = result {
+                    apply(&mut socket, &source_thread, plugin.post(query, result, Now::current()))?;
+                }
+            }
+            default(wake.saturating_duration_since(Instant::now())) => {}
         }
-        if checked.elapsed() >= CONFIG_CHECK {
-            checked = Instant::now();
-            let now = source.stamp();
-            if now != stamp {
-                stamp = now;
+        let now = Instant::now();
+        if now >= next_check {
+            next_check = now + CONFIG_CHECK;
+            let current = source.stamp();
+            if current != stamp {
+                stamp = current;
                 tracing::info!("the configuration changed");
                 let loaded = source.load();
+                if let Some(e) = &loaded.error {
+                    tracing::warn!("Tessera configuration: {e}");
+                }
                 source.publish(&loaded, german);
                 apply(&mut socket, &source_thread, plugin.set_tiles(loaded, Now::current()))?;
             }
         }
-        if ticked.elapsed() >= TICK {
-            ticked = Instant::now();
+        if now >= next_tick {
+            next_tick = now + TICK;
             apply(&mut socket, &source_thread, plugin.tick(Now::current()))?;
         }
     }
 }
 
-/// Opens the WebSocket connection to the application on 127.0.0.1.
-fn connect(port: u16) -> Result<WebSocket<TcpStream>, String> {
+/// Opens the WebSocket connection to the application on 127.0.0.1, with the reader thread.
+fn connect(port: u16) -> Result<(WebSocket<Pipe>, Receiver<Chunk>), String> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
+    let socket = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
         .map_err(|e| format!("cannot connect to the Stream Deck application on port {port}: {e}"))?;
-    let _ = stream.set_nodelay(true);
-    // The handshake is read with a limit too, so that a server that never answers cannot hold
-    // the plugin; afterwards reads wait at most `POLL`.
-    stream.set_read_timeout(Some(CONNECT_TIMEOUT)).map_err(|e| format!("socket: {e}"))?;
-    let (socket, _) = tungstenite::client(format!("ws://127.0.0.1:{port}"), stream)
-        .map_err(|e| format!("WebSocket handshake with the Stream Deck application: {e}"))?;
-    socket.get_ref().set_read_timeout(Some(POLL)).map_err(|e| format!("socket: {e}"))?;
-    Ok(socket)
+    let _ = socket.set_nodelay(true);
+    // A write that the application does not take within the limit ends the plugin.
+    socket.set_write_timeout(Some(CONNECT_TIMEOUT)).map_err(|e| format!("socket: {e}"))?;
+    let reader = socket.try_clone().map_err(|e| format!("socket: {e}"))?;
+    let bytes = spawn_reader(reader).map_err(|e| format!("cannot start the reader thread: {e}"))?;
+    let pipe = Pipe { socket, incoming: VecDeque::new(), ended: false };
+    // The handshake goes through the pipe too, with a limit, so that a server that never answers
+    // cannot hold the plugin.
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let mut attempt = tungstenite::client(format!("ws://127.0.0.1:{port}"), pipe);
+    loop {
+        match attempt {
+            Ok((socket, _)) => return Ok((socket, bytes)),
+            Err(HandshakeError::Interrupted(mut mid)) => {
+                let chunk = bytes
+                    .recv_deadline(deadline)
+                    .map_err(|_| "WebSocket handshake with the Stream Deck application: no answer".to_owned())?;
+                mid.get_mut().get_mut().take(chunk);
+                attempt = mid.handshake();
+            }
+            Err(HandshakeError::Failure(e)) => {
+                return Err(format!("WebSocket handshake with the Stream Deck application: {e}"));
+            }
+        }
+    }
 }
 
-fn apply(socket: &mut WebSocket<TcpStream>, source: &TileThread, effects: Vec<Effect>) -> Result<(), String> {
+/// Reads the socket until the connection ends and hands the bytes to the returned channel.
+fn spawn_reader(mut socket: TcpStream) -> io::Result<Receiver<Chunk>> {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    std::thread::Builder::new().name("streamdeck-read".into()).spawn(move || {
+        let mut buf = vec![0; CHUNK];
+        loop {
+            match socket.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(Some(buf[..n].to_vec())).is_err() {
+                        return;
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => {
+                    tracing::debug!("reading from the Stream Deck application: {e}");
+                    break;
+                }
+            }
+        }
+        let _ = tx.send(None);
+    })?;
+    Ok(rx)
+}
+
+fn apply(socket: &mut WebSocket<Pipe>, source: &TileThread, effects: Vec<Effect>) -> Result<(), String> {
     for effect in effects {
         match effect {
             Effect::Send(message) => send(socket, &message)?,
@@ -132,7 +250,7 @@ fn apply(socket: &mut WebSocket<TcpStream>, source: &TileThread, effects: Vec<Ef
     Ok(())
 }
 
-fn send(socket: &mut WebSocket<TcpStream>, message: &Outgoing) -> Result<(), String> {
+fn send(socket: &mut WebSocket<Pipe>, message: &Outgoing) -> Result<(), String> {
     socket
         .send(Message::text(message.to_json()))
         .map_err(|e| format!("cannot send to the Stream Deck application: {e}"))

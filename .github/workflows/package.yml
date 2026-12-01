@@ -171,7 +171,7 @@ jobs:
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item -Recurse crates/streamdeck/plugin "$stage/$plugin"
-          Copy-Item target/release/tessera-streamdeck.exe "$stage/$plugin/"
+          Copy-Item target/release/tessera-streamdeck.exe, LICENSE, target/THIRD-PARTY-NOTICES.html "$stage/$plugin/"
           # The folder keeps the placeholder 0.0.0.0 (crates/streamdeck/tests/manifest.rs).
           $manifest = "$stage/$plugin/manifest.json"
           $text = Get-Content -Raw $manifest

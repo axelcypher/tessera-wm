@@ -70,11 +70,17 @@ const FILL_OPACITY: f32 = 0.5;
 const NAME_OPACITY: f32 = 0.85;
 /// The ellipsis of a text that is cut off.
 const ELLIPSIS: char = '…';
+/// The most characters of a text that are looked at. A key shows at most about 40 characters on a
+/// line (124 pixels in the narrowest characters at the smallest size) and a message two lines;
+/// the rest of a longer text (the names of 1000 endpoints that are down) is cut before any
+/// measuring, so that drawing a key stays cheap whatever a system answers.
+const MAX_TEXT: usize = 160;
 
 /// The SVG of a key showing `column` (0 or 1; the first one if the tile has no such column) of
 /// `view`.
 #[must_use]
 pub fn tile_svg(view: &TileView, column: usize) -> String {
+    let view = &clipped(view);
     let mut svg = open();
     let rows: &[Metric] = view.columns.get(column).or_else(|| view.columns.first()).map_or(&[], Vec::as_slice);
     let rows = rows.iter().filter(|m| !blank(m));
@@ -124,6 +130,7 @@ pub fn tile_svg(view: &TileView, column: usize) -> String {
 /// below it (on up to two lines), centred.
 #[must_use]
 pub fn message_svg(title: &str, line: &str, tone: Tone) -> String {
+    let (title, line) = (clip(title), clip(line));
     let mut svg = open();
     let lines = wrap(line, MESSAGE, WIDTH, 2);
     let title_y = match lines.len() {
@@ -153,6 +160,36 @@ pub fn data_url(svg: &str) -> String {
         }
     }
     out
+}
+
+/// `s` without what lies beyond [`MAX_TEXT`] characters.
+fn clip(s: &str) -> &str {
+    s.char_indices().nth(MAX_TEXT).map_or(s, |(at, _)| &s[..at])
+}
+
+/// `view` with its texts clipped ([`clip`]).
+fn clipped(view: &TileView) -> TileView {
+    TileView {
+        icon: view.icon,
+        columns: view
+            .columns
+            .iter()
+            .map(|rows| {
+                rows.iter()
+                    .map(|m| Metric {
+                        value: clip(&m.value).to_owned(),
+                        tag: clip(&m.tag).to_owned(),
+                        mini: m.mini,
+                        tone: m.tone,
+                        bar: m.bar,
+                        long: m.long,
+                    })
+                    .collect()
+            })
+            .collect(),
+        list: view.list,
+        name: clip(&view.name).to_owned(),
+    }
 }
 
 /// A row without anything to show (the empty second row of a tile that is loading).
@@ -393,8 +430,8 @@ fn escape(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            // Control characters are not allowed in XML.
-            c if c.is_control() => {}
+            // Control characters and U+FFFE/U+FFFF are not allowed in XML.
+            c if c.is_control() || matches!(c, '\u{FFFE}' | '\u{FFFF}') => {}
             c => out.push(c),
         }
     }
@@ -589,6 +626,29 @@ mod tests {
         assert_eq!(num(1.0), "1");
         assert_eq!(num(0.666_67), "0.67");
         assert_eq!(num(-0.001), "0");
+    }
+
+    /// A value of any length is drawn quickly (the names of 1000 endpoints that are down) and
+    /// looks as if it had been cut at the end of the key.
+    #[test]
+    fn long_texts_are_clipped_before_they_are_fitted() {
+        let names: Vec<String> = (0..20_000).map(|i| format!("endpoint-{i}")).collect();
+        let long = names.join(", ");
+        let v = view(vec![vec![metric(&long, "down", Tone::Critical, None), metric("41/42", "up", Tone::Warn, None)]]);
+        let started = std::time::Instant::now();
+        let svg = tile_svg(&TileView { name: long.clone(), ..v }, 0);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
+        assert!(svg.len() < 4096, "only what fits is in the image");
+        assert!(svg.contains(">endpoint-0, "), "{svg}");
+        assert_eq!(clip(&long).chars().count(), MAX_TEXT);
+        assert_eq!(clip("kurz"), "kurz");
+        let message = message_svg(&long, &long, Tone::Warn);
+        assert!(message.len() < 4096);
+    }
+
+    #[test]
+    fn noncharacters_are_left_out() {
+        assert_eq!(escape("a\u{FFFE}b\u{FFFF}c\u{7}"), "abc");
     }
 
     #[test]

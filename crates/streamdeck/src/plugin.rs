@@ -5,6 +5,9 @@
 //! once.
 //!
 //! * Only the tiles of visible keys are fetched; with no key visible the source fetches nothing.
+//!   The latest result of every tile of the configuration is kept, so a key that comes back into
+//!   view (another page, a folder) shows it at once; the source asks its system again at its
+//!   usual turn ([`tessera_homelab::source`]: a query that left the plan rests).
 //! * A key's image is sent only when it differs from the one it shows.
 //! * A short press (under [`LONG_PRESS`]) opens the key's page: its own `link` setting, else the
 //!   tile's (`link`, else `url` for crontab-ui, backup-ui, Gatus, Argo CD and Komodo). A long
@@ -150,8 +153,9 @@ impl Plugin {
     /// Takes the latest result of `query` and redraws the keys that show it.
     pub fn post(&mut self, query: TileQuery, result: TileResult, now: Now) -> Vec<Effect> {
         let mut out = Vec::new();
-        // A late result of a tile that is no longer fetched is dropped.
-        if !self.plan.contains(&query) {
+        // A result of a query that is neither planned nor known (a tile that left the
+        // configuration) is dropped.
+        if !self.plan.contains(&query) && !self.results.contains_key(&query) {
             return out;
         }
         self.results.insert(query.clone(), result);
@@ -175,6 +179,8 @@ impl Plugin {
         }
         self.tiles = loaded.tiles;
         self.error = loaded.error;
+        let queries: Vec<TileQuery> = self.tiles.iter().filter_map(TileQuery::of).collect();
+        self.results.retain(|q, _| queries.contains(q));
         self.replan(&mut out);
         self.draw_all(now, &mut out);
         out
@@ -261,8 +267,8 @@ impl Plugin {
         }
     }
 
-    /// Plans the queries of the visible keys (each once) if they changed, and forgets the results
-    /// of the others.
+    /// Plans the queries of the visible keys (each once) if they changed. The results of the
+    /// others are kept for when their keys come back.
     fn replan(&mut self, out: &mut Vec<Effect>) {
         let mut plan: Vec<TileQuery> = Vec::new();
         for key in self.keys.values() {
@@ -271,7 +277,6 @@ impl Plugin {
             }
         }
         if plan != self.plan {
-            self.results.retain(|q, _| plan.contains(q));
             self.plan = plan.clone();
             out.push(Effect::Plan(plan));
         }
@@ -410,6 +415,27 @@ mod tests {
         // A result of a tile that is not fetched is dropped.
         let other = TileQuery::of(&tile(WidgetKind::Gatus, "x", "https://other.example.internal")).unwrap();
         assert!(p.post(other, up(1, 1), now).is_empty());
+    }
+
+    /// Back from another page or a folder, a key shows the tile's last result at once; a late
+    /// result of a tile out of view is kept, and a tile that left the configuration is forgotten.
+    #[test]
+    fn a_key_that_comes_back_shows_the_last_result() {
+        let mut p = Plugin::new(Lang::En, loaded());
+        let now = Now::current();
+        p.handle(Incoming::WillAppear(key("a", json!({"tile": "Gatus"}))), now);
+        p.post(gatus_query(), up(41, 42), now);
+        p.handle(Incoming::WillDisappear(key("a", Value::Null)), now);
+        assert!(images(&p.post(gatus_query(), up(40, 42), now)).is_empty(), "no key shows it");
+        let later = Now { mono: now.mono + Duration::from_secs(1), ..now };
+        let out = p.handle(Incoming::WillAppear(key("a", json!({"tile": "Gatus"}))), later);
+        assert!(decoded(&images(&out)[0].1).contains(">40/42</text>"), "the latest result at once");
+        p.handle(Incoming::WillDisappear(key("a", Value::Null)), later);
+        p.set_tiles(Loaded { tiles: vec![loaded().tiles[1].clone()], error: None }, later);
+        assert!(p.post(gatus_query(), up(42, 42), later).is_empty());
+        p.set_tiles(loaded(), later);
+        let out = p.handle(Incoming::WillAppear(key("a", json!({"tile": "Gatus"}))), later);
+        assert!(decoded(&images(&out)[0].1).contains(">…</text>"), "forgotten with its tile");
     }
 
     #[test]
