@@ -276,6 +276,7 @@ pub const SOURCES: &[(&str, Source)] = &[
     ("wallpaper.max_render_height", Source::RenderHeights),
     ("rgb.effect", Source::Effects),
     ("rules[].monitor", Source::Monitors),
+    ("scratchpad.monitor", Source::Monitors),
     ("rules[].workspace", Source::Workspaces),
     ("rules[].stack", Source::StackGroups),
     ("rules[].windows[].monitor", Source::Monitors),

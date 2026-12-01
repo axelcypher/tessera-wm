@@ -2678,6 +2678,24 @@ mod tests {
         );
     }
 
+    /// `always_on_top` in an app group: counted under the group's "More options" and shown there.
+    #[test]
+    fn always_on_top_renders_for_app_groups() {
+        let text = "[[rules]]\nname = \"Players\"\napps = [\"mpv.exe\", \"vlc.exe\"]\nalways_on_top = true\n";
+        let mut d = doc(text);
+        let live = Live::default();
+        let mut state = UiState { rule_app: Some(AppKey::Group(0)), ..UiState::default() };
+        let egui_ctx = egui::Context::default();
+        theme::install(&egui_ctx);
+        state.highlight = Some(KeyPath::parse("rules[0].always_on_top"));
+        let _ = ts::render_in(&egui_ctx, &mut d, &mut state, &live, page);
+        let texts = ts::render_in(&egui_ctx, &mut d, &mut state, &live, page);
+        for want in ["More options (1 set)", s::ALWAYS_ON_TOP] {
+            assert!(ts::shows(&texts, want), "{want}: {texts:?}");
+        }
+        assert!(!d.is_dirty(), "rendering changes nothing");
+    }
+
     /// `always_on_top`: counted under "More options", its field shows there, and a variant that
     /// only changes it says so in its card's title.
     #[test]

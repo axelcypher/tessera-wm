@@ -116,6 +116,7 @@ pub fn validate_with(cfg: &Config, check_files: bool) -> Vec<Diagnostic> {
     layouts(&mut c, cfg);
     monitors(&mut c, cfg);
     rules(&mut c, cfg);
+    scratchpad_settings(&mut c, cfg);
     community_rules(&mut c, cfg);
     decorations(&mut c, cfg);
     hotkeys(&mut c, cfg);
@@ -125,6 +126,20 @@ pub fn validate_with(cfg: &Config, check_files: bool) -> Vec<Diagnostic> {
     update(&mut c, cfg);
     credential_conflicts(&mut c, cfg);
     c.out
+}
+
+/// `[scratchpad]`: a `monitor` name that no `[[monitors]]` entry has (like a rule's `monitor`).
+fn scratchpad_settings(c: &mut Checker, cfg: &Config) {
+    if let Some(MonitorRef::Name(n)) = &cfg.scratchpad.monitor
+        && !cfg.monitors.iter().any(|m| m.name.as_ref().is_some_and(|a| a.eq_ignore_ascii_case(n)))
+    {
+        c.warn(
+            "scratchpad.monitor",
+            format!(
+                "no [[monitors]] entry is named '{n}' (falls back to a substring match of the monitor's model name)"
+            ),
+        );
+    }
 }
 
 /// Fields of status tiles whose Credential Manager entries differ only in case but come from
@@ -1889,6 +1904,16 @@ mod tests {
             assert_eq!(w.len(), 1, "{setting}: {w:?}");
             assert!(w[0].contains("rules[0].stack") && w[0].contains(what), "{setting}: {w:?}");
         }
+    }
+
+    #[test]
+    fn scratchpad_monitor_names_are_checked() {
+        let w = warnings("[scratchpad]\nmonitor = \"left\"\n");
+        assert!(w.len() == 1 && w[0].contains("scratchpad.monitor") && w[0].contains("'left'"), "{w:?}");
+        let named = "[[monitors]]\nname = \"Left\"\n[scratchpad]\nmonitor = \"left\"\nalways_on_top = true\n\
+                     hide_on_focus_loss = true\n";
+        assert!(warnings(named).is_empty(), "{:?}", warnings(named));
+        assert!(warnings("[scratchpad]\nmonitor = 3\n").is_empty(), "an index is not checked");
     }
 
     #[test]

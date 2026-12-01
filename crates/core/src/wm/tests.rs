@@ -14,7 +14,7 @@ use crate::event::{Effect, Event};
 use crate::geometry::{Point, Rect};
 use crate::layout::Layout;
 use crate::model::MonitorInfo;
-use crate::rules::{Geometry, Length, Matcher, Rule, RuleAction, WorkspaceRef};
+use crate::rules::{AppMatch, Geometry, Length, Matcher, MonitorRef, Rule, RuleAction, WorkspaceRef};
 use crate::settings::{
     GeneralSettings, HidingBehaviour, LayoutSettings, MonitorSettings, WmSettings, WorkspaceSettings,
 };
@@ -4694,3 +4694,6 @@ include!("tests_topmost.rs");
 
 // Tests of the phase 16 review, attempt 1 (`always_on_top`).
 include!("tests_p16v1.rs");
+
+// `[scratchpad]` options and `always_on_top` in app groups (user request of 2026-12-01).
+include!("tests_scratchpad_options.rs");

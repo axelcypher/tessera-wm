@@ -575,8 +575,18 @@ pub(crate) fn layout(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         )];
         kit::open_tile(ui, ctx, Page::Layout, Sub::of("scrolling"), kit::Icon::Scroll, "Scrolling layout", &scrolling);
         let pad = KeyPath::parse("scratchpad");
-        let size = [kit::Part::of(ctx, &pad.key("width"), |v| format!("{} wide", short(v)), "size not set")];
-        kit::open_tile(ui, ctx, Page::Layout, Sub::of("scratchpad"), kit::Icon::Note, "Scratchpad", &size);
+        let mut summary = vec![kit::Part::of(ctx, &pad.key("width"), |v| format!("{} wide", short(v)), "size not set")];
+        if let Some(m) = ctx.doc.effective_value(&pad.key("monitor")) {
+            summary.push(kit::Part::set(format!("on monitor {}", short(m))));
+        }
+        let on = |key: &str| ctx.doc.effective_value(&pad.key(key)).and_then(toml::Value::as_bool) == Some(true);
+        if on("always_on_top") {
+            summary.push(kit::Part::set("always on top"));
+        }
+        if on("hide_on_focus_loss") {
+            summary.push(kit::Part::set("hides without focus"));
+        }
+        kit::open_tile(ui, ctx, Page::Layout, Sub::of("scratchpad"), kit::Icon::Note, "Scratchpad", &summary);
         if !generic::section_keys(ctx, &layout, &LAYOUT_SHOWN).is_empty() {
             kit::more_tile(ui, ctx, Page::Layout, Sub::of("more"), "Newer settings of the layout");
         }
@@ -642,7 +652,7 @@ fn layout_subpage(ui: &mut Ui, ctx: &mut Ctx<'_>, layout: &KeyPath, sub: &Sub) {
         }
         "scratchpad" => {
             let scratchpad = KeyPath::parse("scratchpad");
-            kit::sub_header(ui, ctx, Page::Layout, sub, Some("The size of the scratchpad window."));
+            kit::sub_header(ui, ctx, Page::Layout, sub, Some("Size, monitor and behaviour of the scratchpad window."));
             kit::card(ui, |ui| generic::section(ui, ctx, &scratchpad, &[]));
         }
         _ => {
@@ -1012,6 +1022,35 @@ mod tests {
         assert_eq!(locate("daemon.log_level"), Some("logs"));
         assert_eq!(locate("daemon.start_fx"), Some("companions"));
         assert_eq!(locate("daemon.something_new"), Some("more"));
+    }
+
+    /// `[scratchpad]`: the subpage shows the monitor, always-on-top and focus-loss settings with
+    /// their labels, and the tile of the Layout page names what is set.
+    #[test]
+    fn scratchpad_subpage_shows_its_options() {
+        use crate::ui::test_support::{doc, render, shows};
+        use crate::ui::widgets::{Live, UiState};
+        let text = "[scratchpad]\nmonitor = 1\nalways_on_top = true\nhide_on_focus_loss = true\n";
+        let mut d = doc(text);
+        let mut state = UiState { sub: Some(Sub::of("scratchpad")), ..UiState::default() };
+        let texts = render(&mut d, &mut state, &Live::default(), layout);
+        assert!(!d.is_dirty(), "rendering changes nothing");
+        for want in [
+            "Size, monitor and behaviour of the scratchpad window.",
+            "Monitor",
+            s::ALWAYS_ON_TOP,
+            "Hide when it loses the focus",
+        ] {
+            assert!(shows(&texts, want), "{want}: {texts:?}");
+        }
+        let mut state = UiState::default();
+        let texts = render(&mut d, &mut state, &Live::default(), layout);
+        for want in ["on monitor 1", "always on top", "hides without focus"] {
+            assert!(texts.iter().any(|t| t.contains(want)), "{want}: {texts:?}");
+        }
+        let mut d = doc("");
+        let texts = render(&mut d, &mut state, &Live::default(), layout);
+        assert!(!texts.iter().any(|t| t.contains("on monitor") || t.contains("hides without focus")), "{texts:?}");
     }
 
     /// The quick choice of the Updates page writes only what differs from the defaults.

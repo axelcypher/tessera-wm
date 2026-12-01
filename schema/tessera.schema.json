@@ -236,7 +236,9 @@
       "description": "`[scratchpad]`: the scratchpad window.",
       "$ref": "#/$defs/ScratchpadSettings",
       "default": {
+        "always_on_top": false,
         "height": "60%",
+        "hide_on_focus_loss": false,
         "width": "60%"
       }
     },
@@ -3087,13 +3089,34 @@
       ]
     },
     "ScratchpadSettings": {
-      "description": "Scratchpad window size.",
+      "description": "The scratchpad: size, monitor and behaviour of its window.",
       "type": "object",
       "properties": {
+        "always_on_top": {
+          "description": "Keep the windows of the scratchpad above all other windows (default `false`). An\n`always_on_top` rule of the window wins.",
+          "type": "boolean",
+          "default": false
+        },
         "height": {
           "description": "Height of the scratchpad window (pixels or percent of the work area, default 60%).",
           "$ref": "#/$defs/Length",
           "default": "60%"
+        },
+        "hide_on_focus_loss": {
+          "description": "Hide the scratchpad window as soon as a window of another application gets the focus\n(default `false`: it stays where it is, behind the focused window).",
+          "type": "boolean",
+          "default": false
+        },
+        "monitor": {
+          "description": "The monitor the scratchpad window is shown on (index or configured monitor name). Not set:\nthe focused monitor.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MonitorRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "width": {
           "description": "Width of the scratchpad window (pixels or percent of the work area, default 60%).",

@@ -465,6 +465,17 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ),
     ("scratchpad.width", "Width", "In pixels or percent of the work area's width (px / % next to it)."),
     ("scratchpad.height", "Height", "In pixels or percent of the work area's height (px / % next to it)."),
+    ("scratchpad.monitor", "Monitor", "The monitor the scratchpad window is shown on. Not set: the focused monitor."),
+    (
+        "scratchpad.always_on_top",
+        ALWAYS_ON_TOP,
+        "Keeps the windows of the scratchpad above all others. An app rule's \"Always on top\" wins.",
+    ),
+    (
+        "scratchpad.hide_on_focus_loss",
+        "Hide when it loses the focus",
+        "Hides the scratchpad window as soon as a window of another app gets the focus; toggle-scratchpad shows it again.",
+    ),
     ("rules[].geometry.width", "Width", "In pixels or percent of the work area's width (px / % next to it)."),
     ("rules[].geometry.height", "Height", "In pixels or percent of the work area's height (px / % next to it)."),
     (

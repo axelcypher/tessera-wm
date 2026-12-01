@@ -1443,19 +1443,25 @@ impl WindowManager {
         true
     }
 
-    /// Resolves the target monitor/workspace of a window from its rules.
-    fn rule_target(&self, info: &WindowInfo, outcome: &RuleOutcome) -> Option<(usize, usize)> {
-        use crate::rules::{MonitorRef, WorkspaceRef};
-        let monitor = match &outcome.monitor {
-            Some(MonitorRef::Index(i)) => Some(*i).filter(|i| *i < self.monitors.len()),
+    /// The index of the monitor a rule or a setting refers to (`monitor = 1`, `monitor = "left"`);
+    /// `None` when there is no such monitor.
+    pub(super) fn resolve_monitor(&self, monitor: &crate::rules::MonitorRef) -> Option<usize> {
+        use crate::rules::MonitorRef;
+        match monitor {
+            MonitorRef::Index(i) => Some(*i).filter(|i| *i < self.monitors.len()),
             // An exact alias wins over a substring of another monitor's name.
-            Some(MonitorRef::Name(n)) => self
+            MonitorRef::Name(n) => self
                 .monitors
                 .iter()
                 .position(|m| m.alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(n)))
                 .or_else(|| self.monitors.iter().position(|m| m.info.name.to_lowercase().contains(&n.to_lowercase()))),
-            None => None,
-        };
+        }
+    }
+
+    /// Resolves the target monitor/workspace of a window from its rules.
+    fn rule_target(&self, info: &WindowInfo, outcome: &RuleOutcome) -> Option<(usize, usize)> {
+        use crate::rules::WorkspaceRef;
+        let monitor = outcome.monitor.as_ref().and_then(|m| self.resolve_monitor(m));
         if outcome.monitor.is_some() && monitor.is_none() {
             tracing::warn!(window = %info.describe(), monitor = ?outcome.monitor, "rule references an unknown monitor");
         }
@@ -1848,6 +1854,10 @@ impl WindowManager {
     }
 
     fn apply_decorations(&mut self, visible: &BTreeSet<WindowId>) {
+        // First the always-on-top state: the estimate of the windows in front reads it.
+        for w in self.windows.keys().copied().collect::<Vec<_>>() {
+            self.apply_topmost(w);
+        }
         let focus = self.focused_window();
         let border = &self.settings.border;
         let transparency = &self.settings.transparency;
@@ -1926,15 +1936,14 @@ impl WindowManager {
                 };
             }
         }
-        for w in self.windows.keys().copied().collect::<Vec<_>>() {
-            self.apply_topmost(w);
-        }
     }
 
-    /// Always on top (`always_on_top` rules), for visible and hidden windows alike: sets the state
-    /// the rule asks for when the window does not have it, also after its application changed it
-    /// back (at most [`TOPMOST_BURST_MAX`] corrections within [`TOPMOST_BURST_MS`]), and gives the
-    /// window its own state back when no rule asks for one any more (the rules changed).
+    /// Always on top (`always_on_top` rules and `scratchpad.always_on_top`), for visible and
+    /// hidden windows alike: sets the state the rule or the setting asks for when the window does
+    /// not have it, also after its application changed it back (at most [`TOPMOST_BURST_MAX`]
+    /// corrections within [`TOPMOST_BURST_MS`]), and gives the window its own state back when
+    /// nothing asks for one any more (the rules or the setting changed, or the window left the
+    /// scratchpad).
     ///
     /// `false` does not apply to owned windows (dialogs): Windows keeps an owned window above its
     /// owner, and taking the state from an owned window takes it from its owner too. They follow
@@ -1948,7 +1957,10 @@ impl WindowManager {
     fn apply_topmost(&mut self, w: WindowId) {
         let Some(m) = self.windows.get(&w) else { return };
         let actual = m.info.flags.topmost;
-        let Some(want) = m.rule.always_on_top.filter(|&on| on || !m.info.flags.owned) else {
+        // The window's rule wins over `scratchpad.always_on_top`.
+        let scratchpad = self.settings.scratchpad.always_on_top && self.in_scratchpad(w);
+        let wanted = m.rule.always_on_top.or(scratchpad.then_some(true));
+        let Some(want) = wanted.filter(|&on| on || !m.info.flags.owned) else {
             if let Some(change) = self.topmost_state.remove(&w) {
                 self.give_back_topmost(w, change);
             }
@@ -1992,6 +2004,14 @@ impl WindowManager {
         if let Some(m) = self.windows.get_mut(&w) {
             m.info.flags.topmost = want;
         }
+    }
+
+    /// Whether a window is in the scratchpad: shown or hidden there, or minimized or on another
+    /// virtual desktop from there (it returns to the scratchpad).
+    fn in_scratchpad(&self, w: WindowId) -> bool {
+        let from_scratchpad = |f: &Option<MinimizedFrom>| matches!(f, Some(MinimizedFrom::Scratchpad { .. }));
+        self.scratchpad.contains(&w)
+            || self.windows.get(&w).is_some_and(|m| from_scratchpad(&m.minimized) || from_scratchpad(&m.parked))
     }
 
     /// Gives a window the always-on-top state it had before Tessera changed it (if Tessera's last

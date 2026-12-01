@@ -116,7 +116,13 @@ P11v4-N1).
   Schlüssel bleibt alles wie bisher. Rückgabe beim Freigeben, beim Beenden und nach einem Absturz
   (Recovery-Liste). In den Einstellungen unter „App rules“ → „More options“. Phase 16, Versuch 1
   mit 8.9 bestanden; die vier niedrigen Befunde sind behoben (nicht nachgeprüft). `false` gilt
-  nicht für Dialoge (besitzte Fenster), sie folgen ihrem Fenster.
+  nicht für Dialoge (besitzte Fenster), sie folgen ihrem Fenster. Seit 01.12.2026 auf dem
+  aktuellen `dev`-Stand (der frühere PR #16 war nie gemergt) und ausdrücklich auch für App-Gruppen.
+- **Scratchpad-Optionen** (Wunsch vom 01.12.2026): `[scratchpad]` mit `monitor` (an einen Monitor
+  anpinnen), `always_on_top` (Scratchpad-Fenster bleiben oben; eine Regel des Fensters gewinnt) und
+  `hide_on_focus_loss` (blendet aus, sobald eine andere App den Fokus bekommt; Fenster derselben
+  App wie Dialoge nicht). In den Einstellungen unter „Layout & gaps“ → „Scratchpad“. Abnahme als
+  Nachtrag von Phase 16.
 - Die Windows-Taskleiste selbst zu ersetzen (wie TranslucentTB) ist gestrichen, der Auftraggeber
   bleibt bei TranslucentTB.
 - **Homelab-Statuskacheln** (Wunsch vom 28.11.2026, Vorlage: Infoleiste der Homepage): sieben
@@ -219,6 +225,11 @@ waren dort noch nicht installiert.
   beim nächsten Fokuswechsel wieder? Rahmen (`border.implementation = "overlay"`) sichtbar um ein
   solches Fenster? Nach `tesserac stop` und nach einem `taskkill /f` mit Neustart wieder im
   eigenen Zustand?
+- [ ] **Scratchpad-Optionen:** mit `monitor = 1` erscheint das Scratchpad auf dem zweiten Monitor,
+  auch wenn der erste den Fokus hat; mit `always_on_top = true` bleibt es über einem angeklickten
+  Fenster; mit `hide_on_focus_loss = true` verschwindet es beim Klick auf ein anderes Fenster, den
+  Desktop oder die Taskleiste, aber nicht bei einem eigenen Dialog (z. B. „Datei öffnen“), und
+  `toggle-scratchpad` holt es zurück.
 - [x] **Upgrade per MSI bei laufendem Tessera** mit voller Oberfläche: am 16.10.2026 von 0.1.0.7
   auf 0.1.0.10 erfolgreich (Restart Manager beendet Tessera, 3 s später läuft es wieder mit allen
   Monitoren und der Sitzung). Offen bleiben:

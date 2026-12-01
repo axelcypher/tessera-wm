@@ -1401,10 +1401,19 @@ impl WindowManager {
         self.changed("scratchpad");
     }
 
-    /// Makes a window of the scratchpad its visible window, on the focused monitor: with the
-    /// geometry of its `scratchpad = true` rule, else centred at the size of `[scratchpad]`.
+    /// Makes a window of the scratchpad its visible window, on the monitor of
+    /// `scratchpad.monitor` (the focused monitor without it, or when there is no such monitor):
+    /// with the geometry of its `scratchpad = true` rule, else centred at the size of
+    /// `[scratchpad]`.
     pub(super) fn show_scratchpad(&mut self, w: WindowId) {
-        let area = self.monitor_area(self.focused_monitor);
+        let pinned = self.settings.scratchpad.monitor.as_ref();
+        let monitor = pinned.and_then(|m| self.resolve_monitor(m)).unwrap_or_else(|| {
+            if let Some(m) = pinned {
+                tracing::warn!(monitor = %m, "scratchpad.monitor names no connected monitor; showing it on the focused one");
+            }
+            self.focused_monitor
+        });
+        let area = self.monitor_area(monitor);
         let rule = self.windows.get(&w).map(|m| &m.rule).filter(|r| r.scratchpad);
         let rect = match rule.and_then(|r| r.geometry.as_ref()) {
             Some(g) => g.resolve(area),

@@ -771,6 +771,7 @@ impl WindowManager {
             // Stale activation of a window that is no longer visible.
             return false;
         }
+        self.hide_scratchpad_on_focus_loss(&info);
         // The foreground window or its title changed (the bar shows it).
         let foreground_changed = self.foreground.as_ref().is_none_or(|f| f.id != w || f.title != info.title);
         self.foreground = Some(info.clone());
@@ -807,6 +808,27 @@ impl WindowManager {
         }
         self.note_focus(w);
         true
+    }
+
+    /// `scratchpad.hide_on_focus_loss`: hides the visible scratchpad window when it had the focus
+    /// and `new`, a window of another application, gets it. Windows of its own application (its
+    /// dialogs, for one) keep it shown, and activations that arrive before it had the focus (queued
+    /// before `toggle-scratchpad` showed it) are no loss. The window keeps its place in the
+    /// scratchpad, so `toggle-scratchpad` shows it again.
+    fn hide_scratchpad_on_focus_loss(&mut self, new: &WindowInfo) {
+        if !self.settings.scratchpad.hide_on_focus_loss {
+            return;
+        }
+        let (Some(v), Some(previous)) = (self.scratchpad_visible, self.foreground.as_ref()) else { return };
+        let Some(shown) = self.windows.get(&v).map(|m| &m.info) else { return };
+        let same_app = |a: &WindowInfo| a.pid == shown.pid && a.process_started == shown.process_started;
+        if (previous.id != v && !same_app(previous)) || new.id == v || same_app(new) {
+            return;
+        }
+        let window = shown.describe();
+        tracing::debug!(%window, "the scratchpad window lost the focus; hiding it");
+        self.scratchpad_visible = None;
+        self.changed("scratchpad");
     }
 
     fn on_title_changed(&mut self, info: WindowInfo) -> bool {
