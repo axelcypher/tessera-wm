@@ -1,0 +1,36 @@
+[package]
+name = "tessera-streamdeck"
+description = "Stream Deck plugin of Tessera: the homelab status tiles on Stream Deck keys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "tessera-streamdeck"
+path = "src/main.rs"
+
+[dependencies]
+tessera-config.workspace = true
+tessera-common.workspace = true
+tessera-homelab.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+crossbeam-channel.workspace = true
+tracing.workspace = true
+tungstenite.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# `--version` prints to the console it was started from (the program has no console of its own).
+windows = { workspace = true, features = ["Win32_System_Console"] }
+
+[build-dependencies]
+# The Windows version resource and icon of the executable (build.rs).
+tessera-build.workspace = true
+
+[lints]
+workspace = true

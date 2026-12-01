@@ -36,7 +36,7 @@ pub struct LogOptions<'a> {
 fn filter(level: LogLevel) -> EnvFilter {
     EnvFilter::try_from_env("TESSERA_LOG").unwrap_or_else(|_| {
         // Dependencies stay at warn; Tessera crates use the configured level.
-        EnvFilter::new(format!("warn,tessera={0},tessera_core={0},tessera_config={0},tessera_ipc={0},tessera_daemon={0},tessera_bar={0},tessera_fx={0},tessera_rgb={0},tessera_settings={0}", level.as_str()))
+        EnvFilter::new(format!("warn,tessera={0},tessera_core={0},tessera_config={0},tessera_ipc={0},tessera_daemon={0},tessera_bar={0},tessera_fx={0},tessera_rgb={0},tessera_settings={0},tessera_streamdeck={0}", level.as_str()))
     })
 }
 

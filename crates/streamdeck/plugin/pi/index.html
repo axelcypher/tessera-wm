@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tessera</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #2d2d2d;
+    --field: #3d3d3d;
+    --border: #4a4a4a;
+    --text: #d8d8d8;
+    --weak: #969696;
+    --accent: #7c5cff;
+    --warn: #fbbf24;
+  }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body { font: 9pt "Segoe UI", sans-serif; padding: 8px 10px 12px 0; }
+  .row { display: flex; align-items: center; min-height: 32px; }
+  .row > label { flex: 0 0 96px; text-align: right; padding-right: 10px; color: var(--weak); }
+  .row > select, .row > input { flex: 1 1 auto; min-width: 0; height: 26px; box-sizing: border-box;
+    background: var(--field); color: var(--text); border: 1px solid var(--border); border-radius: 3px;
+    padding: 0 6px; font: inherit; }
+  .row > select:focus, .row > input:focus { outline: none; border-color: var(--accent); }
+  .note { margin: 10px 0 0 106px; color: var(--weak); line-height: 1.4; }
+  .note.error { color: var(--warn); }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+  <div class="row">
+    <label for="tile" data-text="tile"></label>
+    <select id="tile"></select>
+  </div>
+  <div class="row">
+    <label for="column" data-text="column"></label>
+    <select id="column">
+      <option value="1" data-text="first"></option>
+      <option value="2" data-text="second"></option>
+    </select>
+  </div>
+  <div class="row">
+    <label for="link" data-text="link"></label>
+    <input id="link" type="url" spellcheck="false" autocomplete="off">
+  </div>
+  <p class="note error" id="error" hidden></p>
+  <p class="note" id="empty" data-text="empty" hidden></p>
+  <p class="note" data-text="help"></p>
+  <script src="pi.js"></script>
+</body>
+</html>

@@ -45,6 +45,7 @@ pub trait TileSink: Send + Sync + 'static {
 enum Command {
     Plan(Vec<TileQuery>),
     Pause(bool),
+    Refresh(Box<TileQuery>),
     Done(Box<(TileQuery, Result<TileData, TileError>)>),
     Stop,
 }
@@ -110,6 +111,13 @@ impl TileThread {
     pub fn pause(&self, paused: bool) {
         let _ = self.tx.send(Command::Pause(paused));
     }
+
+    /// Fetches `query` now instead of at its next turn (a planned query without a fetch in
+    /// flight; while paused, at once on resume). Asks the system no more often than a click
+    /// can.
+    pub fn refresh(&self, query: TileQuery) {
+        let _ = self.tx.send(Command::Refresh(Box::new(query)));
+    }
 }
 
 impl Drop for TileThread {
@@ -161,6 +169,11 @@ fn run(ctx: &Context, rx: &Receiver<Command>, queries: Vec<TileQuery>, mut pause
         match command {
             Command::Plan(queries) => set_plan(&mut planned, queries, Instant::now()),
             Command::Pause(p) => paused = p,
+            Command::Refresh(q) => {
+                if let Some(p) = planned.get_mut(&*q).filter(|p| !p.in_flight) {
+                    p.due = Instant::now();
+                }
+            }
             Command::Done(done) => {
                 let (q, data) = *done;
                 let Some(p) = planned.get_mut(&q) else { continue };
@@ -267,5 +280,36 @@ mod tests {
         thread.plan(vec![other.clone()]);
         let got = wait_for(&sink, 2);
         assert_eq!(got.last().map(|(q, _)| q), Some(&other));
+    }
+
+    #[test]
+    fn a_refresh_fetches_a_planned_query_before_its_turn() {
+        // Refreshed every hour at the latest: only `refresh` can fetch it a second time.
+        let mut w = WallpaperWidget {
+            kind: WidgetKind::BackupUi,
+            url: "https://b.example.internal".into(),
+            ..WallpaperWidget::default()
+        };
+        w.refresh = tessera_config::widget::REFRESH_RANGE.1;
+        let q = TileQuery::of(&w).unwrap();
+        let fetch = Arc::new(FakeFetch::with(&[("https://b.example.internal/api/summary", 200, "{}")]));
+        let sink = Arc::new(Collect::default());
+        let thread = TileThread::spawn(
+            "test",
+            Arc::clone(&fetch) as Arc<dyn Fetch>,
+            Arc::new(FakeSecrets),
+            Arc::clone(&sink) as Arc<dyn TileSink>,
+            vec![q.clone()],
+            false,
+        )
+        .unwrap();
+        assert_eq!(wait_for(&sink, 1).len(), 1);
+        // A query that is not planned is ignored.
+        thread.refresh(query("https://c.example.internal", WidgetKind::BackupUi));
+        thread.refresh(q.clone());
+        let got = wait_for(&sink, 2);
+        assert_eq!(got.len(), 2, "fetched again");
+        assert!(got.iter().all(|(seen, _)| *seen == q), "only the planned query");
+        assert_eq!(fetch.seen.lock().unwrap().len(), 2);
     }
 }
