@@ -317,7 +317,14 @@ pub struct WindowManager {
     windows: BTreeMap<WindowId, ManagedWindow>,
     sticky: Vec<WindowId>,
     scratchpad: Vec<WindowId>,
+    /// The shown window of the scratchpad; changed only through `set_scratchpad_visible`.
     scratchpad_visible: Option<WindowId>,
+    /// The shown scratchpad window once it (or a window of its own, see `own_window_of`) had the
+    /// focus since it was shown (`scratchpad.hide_on_focus_loss` hides it only then).
+    scratchpad_focused: Option<WindowId>,
+    /// Whether the monitor of `scratchpad.monitor` was missing when the scratchpad was shown last
+    /// (its warning is logged once).
+    scratchpad_monitor_missing: bool,
     detached: Vec<Detached>,
     /// Windows the user explicitly unmanaged; they are never managed automatically again.
     unmanaged: BTreeSet<WindowId>,
@@ -437,6 +444,8 @@ impl WindowManager {
             sticky: Vec::new(),
             scratchpad: Vec::new(),
             scratchpad_visible: None,
+            scratchpad_focused: None,
+            scratchpad_monitor_missing: false,
             detached: Vec::new(),
             unmanaged: BTreeSet::new(),
             slow_start: BTreeMap::new(),
@@ -991,7 +1000,7 @@ impl WindowManager {
             Location::Scratchpad(i) => {
                 self.scratchpad.remove(i);
                 if self.scratchpad_visible == Some(w) {
-                    self.scratchpad_visible = None;
+                    self.set_scratchpad_visible(None);
                 }
             }
         }
@@ -2004,6 +2013,13 @@ impl WindowManager {
         if let Some(m) = self.windows.get_mut(&w) {
             m.info.flags.topmost = want;
         }
+    }
+
+    /// Shows `w` from the scratchpad, or hides the shown one (`None`). Whether the window had the
+    /// focus starts afresh (see `scratchpad_focused`).
+    pub(super) fn set_scratchpad_visible(&mut self, w: Option<WindowId>) {
+        self.scratchpad_visible = w;
+        self.scratchpad_focused = None;
     }
 
     /// Whether a window is in the scratchpad: shown or hidden there, or minimized or on another

@@ -452,7 +452,7 @@ impl WindowManager {
         let was_focused = self.focused_window() == Some(w);
         let Some(from) = self.minimized_from(w) else { return };
         if self.scratchpad_visible == Some(w) {
-            self.scratchpad_visible = None;
+            self.set_scratchpad_visible(None);
         }
         self.detach(w);
         self.known_visible.insert(w, false);
@@ -576,7 +576,7 @@ impl WindowManager {
                 // Back from another desktop as it was (shown or hidden in the scratchpad).
                 self.scratchpad.push(w);
                 if visible {
-                    self.scratchpad_visible = Some(w);
+                    self.set_scratchpad_visible(Some(w));
                 }
             }
             MinimizedFrom::Workspace { workspace_uid, monitor_id, workspace, container, floating, stack } => {
@@ -660,7 +660,7 @@ impl WindowManager {
             }
         }
         if self.scratchpad_visible == Some(w) {
-            self.scratchpad_visible = None;
+            self.set_scratchpad_visible(None);
         }
         // The native maximization marker is kept for when the window comes back: a hidden
         // window (minimized by minimize-hiding) reports no maximization, so nothing would find it
@@ -771,20 +771,22 @@ impl WindowManager {
             // Stale activation of a window that is no longer visible.
             return false;
         }
-        self.hide_scratchpad_on_focus_loss(&info);
         // The foreground window or its title changed (the bar shows it).
         let foreground_changed = self.foreground.as_ref().is_none_or(|f| f.id != w || f.title != info.title);
         self.foreground = Some(info.clone());
         if foreground_changed {
             self.changed("focus");
         }
-        if !self.windows.contains_key(&w) {
-            self.try_manage(info, false);
-            if !self.windows.contains_key(&w) {
-                return foreground_changed;
-            }
-        } else {
+        if self.windows.contains_key(&w) {
             self.update_info(&info);
+        } else {
+            self.try_manage(info.clone(), false);
+        }
+        // After `try_manage`: whether the window is managed tells a window of the scratchpad
+        // window's own from another window of the same program.
+        self.scratchpad_focus_changed(&info);
+        if !self.windows.contains_key(&w) {
+            return foreground_changed;
         }
         if self.windows.get(&w).is_some_and(|m| m.minimized.is_some()) {
             return true;
@@ -810,25 +812,40 @@ impl WindowManager {
         true
     }
 
-    /// `scratchpad.hide_on_focus_loss`: hides the visible scratchpad window when it had the focus
-    /// and `new`, a window of another application, gets it. Windows of its own application (its
-    /// dialogs, for one) keep it shown, and activations that arrive before it had the focus (queued
-    /// before `toggle-scratchpad` showed it) are no loss. The window keeps its place in the
-    /// scratchpad, so `toggle-scratchpad` shows it again.
-    fn hide_scratchpad_on_focus_loss(&mut self, new: &WindowInfo) {
-        if !self.settings.scratchpad.hide_on_focus_loss {
+    /// The focus went to `new`: notes when the shown scratchpad window (or a window of its own,
+    /// see [`Self::own_window_of`]) has it, and with `scratchpad.hide_on_focus_loss` hides the
+    /// shown scratchpad window when it had the focus since it was shown and another window gets
+    /// it. Reports that arrive before it had the focus (queued before `toggle-scratchpad` showed
+    /// it, also right after it was hidden) are no loss, and a report without a window (a window of
+    /// Tessera itself) changes nothing. The window keeps its place in the scratchpad, so
+    /// `toggle-scratchpad` shows it again.
+    fn scratchpad_focus_changed(&mut self, new: &WindowInfo) {
+        let Some(v) = self.scratchpad_visible else { return };
+        let Some(shown) = self.windows.get(&v).map(|m| &m.info) else { return };
+        if new.id == v || self.own_window_of(shown, new) {
+            self.scratchpad_focused = Some(v);
             return;
         }
-        let (Some(v), Some(previous)) = (self.scratchpad_visible, self.foreground.as_ref()) else { return };
-        let Some(shown) = self.windows.get(&v).map(|m| &m.info) else { return };
-        let same_app = |a: &WindowInfo| a.pid == shown.pid && a.process_started == shown.process_started;
-        if (previous.id != v && !same_app(previous)) || new.id == v || same_app(new) {
+        if !self.settings.scratchpad.hide_on_focus_loss || self.scratchpad_focused != Some(v) {
             return;
         }
         let window = shown.describe();
         tracing::debug!(%window, "the scratchpad window lost the focus; hiding it");
-        self.scratchpad_visible = None;
+        self.set_scratchpad_visible(None);
         self.changed("scratchpad");
+    }
+
+    /// Whether `other` belongs to the window `of` for `scratchpad.hide_on_focus_loss`: a window of
+    /// the same process that is owned (a dialog) or that Tessera does not manage (a popup or tool
+    /// window), except the desktop and the taskbar. Another managed window of the same program
+    /// (a second Terminal or browser window) is not: Windows Terminal, Explorer, browsers and
+    /// Electron applications keep all their windows in one process.
+    fn own_window_of(&self, of: &WindowInfo, other: &WindowInfo) -> bool {
+        /// Explorer's desktop and taskbar: windows of `explorer.exe` like its folder windows.
+        const SHELL: [&str; 4] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
+        let same_process = other.pid == of.pid && other.process_started == of.process_started;
+        let shell = SHELL.iter().any(|c| other.class.eq_ignore_ascii_case(c));
+        same_process && (other.flags.owned || (!self.windows.contains_key(&other.id) && !shell))
     }
 
     fn on_title_changed(&mut self, info: WindowInfo) -> bool {

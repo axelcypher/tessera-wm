@@ -176,6 +176,38 @@ fn scratchpad_options_hide_on_focus_loss_spares_its_own_app_and_stale_reports() 
     h.assert_consistent();
 }
 
+/// P16v2-M1: Explorer's desktop and taskbar belong to `explorer.exe` like its folder windows: a
+/// click on them hides a folder window shown from the scratchpad. An unmanaged popup of the same
+/// process (a flyout, not owned) keeps it shown.
+#[test]
+fn scratchpad_options_hide_on_focus_loss_desktop_and_popups_of_the_same_process() {
+    let mut h = scratchpad_options_harness(|s| {
+        s.scratchpad.hide_on_focus_loss = true;
+        s.rules.push(scratchpad_rule("explorer.exe"));
+    });
+    h.spawn(1, "editor.exe");
+    let folder = h.spawn(2, "explorer.exe");
+    let flyout = h.spawn_with(3, "explorer.exe", |i| {
+        i.pid = 2;
+        i.flags.tool_window = true;
+        i.class = "FlyoutClass".into();
+    });
+    assert!(!h.wm.is_managed(flyout), "a tool window is not managed");
+    h.cmd("toggle-scratchpad").unwrap();
+    assert_eq!(h.foreground, Some(folder));
+    h.click(flyout);
+    assert!(h.os_visible(folder), "an unmanaged popup of its own process keeps it shown");
+    h.click(folder);
+    let desktop = h.spawn_with(4, "explorer.exe", |i| {
+        i.pid = 2;
+        i.class = "Progman".into();
+    });
+    assert!(!h.wm.is_managed(desktop));
+    h.click(desktop);
+    assert!(!h.os_visible(folder), "a click on the desktop hides it");
+    h.assert_consistent();
+}
+
 /// Without `hide_on_focus_loss` the scratchpad window stays shown behind the focused window (the
 /// behaviour so far).
 #[test]

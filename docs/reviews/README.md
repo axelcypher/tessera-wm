@@ -155,9 +155,25 @@ abgelegt und begründet die vergebene Note.
 | 15 – App-Regeln (Nachprüfung: P15v4-M1, P15v4-N1) | 5 | 9.35 | **bestanden** | [phase-15-attempt-5.md](phase-15-attempt-5.md) |
 | 15 – App-Regeln (Nachtrag: App-Gruppen) | 6 | 9.1 | **bestanden** | [phase-15-attempt-6.md](phase-15-attempt-6.md) |
 | 16 – Always on top in Fensterregeln (`always_on_top`) | 1 | 8.9 | **bestanden** | [phase-16-attempt-1.md](phase-16-attempt-1.md) |
+| 16 – Always on top (Nachtrag: Scratchpad-Optionen, App-Gruppen, aktueller dev-Stand) | 2 | 8.7 | **bestanden** | [phase-16-attempt-2.md](phase-16-attempt-2.md) |
 
-## Offene Punkte (Stand 29.11.2026)
+## Offene Punkte (Stand 01.12.2026)
 
+- **Phase 16, Nachtrag Scratchpad-Optionen und App-Gruppen (Versuch 2):** Auf die Wünsche des
+  Auftraggebers vom 01.12.2026 (Scratchpad „always on top“, an einen Monitor pinnen, bei
+  Fokusverlust ausblenden; `always_on_top` auch für App- und Gruppenregeln) mit 8.7 bestanden,
+  zusammen mit dem nie gemergten Stand von #16 auf dem aktuellen `dev`. P16-N1 bis P16-N3 sind
+  nachgeprüft und behoben, P16-N4 weitgehend. Die neuen Befunde sind danach behoben, nicht
+  nachgeprüft: P16v2-M1 (mittel: ein anderes Fenster desselben Prozesses hielt das Scratchpad
+  offen; jetzt zählen nur besitzte und nicht verwaltete Fenster des Prozesses als eigene, Desktop
+  und Taskleiste ausgenommen), P16v2-N1 und P16v2-N2 (ein Fokusbericht ohne Fenster bzw. ein
+  verspäteter Bericht nach doppeltem `toggle-scratchpad`; jetzt merkt sich der Kern, ob das
+  gezeigte Fenster seit dem Zeigen den Fokus hatte) und P16v2-N3 (Review-Tests samt Zufallstest
+  als `crates/core/src/wm/tests_p16v2.rs` übernommen, Desktop-Test ergänzt, die Daemon-Simulation
+  läuft mit `scratchpad.always_on_top` und `hide_on_focus_loss`, die Warnung bei fehlendem
+  gepinntem Monitor kommt einmal). Offen, niedrig: Die Simulation kennt weiterhin kein
+  `always_on_top = false`, und das Harness wendet `SetTopmost` sofort an. Unter echtem Windows
+  nicht geprüft (Checkliste in HANDOFF.md).
 - **Phase 16 (Always on top in Fensterregeln):** Versuch 1 (`always_on_top = true/false` in
   `[[rules]]` und `[[rules.windows]]`, Wunsch des Auftraggebers vom 28.11.2026) mit 8.9 bestanden.
   Die niedrigen Befunde sind danach behoben, nicht nachgeprüft: P16-N1 (Berichte kurz nach der

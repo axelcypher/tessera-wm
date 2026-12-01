@@ -574,8 +574,8 @@ pub struct ScratchpadSettings {
     /// Keep the windows of the scratchpad above all other windows (default `false`). An
     /// `always_on_top` rule of the window wins.
     pub always_on_top: bool,
-    /// Hide the scratchpad window as soon as a window of another application gets the focus
-    /// (default `false`: it stays where it is, behind the focused window).
+    /// Hide the scratchpad window as soon as another window gets the focus; its own dialogs and
+    /// popups keep it shown (default `false`: it stays where it is, behind the focused window).
     pub hide_on_focus_loss: bool,
 }
 

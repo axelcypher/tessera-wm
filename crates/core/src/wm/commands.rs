@@ -1383,7 +1383,7 @@ impl WindowManager {
         if let Some(v) = self.scratchpad_visible {
             let fg = self.foreground.as_ref().map(|f| f.id);
             if fg == Some(v) {
-                self.scratchpad_visible = None;
+                self.set_scratchpad_visible(None);
                 if let Some(i) = self.scratchpad.iter().position(|x| *x == v) {
                     let w = self.scratchpad.remove(i);
                     self.scratchpad.push(w);
@@ -1407,12 +1407,14 @@ impl WindowManager {
     /// `[scratchpad]`.
     pub(super) fn show_scratchpad(&mut self, w: WindowId) {
         let pinned = self.settings.scratchpad.monitor.as_ref();
-        let monitor = pinned.and_then(|m| self.resolve_monitor(m)).unwrap_or_else(|| {
-            if let Some(m) = pinned {
-                tracing::warn!(monitor = %m, "scratchpad.monitor names no connected monitor; showing it on the focused one");
-            }
-            self.focused_monitor
-        });
+        let resolved = pinned.and_then(|m| self.resolve_monitor(m));
+        // Logged once while the pinned monitor is missing, not at every toggle.
+        let missing = pinned.is_some() && resolved.is_none();
+        if missing && !self.scratchpad_monitor_missing {
+            tracing::warn!(monitor = ?pinned, "scratchpad.monitor names no connected monitor; showing it on the focused one");
+        }
+        self.scratchpad_monitor_missing = missing;
+        let monitor = resolved.unwrap_or(self.focused_monitor);
         let area = self.monitor_area(monitor);
         let rule = self.windows.get(&w).map(|m| &m.rule).filter(|r| r.scratchpad);
         let rect = match rule.and_then(|r| r.geometry.as_ref()) {
@@ -1422,7 +1424,7 @@ impl WindowManager {
                 self.settings.scratchpad.height.resolve(area.height),
             ),
         };
-        self.scratchpad_visible = Some(w);
+        self.set_scratchpad_visible(Some(w));
         self.queue_position(w, rect);
     }
 

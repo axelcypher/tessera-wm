@@ -94,8 +94,7 @@ such as `-rc.1`.
 * Scratchpad: `scratchpad.monitor` pins the scratchpad window to a monitor,
   `scratchpad.always_on_top = true` keeps the windows of the scratchpad above all others, and
   `scratchpad.hide_on_focus_loss = true` hides the shown scratchpad window as soon as another
-  application gets the focus (windows of its own application, such as its dialogs, keep it
-  shown). In the settings app: **Layout & gaps** → **Scratchpad**
+  window gets the focus (its own dialogs and popups keep it shown). In the settings app: **Layout & gaps** → **Scratchpad**
   ([docs/configuration.md](docs/configuration.md#scratchpad)).
 * Lyrics widget on the wallpaper: with `last_word = "break-off"` (in the settings app: **Last
   word**, *breaks off and falls away*) the last word of every line breaks off once it has been

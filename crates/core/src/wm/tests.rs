@@ -4697,3 +4697,6 @@ include!("tests_p16v1.rs");
 
 // `[scratchpad]` options and `always_on_top` in app groups (user request of 2026-12-01).
 include!("tests_scratchpad_options.rs");
+
+// Tests of the phase 16 review, attempt 2 (`[scratchpad]` options).
+include!("tests_p16v2.rs");

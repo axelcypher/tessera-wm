@@ -474,7 +474,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     (
         "scratchpad.hide_on_focus_loss",
         "Hide when it loses the focus",
-        "Hides the scratchpad window as soon as a window of another app gets the focus; toggle-scratchpad shows it again.",
+        "Hides the scratchpad window as soon as another window gets the focus (its own dialogs and popups do not count); toggle-scratchpad shows it again.",
     ),
     ("rules[].geometry.width", "Width", "In pixels or percent of the work area's width (px / % next to it)."),
     ("rules[].geometry.height", "Height", "In pixels or percent of the work area's height (px / % next to it)."),

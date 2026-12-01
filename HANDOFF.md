@@ -120,8 +120,8 @@ P11v4-N1).
   aktuellen `dev`-Stand (der frühere PR #16 war nie gemergt) und ausdrücklich auch für App-Gruppen.
 - **Scratchpad-Optionen** (Wunsch vom 01.12.2026): `[scratchpad]` mit `monitor` (an einen Monitor
   anpinnen), `always_on_top` (Scratchpad-Fenster bleiben oben; eine Regel des Fensters gewinnt) und
-  `hide_on_focus_loss` (blendet aus, sobald eine andere App den Fokus bekommt; Fenster derselben
-  App wie Dialoge nicht). In den Einstellungen unter „Layout & gaps“ → „Scratchpad“. Abnahme als
+  `hide_on_focus_loss` (blendet aus, sobald ein anderes Fenster den Fokus bekommt; eigene Dialoge
+  und Popups nicht, ein zweites verwaltetes Fenster desselben Programms schon). In den Einstellungen unter „Layout & gaps“ → „Scratchpad“. Abnahme als
   Nachtrag von Phase 16.
 - Die Windows-Taskleiste selbst zu ersetzen (wie TranslucentTB) ist gestrichen, der Auftraggeber
   bleibt bei TranslucentTB.
@@ -228,7 +228,8 @@ waren dort noch nicht installiert.
 - [ ] **Scratchpad-Optionen:** mit `monitor = 1` erscheint das Scratchpad auf dem zweiten Monitor,
   auch wenn der erste den Fokus hat; mit `always_on_top = true` bleibt es über einem angeklickten
   Fenster; mit `hide_on_focus_loss = true` verschwindet es beim Klick auf ein anderes Fenster, den
-  Desktop oder die Taskleiste, aber nicht bei einem eigenen Dialog (z. B. „Datei öffnen“), und
+  Desktop oder die Taskleiste, auch bei einem zweiten Fenster desselben Programms (z. B. Windows
+  Terminal), aber nicht bei einem eigenen Dialog (z. B. „Datei öffnen“) oder Menü-Flyout, und
   `toggle-scratchpad` holt es zurück.
 - [x] **Upgrade per MSI bei laufendem Tessera** mit voller Oberfläche: am 16.10.2026 von 0.1.0.7
   auf 0.1.0.10 erfolgreich (Restart Manager beendet Tessera, 3 s später läuft es wieder mit allen

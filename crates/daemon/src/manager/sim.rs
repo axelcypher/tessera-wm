@@ -1700,6 +1700,7 @@ fn config_text(hiding: HidingBehaviour, variant: u8) -> String {
          [general]\nwindow_hiding = \"{hiding}\"\ndefault_workspaces = {workspaces}\n\
          [layout]\ncontainer_padding = 0\nworkspace_padding = 0\n\
          [transparency]\nenabled = {transparency}\nalpha = 200\n\
+         [scratchpad]\nalways_on_top = true\nhide_on_focus_loss = true\n\
          [hotkeys]\nenabled = true\n\
          [hotkeys.bindings]\n\"alt+1\" = \"focus-workspace 0\"\n\"alt+2\" = \"focus-workspace 1\"\n\
          \"alt+3\" = \"focus-workspace 2\"\n\"alt+shift+2\" = \"move-to-workspace 1\"\n\"alt+m\" = \"minimize\"\n\
@@ -2172,7 +2173,8 @@ fn check_restored(sim: &Sim, recovery: Option<&RecoveryState>, context: &str) {
             problems.push(format!("{w} is still without its title bar: {}", o.describe()));
         }
         // No window of the test is always on top by itself: only Tessera makes one so
-        // (`always_on_top` of float.exe), and `SetWindowPos` never waits for the window.
+        // (`always_on_top` of float.exe, `scratchpad.always_on_top` for the windows sent to the
+        // scratchpad), and `SetWindowPos` never waits for the window.
         if o.info.flags.topmost && !o.topmost_waived {
             problems.push(format!("{w} is still always on top: {}", o.describe()));
         }

@@ -3103,7 +3103,7 @@
           "default": "60%"
         },
         "hide_on_focus_loss": {
-          "description": "Hide the scratchpad window as soon as a window of another application gets the focus\n(default `false`: it stays where it is, behind the focused window).",
+          "description": "Hide the scratchpad window as soon as another window gets the focus; its own dialogs and\npopups keep it shown (default `false`: it stays where it is, behind the focused window).",
           "type": "boolean",
           "default": false
         },

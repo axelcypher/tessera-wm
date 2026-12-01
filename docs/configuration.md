@@ -623,18 +623,23 @@ hide_on_focus_loss = true  # hides as soon as another application gets the focus
 
 * `monitor` pins the scratchpad window to a monitor: `toggle-scratchpad` shows it there whichever
   monitor has the focus (by index, `0` is the first, or by the `name` of a `[[monitors]]` entry,
-  like a rule's `monitor`). Without it, or when that monitor is not connected, it is shown on the
-  focused monitor. Focusing the scratchpad window does not make its monitor the focused one.
+  like a rule's `monitor`). Without it, or while that monitor is not connected, it is shown on the
+  focused monitor (the log says so once). Focusing the scratchpad window does not make its monitor
+  the focused one.
 * `always_on_top = true` keeps the windows of the scratchpad above all other windows while they
   are in it, as an [`always_on_top`](#always-on-top) rule would; an `always_on_top` rule of the
   window wins. A window that leaves the scratchpad, or all of them when you turn the setting off,
   gets its own state back.
-* `hide_on_focus_loss = true` hides the shown scratchpad window as soon as a window of another
-  application gets the focus (a click on another window, the desktop or the taskbar), instead of
-  leaving it behind that window. Windows of its own application, such as its dialogs, keep it
-  shown. It keeps its place in the scratchpad, so the next `toggle-scratchpad` shows the same
-  window again (hiding it with `toggle-scratchpad` moves it behind the other scratchpad windows,
-  as before).
+* `hide_on_focus_loss = true` hides the shown scratchpad window as soon as another window gets
+  the focus (a click on another window, the desktop or the taskbar), instead of leaving it behind
+  that window. Its own dialogs and popups keep it shown: windows of the same process that belong
+  to it (dialogs) or that Tessera does not manage (flyouts, tool windows). Another window of the
+  same program that Tessera manages hides it like any other window: Windows Terminal, Explorer,
+  browsers and Electron applications keep all their windows in one process. It only hides once it
+  has had the focus since it was shown, so focus changes Windows reports late (after a quick
+  double `toggle-scratchpad`, for one) do not hide it. It keeps its place in the scratchpad, so
+  the next `toggle-scratchpad` shows the same window again (hiding it with `toggle-scratchpad`
+  moves it behind the other scratchpad windows, as before).
 
 A rule with `scratchpad = true` sends a window there as soon as Tessera manages it, without
 showing it on a workspace (the focus stays where it was). With a `geometry` in the rule,
@@ -661,7 +666,7 @@ a window (`tesserac check` warns about them), and it floats also with `action = 
 |---|---|---|---|
 | `always_on_top` | bool | `false` | Keep the windows of the scratchpad above all other windows (default `false`). An `always_on_top` rule of the window wins. |
 | `height` | pixels or `"NN%"` | `"60%"` | Height of the scratchpad window (pixels or percent of the work area, default 60%). |
-| `hide_on_focus_loss` | bool | `false` | Hide the scratchpad window as soon as a window of another application gets the focus (default `false`: it stays where it is, behind the focused window). |
+| `hide_on_focus_loss` | bool | `false` | Hide the scratchpad window as soon as another window gets the focus; its own dialogs and popups keep it shown (default `false`: it stays where it is, behind the focused window). |
 | `monitor` | name or index |  | The monitor the scratchpad window is shown on (index or configured monitor name). Not set: the focused monitor. |
 | `width` | pixels or `"NN%"` | `"60%"` | Width of the scratchpad window (pixels or percent of the work area, default 60%). |
 
