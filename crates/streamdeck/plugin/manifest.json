@@ -4,7 +4,7 @@
   "Name": "Tessera",
   "Version": "0.0.0.0",
   "Author": "Tessera contributors",
-  "Description": "Die Homelab-Kacheln von Tessera auf Tasten: Kubernetes, Glances, backup-ui, Gatus, Argo CD, Komodo und crontab-ui.",
+  "Description": "Homelab-Statuskacheln wie in Tessera auf Tasten, eigenständig: Kubernetes, Glances, backup-ui, Gatus, Argo CD, Komodo und crontab-ui. Jede Taste wird in ihren Einstellungen eingerichtet.",
   "URL": "https://github.com/axelcypher/windowmanager",
   "Icon": "imgs/plugin",
   "Category": "Tessera",
@@ -24,7 +24,7 @@
     {
       "UUID": "io.github.axelcypher.tessera.tile",
       "Name": "Homelab-Kachel",
-      "Tooltip": "Zeigt eine Homelab-Kachel aus Tessera. Kurz drücken öffnet ihre Seite, lang drücken fragt neu ab.",
+      "Tooltip": "Zeigt den Status eines Homelab-Systems wie eine Kachel von Tessera. Kurz drücken öffnet seine Seite, lang drücken fragt neu ab.",
       "Icon": "imgs/action",
       "PropertyInspectorPath": "pi/index.html",
       "Controllers": [

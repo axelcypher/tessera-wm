@@ -1436,8 +1436,8 @@ settings (see [settings.md](settings.md#credentials)). The list holds names and 
 never values; it needs no protection of its own, because whoever can change it runs as the same
 user and could read the Credential Manager directly, and what Castellan copies stays limited by
 the Vault policy of its role ([SECURITY.md](../SECURITY.md#credentials)). The Stream Deck plugin,
-which also shows tiles that are not enabled, keeps a list of its own,
-`tessera-streamdeck.json` beside it ([streamdeck.md](streamdeck.md#credentials)).
+whose tiles are set up on its keys, keeps a list of its own, `tessera-streamdeck.json` beside it
+([streamdeck.md](streamdeck.md#credentials)).
 
 Configurations that use `credman:` or `env:` keep working unchanged. An address with a user and
 password in it (`https://user:pw@…`) is refused, for `url` and for `link`. Tessera never logs a

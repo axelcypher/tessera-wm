@@ -14,9 +14,9 @@ fn main() -> ExitCode {
     use tessera_common::logging::{LogOptions, init};
     use tessera_config::LogLevel;
     use tessera_homelab::{SystemSecrets, WinHttp, system_lang};
+    use tessera_streamdeck::applist::CastellanList;
     use tessera_streamdeck::args::Launch;
     use tessera_streamdeck::run::run;
-    use tessera_streamdeck::tiles::TesseraConfig;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args == ["--version"] {
@@ -27,6 +27,8 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let _log = init(&LogOptions { app: "tessera-streamdeck", level: LogLevel::Info, retention_days: 7, stderr: false });
+    // A panic goes into the log too (the plugin has no console).
+    tessera_common::install_panic_hook(|| {});
     let launch = match Launch::parse(args) {
         Ok(l) => l,
         Err(e) => {
@@ -42,9 +44,9 @@ fn main() -> ExitCode {
         }
     };
     tracing::info!(version = tessera_common::version(), "started");
-    match run(&launch, fetch, Arc::new(SystemSecrets), &TesseraConfig::standard(), system_lang()) {
+    match run(&launch, fetch, Arc::new(SystemSecrets), &CastellanList::standard(), system_lang()) {
         Ok(()) => {
-            tracing::info!("the Stream Deck application closed the connection");
+            tracing::info!("ended");
             ExitCode::SUCCESS
         }
         Err(e) => {

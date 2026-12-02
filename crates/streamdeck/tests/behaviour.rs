@@ -1,6 +1,6 @@
 //! Behaviour of the plugin as a whole: escaping and cost of the key images, the SDK 2 shapes,
-//! keys and presses, the tile source over page changes, the app list for Castellan and the
-//! WebSocket loop. Taken over from the independent review of phase 17, attempt 1
+//! keys and presses, keys set up wrong, the tile source over page changes, the app list for
+//! Castellan and the WebSocket loop. Taken over from the independent review of phase 17, attempt 1
 //! (`docs/reviews/phase-17-attempt-1.md`, `review-tests/phase-17-attempt-1/`); the tests that
 //! documented its findings P17-M1, P17-M2 and P17-N2 now check their fixes.
 
@@ -11,24 +11,26 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use serde_json::{Value, json};
-use tessera_config::Sources;
 use tessera_config::credentials::parse_app_list;
 use tessera_config::secret::SecretRef;
-use tessera_config::widget::{TileLanguage, WallpaperWidget, WidgetKind};
+use tessera_config::widget::{WallpaperWidget, WidgetKind};
 use tessera_homelab::data::{Endpoints, TileData};
 use tessera_homelab::fetch::{FetchError, HttpRequest, HttpResponse};
 use tessera_homelab::view::{Icon, Metric, TileView, Tone};
 use tessera_homelab::{Fetch, Lang, SecretError, Secrets, TileQuery, TileResult, TileSink, TileThread};
+use tessera_streamdeck::applist::{AppList, CastellanList};
 use tessera_streamdeck::args::Launch;
 use tessera_streamdeck::key::{data_url, message_svg, tile_svg};
 use tessera_streamdeck::plugin::{Effect, LONG_PRESS, Now, Plugin};
-use tessera_streamdeck::protocol::{Incoming, KeyEvent, KeyPayload, Outgoing, Settings};
+use tessera_streamdeck::protocol::{
+    GlobalSettingsEvent, Incoming, InspectorEvent, KeyEvent, KeyPayload, Outgoing, Settings,
+};
 use tessera_streamdeck::run::run;
-use tessera_streamdeck::tiles::{Loaded, TesseraConfig, TileSource};
+use tessera_streamdeck::setup;
 use tungstenite::{Message, WebSocket};
 
 // ---------------------------------------------------------------------------------------------
@@ -36,8 +38,27 @@ use tungstenite::{Message, WebSocket};
 
 const ACTION: &str = "io.github.axelcypher.tessera.tile";
 
-fn tile(kind: WidgetKind, name: &str, url: &str) -> WallpaperWidget {
-    WallpaperWidget { kind, name: name.into(), url: url.into(), language: TileLanguage::En, ..Default::default() }
+/// The settings of a Gatus key at `url`.
+fn gatus_at(url: &str) -> Value {
+    json!({"kind": "gatus", "url": url, "language": "en"})
+}
+
+fn gatus() -> Value {
+    gatus_at("https://gatus.example.internal")
+}
+
+fn plans(effects: &[Effect]) -> Vec<&Vec<TileQuery>> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Plan(q) => Some(q),
+            _ => None,
+        })
+        .collect()
+}
+
+fn inspector(payload: Value) -> Incoming {
+    Incoming::SendToPlugin(InspectorEvent { action: ACTION.into(), context: "a".into(), payload })
 }
 
 fn key(context: &str, settings: Value) -> KeyEvent {
@@ -116,12 +137,14 @@ fn hostile_names_and_values_cannot_break_out_of_the_svg() {
     let svg = message_svg(hostile, "<b>bold</b> & \"quoted\"", Tone::Critical);
     only_own_elements(&svg);
 
-    // The same through the plugin: a key whose setting names a tile that is not there shows the
-    // name from the key's settings (written by the property inspector or an imported profile).
-    let mut p = Plugin::new(Lang::En, Loaded::default());
-    let out = p.handle(Incoming::WillAppear(key("a", json!({ "tile": hostile }))), Now::current());
+    // The same through the plugin: a key set up without an address shows the name from its
+    // settings (written by the property inspector or an imported profile).
+    let mut p = Plugin::new(Lang::En, "U");
+    let out = p.handle(Incoming::WillAppear(key("a", json!({ "kind": "gatus", "name": hostile }))), Now::current());
     let svg = &images(&out)[0];
     only_own_elements(svg);
+    let out = p.handle(Incoming::DidReceiveSettings(key("a", json!({ "kind": hostile }))), Now::current());
+    only_own_elements(&images(&out)[0]);
     // Control characters are dropped (not allowed in XML).
     let svg = tile_svg(
         &TileView {
@@ -202,17 +225,27 @@ fn sdk_events_are_read_as_documented() {
     // property inspector.
     let text = json!({
         "action": ACTION, "event": "didReceiveSettings", "context": "ctx", "device": "dev",
-        "payload": {"settings": {"tile": "Gatus", "column": 2, "link": ""},
+        "payload": {"settings": {"kind": "gatus", "url": "https://g.example.internal", "column": 2, "link": ""},
                     "coordinates": {"column": 3, "row": 1}, "isInMultiAction": false}
     })
     .to_string();
     let Some(Incoming::DidReceiveSettings(e)) = Incoming::parse(&text) else { panic!("{text}") };
-    assert_eq!(Settings::of(&e.payload.settings), Settings { tile: "Gatus".into(), column: 2, link: String::new() });
+    let settings = Settings::of(&e.payload.settings);
+    assert_eq!(
+        (settings.kind.as_str(), settings.url.as_str(), settings.column, settings.link.as_str()),
+        ("gatus", "https://g.example.internal", 2, "")
+    );
 
     // sendToPlugin from the inspector (context = the key's context).
-    let text = json!({"action": ACTION, "event": "sendToPlugin", "context": "ctx", "payload": {"request": "tiles"}})
+    let text = json!({"action": ACTION, "event": "sendToPlugin", "context": "ctx", "payload": {"request": "check"}})
         .to_string();
     assert!(matches!(Incoming::parse(&text), Some(Incoming::SendToPlugin(_))));
+
+    // didReceiveGlobalSettings after getGlobalSettings (context = the plugin's UUID).
+    let text = json!({"event": "didReceiveGlobalSettings", "context": "U", "payload": {"settings": {"tiles": []}}})
+        .to_string();
+    let Some(Incoming::DidReceiveGlobalSettings(e)) = Incoming::parse(&text) else { panic!("{text}") };
+    assert_eq!(e.payload.settings, json!({"tiles": []}));
 
     // Events the plugin does not handle are `Other`, not errors.
     for event in [
@@ -222,7 +255,6 @@ fn sdk_events_are_read_as_documented() {
         "deviceDidConnect",
         "deviceDidDisconnect",
         "applicationDidLaunch",
-        "didReceiveGlobalSettings",
     ] {
         let text = json!({"event": event, "context": "c", "action": ACTION, "device": "d", "payload": {}}).to_string();
         assert_eq!(Incoming::parse(&text), Some(Incoming::Other), "{event}");
@@ -270,49 +302,46 @@ fn command_line_with_info_json_and_unknown_flags() {
 // plugin.rs: keys, presses, plan
 
 #[test]
-fn presses_links_and_duplicate_names() {
-    let tiles = vec![
-        tile(WidgetKind::Gatus, "Gatus", "https://gatus-a.example.internal"),
-        tile(WidgetKind::Gatus, "Gatus", "https://gatus-b.example.internal"),
-    ];
-    let mut p = Plugin::new(Lang::En, Loaded { tiles, error: None });
+fn presses_links_and_keys_that_share_a_tile() {
+    let mut p = Plugin::new(Lang::En, "U");
     let t0 = Now::current();
-    let out = p.handle(Incoming::WillAppear(key("k", json!({"tile": "Gatus"}))), t0);
-    // One query for the first of the two tiles with the same name.
-    let plans: Vec<&Vec<TileQuery>> = out
-        .iter()
-        .filter_map(|e| match e {
-            Effect::Plan(q) => Some(q),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(plans.len(), 1);
-    assert_eq!(plans[0].len(), 1);
-    assert!(plans[0][0].url.starts_with("https://gatus-a."), "the first tile counts");
+    let a = "https://gatus-a.example.internal";
+    let out = p.handle(Incoming::WillAppear(key("k", gatus_at(a))), t0);
+    assert_eq!(plans(&out).len(), 1);
+    assert!(plans(&out)[0][0].url.starts_with("https://gatus-a."));
+    // A second key with the same tile is not fetched twice; one with another address is.
+    let out = p.handle(Incoming::WillAppear(key("k2", gatus_at(&format!(" {a} ")))), t0);
+    assert!(plans(&out).is_empty(), "the same tile, the same query");
+    let out = p.handle(Incoming::WillAppear(key("k3", gatus_at("https://gatus-b.example.internal"))), t0);
+    assert_eq!(plans(&out)[0].len(), 2);
 
     // An own link with credentials in it is refused; the tile's page is opened instead.
-    p.handle(
-        Incoming::DidReceiveSettings(key(
-            "k",
-            json!({"tile": "Gatus", "link": "https://user:pw@evil.example.internal"}),
-        )),
-        t0,
-    );
+    let with_link = |link: &str| json!({"kind": "gatus", "url": a, "link": link});
+    p.handle(Incoming::DidReceiveSettings(key("k", with_link("https://user:pw@evil.example.internal"))), t0);
     p.handle(Incoming::KeyDown(key("k", Value::Null)), t0);
     let out = p.handle(Incoming::KeyUp(key("k", Value::Null)), t0);
-    assert_eq!(out, vec![Effect::Send(Outgoing::OpenUrl("https://gatus-a.example.internal".into()))]);
+    assert_eq!(out, vec![Effect::Send(Outgoing::OpenUrl(a.into()))]);
     // javascript: and file: links are refused as well.
     for link in ["javascript:alert(1)", "file:///C:/Windows/System32/calc.exe", " "] {
-        p.handle(Incoming::DidReceiveSettings(key("k", json!({"tile": "Gatus", "link": link}))), t0);
+        p.handle(Incoming::DidReceiveSettings(key("k", with_link(link))), t0);
         let out = p.handle(Incoming::KeyUp(key("k", Value::Null)), t0);
-        assert_eq!(out, vec![Effect::Send(Outgoing::OpenUrl("https://gatus-a.example.internal".into()))], "{link}");
+        assert_eq!(out, vec![Effect::Send(Outgoing::OpenUrl(a.into()))], "{link}");
     }
+    // A good own link wins.
+    p.handle(Incoming::DidReceiveSettings(key("k", with_link("https://status.example.internal/page"))), t0);
+    let out = p.handle(Incoming::KeyUp(key("k", Value::Null)), t0);
+    assert_eq!(out, vec![Effect::Send(Outgoing::OpenUrl("https://status.example.internal/page".into()))]);
 
     // A long press on a key without a tile: the warning triangle, nothing fetched.
     p.handle(Incoming::WillAppear(key("empty", json!({}))), t0);
     p.handle(Incoming::KeyDown(key("empty", Value::Null)), t0);
     let out = p.handle(Incoming::KeyUp(key("empty", Value::Null)), Now { mono: t0.mono + LONG_PRESS * 2, ..t0 });
     assert_eq!(out, vec![Effect::Send(Outgoing::ShowAlert("empty".into()))]);
+    // A short press on a Kubernetes key without an own link: no page to open.
+    let k8s = json!({"kind": "kubernetes", "url": "https://k3s.example.internal:6443", "name": "k3s"});
+    p.handle(Incoming::WillAppear(key("k8s", k8s)), t0);
+    let out = p.handle(Incoming::KeyUp(key("k8s", Value::Null)), t0);
+    assert_eq!(out, vec![Effect::Send(Outgoing::ShowAlert("k8s".into()))]);
 
     // Events of keys the plugin does not know change nothing.
     assert!(p.handle(Incoming::KeyDown(key("ghost", Value::Null)), t0).is_empty());
@@ -321,69 +350,71 @@ fn presses_links_and_duplicate_names() {
 }
 
 #[test]
-fn a_broken_configuration_and_its_repair() {
-    let good = Loaded { tiles: vec![tile(WidgetKind::Gatus, "Gatus", "https://gatus.example.internal")], error: None };
-    let mut p = Plugin::new(Lang::En, good.clone());
+fn a_key_set_up_wrong_and_its_repair() {
+    let mut p = Plugin::new(Lang::En, "U");
     let now = Now::current();
-    p.handle(Incoming::WillAppear(key("a", json!({"tile": "Gatus"}))), now);
-    // Broken: nothing is fetched and the key says so.
-    let out = p.set_tiles(Loaded { tiles: vec![], error: Some("TOML parse error".into()) }, now);
-    assert!(out.contains(&Effect::Plan(vec![])));
-    assert!(images(&out)[0].contains("broken"));
-    // The same error again is not logged twice.
-    let out = p.set_tiles(Loaded { tiles: vec![], error: Some("TOML parse error".into()) }, now);
-    assert!(!out.iter().any(|e| matches!(e, Effect::Send(Outgoing::Log(_)))));
-    assert!(images(&out).is_empty(), "nothing changed, nothing sent");
-    // Repaired: fetched again, the key loads.
-    let out = p.set_tiles(good, now);
+    // A token itself instead of a reference: nothing is fetched and the key says so.
+    let plain = json!({"kind": "gatus", "url": "https://gatus.example.internal", "token": "abc123"});
+    let out = p.handle(Incoming::WillAppear(key("a", plain.clone())), now);
+    assert!(plans(&out).is_empty());
+    assert!(images(&out)[0].contains(">invalid credential</text>"), "{:?}", images(&out));
+    assert!(!format!("{out:?}").contains("abc123"), "the value is never shown");
+    // The same settings again: nothing changed, nothing sent.
+    let out = p.handle(Incoming::DidReceiveSettings(key("a", plain)), now);
+    assert!(out.is_empty(), "{out:?}");
+    // Repaired: fetched, the key loads.
+    let fixed = json!({"kind": "gatus", "url": "https://gatus.example.internal", "token": "credman:my-gatus"});
+    let out = p.handle(Incoming::DidReceiveSettings(key("a", fixed)), now);
     assert!(out.iter().any(|e| matches!(e, Effect::Plan(q) if q.len() == 1)));
     assert!(images(&out)[0].contains(">…</text>"));
+    // Changed to another kind without an address: dropped from the plan.
+    let out = p.handle(Incoming::DidReceiveSettings(key("a", json!({"kind": "komodo"}))), now);
+    assert!(out.contains(&Effect::Plan(vec![])));
+    assert!(images(&out)[0].contains(">no address</text>"));
 }
 
 #[test]
-fn the_inspector_list_holds_names_only() {
-    let mut w = tile(WidgetKind::Kubernetes, "k3s", "https://k3s.example.internal:6443");
-    w.token = Some(SecretRef::parse("vault:apps/server/k3s/api-tessera#TOKEN").unwrap());
-    let mut p = Plugin::new(Lang::En, Loaded { tiles: vec![w], error: None });
+fn the_settings_page_learns_names_and_entries_never_values() {
+    let mut p = Plugin::new(Lang::En, "U");
+    let settings = json!({"kind": "kubernetes", "name": "k3s", "url": "https://k3s.example.internal:6443",
+        "token": "vault:apps/server/k3s/api-tessera#TOKEN"});
+    let out = p.handle(inspector(json!({"request": "check", "settings": settings})), Now::current());
+    let [Effect::Send(Outgoing::SendToPropertyInspector { action, context, payload })] = out.as_slice() else {
+        panic!("{out:?}")
+    };
+    assert_eq!((action.as_str(), context.as_str()), (ACTION, "a"));
+    let keys: Vec<&str> = payload.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys, ["entries", "field", "lang", "name", "problem"]);
+    assert_eq!(payload["name"], "k3s");
+    assert!(!payload.to_string().contains("example.internal"), "the address is not echoed: {payload}");
+    // A key set up wrong learns what is wrong, never the value it typed.
     let out = p.handle(
-        Incoming::SendToPlugin(tessera_streamdeck::protocol::InspectorEvent {
-            action: ACTION.into(),
-            context: "a".into(),
-            payload: json!({"request": "tiles"}),
-        }),
+        inspector(json!({"request": "check", "settings": {"kind": "argocd", "url": "https://a.example.internal",
+            "token": "s3cret-value"}})),
         Now::current(),
     );
     let text = format!("{out:?}");
-    assert!(!text.contains("example.internal") && !text.contains("vault:") && !text.contains("api-tessera"), "{text}");
+    assert!(text.contains("\"field\": String(\"token\")") && !text.contains("s3cret-value"), "{text}");
     // Other requests are ignored.
-    let out = p.handle(
-        Incoming::SendToPlugin(tessera_streamdeck::protocol::InspectorEvent {
-            action: ACTION.into(),
-            context: "a".into(),
-            payload: json!({"request": "secrets"}),
-        }),
-        Now::current(),
-    );
-    assert!(out.is_empty());
+    for request in [json!({"request": "secrets"}), json!({"request": "tiles"}), json!({"check": true}), json!("x")] {
+        assert!(p.handle(inspector(request.clone()), Now::current()).is_empty(), "{request}");
+    }
 }
 
 /// P17-M2: a key that goes out of view (another page, a folder) and comes back shows the tile's
 /// last answer at once instead of the loading image.
 #[test]
 fn returning_to_a_page_shows_the_last_answer() {
-    let mut p = Plugin::new(
-        Lang::En,
-        Loaded { tiles: vec![tile(WidgetKind::Gatus, "Gatus", "https://gatus.example.internal")], error: None },
-    );
+    let mut p = Plugin::new(Lang::En, "U");
     let now = Now::current();
-    p.handle(Incoming::WillAppear(key("a", json!({"tile": "Gatus"}))), now);
+    p.handle(Incoming::WillAppear(key("a", gatus())), now);
     let q = p.plan()[0].clone();
     let out = p.post(q, gatus_result(41, 42, vec!["nextcloud".into()]), now);
     assert!(images(&out)[0].contains(">41/42</text>"));
     // Open a folder and close it again a second later.
     p.handle(Incoming::WillDisappear(key("a", Value::Null)), now);
     let later = Now { mono: now.mono + Duration::from_secs(1), ..now };
-    let out = p.handle(Incoming::WillAppear(key("a", json!({"tile": "Gatus"}))), later);
+    let out = p.handle(Incoming::WillAppear(key("a", gatus())), later);
     let image = &images(&out)[0];
     assert!(
         image.contains(">41/42</text>"),
@@ -438,7 +469,7 @@ fn wait(cond: impl Fn() -> bool) {
 
 #[test]
 fn refresh_never_runs_two_requests_of_one_tile() {
-    let q = TileQuery::of(&tile(WidgetKind::Gatus, "Gatus", "https://gatus.example.internal")).unwrap();
+    let q = TileQuery::of(&setup::tile(&Settings::of(&gatus())).unwrap()).unwrap();
     let fetch =
         Arc::new(SlowGatus { calls: AtomicUsize::new(0), in_flight: AtomicUsize::new(0), most: AtomicUsize::new(0) });
     let sink = Arc::new(Count::default());
@@ -475,7 +506,7 @@ fn refresh_never_runs_two_requests_of_one_tile() {
 /// docs/streamdeck.md promises ("never two requests of the same tile at the same time").
 #[test]
 fn a_page_change_during_a_request_runs_no_second_one() {
-    let q = TileQuery::of(&tile(WidgetKind::Gatus, "Gatus", "https://gatus.example.internal")).unwrap();
+    let q = TileQuery::of(&setup::tile(&Settings::of(&gatus())).unwrap()).unwrap();
     let fetch =
         Arc::new(SlowGatus { calls: AtomicUsize::new(0), in_flight: AtomicUsize::new(0), most: AtomicUsize::new(0) });
     let thread = TileThread::spawn(
@@ -517,7 +548,7 @@ impl TileSink for Keep {
 /// at its usual turn; the long press asks at once, which the test uses to get the next answer.
 #[test]
 fn a_page_change_keeps_since_when_a_system_is_down() {
-    let q = TileQuery::of(&tile(WidgetKind::Gatus, "Gatus", "https://gatus.example.internal")).unwrap();
+    let q = TileQuery::of(&setup::tile(&Settings::of(&gatus())).unwrap()).unwrap();
     let sink = Arc::new(Keep::default());
     let thread = TileThread::spawn(
         "review",
@@ -540,7 +571,7 @@ fn a_page_change_keeps_since_when_a_system_is_down() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// tiles.rs: the app list for Castellan
+// known.rs and applist.rs: the app list for Castellan
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("tessera-streamdeck-behaviour-{}-{name}", std::process::id()));
@@ -549,104 +580,101 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// The tiles of the last `Publish` effect.
+fn published(effects: &[Effect]) -> Option<Vec<WallpaperWidget>> {
+    effects.iter().rev().find_map(|e| match e {
+        Effect::Publish(tiles) => Some(tiles.clone()),
+        _ => None,
+    })
+}
+
+fn global(settings: Value) -> Incoming {
+    Incoming::DidReceiveGlobalSettings(GlobalSettingsEvent { payload: KeyPayload { settings } })
+}
+
 #[test]
-fn app_list_has_every_offered_tile_is_written_on_change_only_and_kept_on_errors() {
+fn app_list_has_the_tiles_of_every_key_seen_and_is_written_on_change_only() {
     let dir = temp_dir("applist");
-    let user = dir.join("tessera.toml");
-    let list = dir.join("credentials").join("tessera-streamdeck.json");
-    let config =
-        TesseraConfig::with(Sources { machine_defaults: None, user: user.clone(), policy: None }, Some(list.clone()));
-    std::fs::write(
-        &user,
-        r#"
-[wallpaper]
-enabled = false
-
-[[wallpaper.widgets]]
-kind = "argocd"
-url = "https://argocd.example.internal"
-enabled = false
-
-[[wallpaper.widgets]]
-kind = "backup-ui"
-url = "https://backup.example.internal"
-
-[[wallpaper.widgets]]
-kind = "kubernetes"
-name = "k3s"
-url = "https://k3s.example.internal:6443"
-token = "vault:apps/server/team/api-tessera#TOKEN"
-
-[[wallpaper.widgets]]
-kind = "kubernetes"
-name = "k3s-b"
-url = "https://k3s-b.example.internal:6443"
-token = "vault:apps/server/Team/api-tessera#TOKEN"
-
-[[wallpaper.widgets]]
-kind = "glances"
-url = "http://docker.example.internal:61208"
-token = "credman:my-own-entry"
-"#,
-    )
-    .unwrap();
-    let loaded = config.load();
-    assert_eq!(loaded.error, None);
-    assert_eq!(loaded.tiles.len(), 5, "every status tile, enabled or not, wallpaper on or off");
-    config.publish(&loaded, false);
-    let bytes = std::fs::read(&list).unwrap();
+    let path = dir.join("credentials").join("tessera-streamdeck.json");
+    let list = CastellanList::at(path.clone());
+    let mut p = Plugin::new(Lang::En, "U");
+    let now = Now::current();
+    // Keys on the open page, before the stored tiles arrive: nothing is stored or published yet.
+    let keys = [
+        json!({"kind": "backup-ui", "url": "https://backup.example.internal", "column": 2, "link": "https://x.example.internal"}),
+        json!({"kind": "kubernetes", "name": "k3s", "url": "https://k3s.example.internal:6443",
+            "token": "vault:apps/server/team/api-tessera#TOKEN"}),
+        json!({"kind": "kubernetes", "name": "k3s-b", "url": "https://k3s-b.example.internal:6443",
+            "token": "vault:apps/server/Team/api-tessera#TOKEN"}),
+        json!({"kind": "glances", "url": "http://docker.example.internal:61208", "token": "credman:my-own-entry"}),
+        json!({"kind": "gatus", "url": "https://gatus.example.internal", "token": "plain-value"}),
+    ];
+    for (i, settings) in keys.iter().enumerate() {
+        let out = p.handle(Incoming::WillAppear(key(&format!("k{i}"), settings.clone())), now);
+        assert!(published(&out).is_none(), "nothing published before the stored tiles are read");
+        assert!(!out.iter().any(|e| matches!(e, Effect::Send(Outgoing::SetGlobalSettings { .. }))));
+    }
+    // The stored tiles arrive with a key of a page that is not open (Argo CD).
+    let stored = json!({"tiles": [{"tile": {"kind": "argocd", "url": "https://argocd.example.internal"}, "seen": "2026-01-01"}]});
+    let out = p.handle(global(stored), now);
+    let Some(Effect::Send(Outgoing::SetGlobalSettings { uuid, settings })) =
+        out.iter().find(|e| matches!(e, Effect::Send(Outgoing::SetGlobalSettings { .. })))
+    else {
+        panic!("{out:?}")
+    };
+    assert_eq!(uuid, "U");
+    let text = settings.to_string();
+    assert!(
+        !text.contains("plain-value") && !text.contains("column") && !text.contains("x.example.internal"),
+        "{text}"
+    );
+    let tiles = published(&out).unwrap();
+    let mut kinds: Vec<WidgetKind> = tiles.iter().map(|t| t.kind).collect();
+    kinds.sort_by_key(|k| format!("{k:?}"));
+    assert_eq!(
+        kinds,
+        [WidgetKind::BackupUi, WidgetKind::Glances, WidgetKind::Kubernetes, WidgetKind::Kubernetes],
+        "Argo CD of 2026-01-01 is older than a month and forgotten; the key set up wrong is left out"
+    );
+    list.publish(&tiles, false);
+    let bytes = std::fs::read(&path).unwrap();
     let parsed = parse_app_list(&bytes).unwrap();
     assert_eq!((parsed.app.as_str(), parsed.display_name.as_str()), ("tessera-streamdeck", "Tessera Stream Deck"));
     let targets: Vec<&str> = parsed.credentials.iter().map(|e| e.target.as_str()).collect();
     assert_eq!(
         targets,
-        [
-            "apps/server/argocd/api-tessera/TOKEN",
-            "apps/server/backup-ui/api-tessera/PASSWORD",
-            "apps/server/backup-ui/api-tessera/USERNAME",
-        ],
+        ["apps/server/backup-ui/api-tessera/PASSWORD", "apps/server/backup-ui/api-tessera/USERNAME"],
         "conflicting case pair, credman: name and the update token left out"
     );
-    let text = String::from_utf8(bytes.clone()).unwrap();
-    assert!(!text.contains("example.internal"), "no addresses in the list");
+    assert!(!String::from_utf8(bytes).unwrap().contains("example.internal"), "no addresses in the list");
 
     // Unchanged content: the file is not touched (same modification time).
-    let modified = std::fs::metadata(&list).unwrap().modified().unwrap();
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
     std::thread::sleep(Duration::from_millis(50));
-    config.publish(&config.load(), false);
-    assert_eq!(std::fs::metadata(&list).unwrap().modified().unwrap(), modified);
+    list.publish(&tiles, false);
+    assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), modified);
 
-    // A broken file: the list stays as it is, and the stamp changes.
-    let before = config.stamp();
-    std::fs::write(&user, "[[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"https://gatus.example.internal\n").unwrap();
-    assert_ne!(config.stamp(), before);
-    let broken = config.load();
-    assert!(broken.error.is_some());
-    config.publish(&broken, false);
-    assert_eq!(std::fs::read(&list).unwrap(), bytes);
+    // A key set up anew today: stored and published at once.
+    let out = p.handle(Incoming::DidReceiveSettings(key("k4", gatus())), now);
+    assert!(out.iter().any(|e| matches!(e, Effect::Send(Outgoing::SetGlobalSettings { .. }))));
+    assert_eq!(published(&out).unwrap().len(), 5);
+    // The same again: nothing stored.
+    let out = p.handle(Incoming::DidReceiveSettings(key("k4", gatus())), now);
+    assert!(published(&out).is_none());
 
-    // No user file at all (Tessera never set up): no error, no tiles, an empty list.
-    std::fs::remove_file(&user).unwrap();
-    let none = config.load();
-    assert_eq!((none.error.as_deref(), none.tiles.len()), (None, 0));
-    config.publish(&none, false);
-    assert!(parse_app_list(&std::fs::read(&list).unwrap()).unwrap().credentials.is_empty());
+    // No tiles at all: an empty list.
+    list.publish(&[], false);
+    assert!(parse_app_list(&std::fs::read(&path).unwrap()).unwrap().credentials.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------------------------------------
 // run.rs: the connection
 
-struct Fixed(Loaded);
+struct NoList;
 
-impl TileSource for Fixed {
-    fn load(&self) -> Loaded {
-        self.0.clone()
-    }
-    fn stamp(&self) -> Vec<Option<(SystemTime, u64)>> {
-        vec![None]
-    }
-    fn publish(&self, _: &Loaded, _: bool) {}
+impl AppList for NoList {
+    fn publish(&self, _: &[WallpaperWidget], _: bool) {}
 }
 
 struct InstantGatus;
@@ -662,9 +690,7 @@ fn start_plugin(listener: &TcpListener) -> std::thread::JoinHandle<Result<(), St
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         let launch = Launch { port, uuid: "U".into(), register_event: "registerPlugin".into() };
-        let source =
-            Fixed(Loaded { tiles: vec![tile(WidgetKind::Gatus, "Gatus", "https://g.example.internal")], error: None });
-        run(&launch, Arc::new(InstantGatus), Arc::new(AnySecret), &source, Lang::En)
+        run(&launch, Arc::new(InstantGatus), Arc::new(AnySecret), &NoList, Lang::En)
     })
 }
 
@@ -689,6 +715,11 @@ fn the_loop_survives_noise_answers_pings_is_quiet_when_idle_and_ends_when_droppe
     let mut ws = tungstenite::accept(stream.try_clone().unwrap()).unwrap();
     let Some(Message::Text(t)) = next(&mut ws) else { panic!("no registration") };
     assert_eq!(serde_json::from_str::<Value>(t.as_str()).unwrap(), json!({"event": "registerPlugin", "uuid": "U"}));
+    let Some(Message::Text(t)) = next(&mut ws) else { panic!("no request for the global settings") };
+    assert_eq!(
+        serde_json::from_str::<Value>(t.as_str()).unwrap(),
+        json!({"event": "getGlobalSettings", "context": "U"})
+    );
 
     // Idle (no key): nothing is sent for a second.
     let start = Instant::now();
@@ -711,7 +742,7 @@ fn the_loop_survives_noise_answers_pings_is_quiet_when_idle_and_ends_when_droppe
 
     // A key still works afterwards.
     let appear = json!({"event": "willAppear", "action": ACTION, "context": "k", "device": "d",
-        "payload": {"settings": {"tile": "Gatus"}}});
+        "payload": {"settings": gatus_at("https://g.example.internal")}});
     ws.send(Message::text(appear.to_string())).unwrap();
     let mut images = 0;
     let start = Instant::now();

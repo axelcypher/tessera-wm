@@ -1,10 +1,11 @@
 //! The connection to the Stream Deck application and the plugin's loop.
 //!
 //! The plugin connects to `ws://127.0.0.1:<port>` (the port from the command line) and registers.
-//! A thread of its own reads the socket (blocking, without a timeout) and hands the bytes over a
-//! channel; the loop waits on that channel, on the results of the source and on the next check
-//! of the configuration ([`CONFIG_CHECK`]) or redraw for the clock ([`TICK`]), whichever comes
-//! first, and feeds the bytes to the WebSocket, which reads them without waiting ([`Pipe`]). So
+//! Right after that it asks for the plugin's global settings (the tiles seen on keys,
+//! [`crate::known`]). A thread of its own reads the socket (blocking, without a timeout) and
+//! hands the bytes over a channel; the loop waits on that channel, on the results of the source
+//! and on the next redraw for the clock ([`TICK`]), whichever comes first, and feeds the bytes to
+//! the WebSocket, which reads them without waiting ([`Pipe`]). So
 //! the plugin sleeps while nothing happens, and no read is ever cut off by a timeout. Messages
 //! are written to the socket directly. The loop ends when the Stream Deck application closes the
 //! connection (it quits or stops the plugin); the application starts the plugin again when
@@ -21,13 +22,11 @@ use tessera_homelab::{Fetch, Lang, Secrets, TileQuery, TileResult, TileSink, Til
 use tungstenite::handshake::HandshakeError;
 use tungstenite::{Message, WebSocket};
 
+use crate::applist::AppList;
 use crate::args::Launch;
 use crate::plugin::{Effect, Now, Plugin};
 use crate::protocol::{Incoming, Outgoing};
-use crate::tiles::TileSource;
 
-/// How often the configuration files are checked for changes.
-pub const CONFIG_CHECK: Duration = Duration::from_secs(3);
 /// How often the keys are redrawn for texts that change with the time ("since 12 min").
 pub const TICK: Duration = Duration::from_secs(15);
 /// The longest wait for the connection to the Stream Deck application, for its handshake and
@@ -101,8 +100,8 @@ impl Drop for Pipe {
 }
 
 /// Connects to the Stream Deck application of `launch` and serves the keys until it closes the
-/// connection. Tiles are read from `source` and fetched with `fetch` and `secrets`; `lang` is the
-/// language of the plugin's own messages.
+/// connection. The tiles set up on the keys are fetched with `fetch` and `secrets`; their
+/// credential entries go to `app_list`; `lang` is the language of the plugin's own messages.
 ///
 /// # Errors
 ///
@@ -111,38 +110,44 @@ pub fn run(
     launch: &Launch,
     fetch: Arc<dyn Fetch>,
     secrets: Arc<dyn Secrets>,
-    source: &dyn TileSource,
+    app_list: &dyn AppList,
     lang: Lang,
 ) -> Result<(), String> {
     let (mut socket, bytes) = connect(launch.port)?;
+    tracing::info!(port = launch.port, "connected to the Stream Deck application");
     send(&mut socket, &Outgoing::Register { event: launch.register_event.clone(), uuid: launch.uuid.clone() })?;
+    tracing::info!(event = %launch.register_event, "registered; waiting for the keys");
+    let mut heard = false;
 
     let (tx, results) = crossbeam_channel::unbounded();
-    let source_thread = TileThread::spawn("streamdeck", fetch, secrets, Arc::new(Sink(tx)), Vec::new(), false)
+    let source = TileThread::spawn("streamdeck", fetch, secrets, Arc::new(Sink(tx)), Vec::new(), false)
         .map_err(|e| format!("cannot start the tile source: {e}"))?;
-    let german = lang == Lang::De;
-    let mut stamp = source.stamp();
-    let loaded = source.load();
-    if let Some(e) = &loaded.error {
-        tracing::warn!("Tessera configuration: {e}");
-        send(&mut socket, &Outgoing::Log(format!("Tessera configuration: {e}")))?;
-    }
-    source.publish(&loaded, german);
-    let mut plugin = Plugin::new(lang, loaded);
-    let (mut next_check, mut next_tick) = (Instant::now() + CONFIG_CHECK, Instant::now() + TICK);
+    let out = Out { source: &source, app_list, german: lang == Lang::De };
+    let mut plugin = Plugin::new(lang, &launch.uuid);
+    out.apply(&mut socket, plugin.start())?;
+    let mut next_tick = Instant::now() + TICK;
 
     loop {
         // Messages that are already complete are handled first; then the loop sleeps.
         loop {
             match socket.read() {
                 Ok(Message::Text(text)) => match Incoming::parse(text.as_str()) {
-                    Some(event) => apply(&mut socket, &source_thread, plugin.handle(event, Now::current()))?,
+                    Some(event) => {
+                        log_event(&event, &mut heard);
+                        out.apply(&mut socket, plugin.handle(event, Now::current()))?;
+                    }
                     None => tracing::debug!("a message that is not an event ({} bytes)", text.len()),
                 },
-                Ok(Message::Close(_)) => return Ok(()),
+                Ok(Message::Close(_)) => {
+                    tracing::info!("the Stream Deck application closed the connection");
+                    return Ok(());
+                }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => return Ok(()),
+                Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
+                    tracing::info!("the connection to the Stream Deck application ended");
+                    return Ok(());
+                }
                 Err(tungstenite::Error::Protocol(tungstenite::error::ProtocolError::ResetWithoutClosingHandshake)) => {
                     tracing::info!("the Stream Deck application ended the connection without closing it");
                     return Ok(());
@@ -150,34 +155,19 @@ pub fn run(
                 Err(e) => return Err(format!("connection to the Stream Deck application: {e}")),
             }
         }
-        let wake = next_check.min(next_tick);
         select! {
             recv(bytes) -> chunk => socket.get_mut().take(chunk.unwrap_or(None)),
             recv(results) -> result => {
                 if let Ok((query, result)) = result {
-                    apply(&mut socket, &source_thread, plugin.post(query, result, Now::current()))?;
+                    out.apply(&mut socket, plugin.post(query, result, Now::current()))?;
                 }
             }
-            default(wake.saturating_duration_since(Instant::now())) => {}
+            default(next_tick.saturating_duration_since(Instant::now())) => {}
         }
         let now = Instant::now();
-        if now >= next_check {
-            next_check = now + CONFIG_CHECK;
-            let current = source.stamp();
-            if current != stamp {
-                stamp = current;
-                tracing::info!("the configuration changed");
-                let loaded = source.load();
-                if let Some(e) = &loaded.error {
-                    tracing::warn!("Tessera configuration: {e}");
-                }
-                source.publish(&loaded, german);
-                apply(&mut socket, &source_thread, plugin.set_tiles(loaded, Now::current()))?;
-            }
-        }
         if now >= next_tick {
             next_tick = now + TICK;
-            apply(&mut socket, &source_thread, plugin.tick(Now::current()))?;
+            out.apply(&mut socket, plugin.tick(Now::current()))?;
         }
     }
 }
@@ -239,15 +229,48 @@ fn spawn_reader(mut socket: TcpStream) -> io::Result<Receiver<Chunk>> {
     Ok(rx)
 }
 
-fn apply(socket: &mut WebSocket<Pipe>, source: &TileThread, effects: Vec<Effect>) -> Result<(), String> {
-    for effect in effects {
-        match effect {
-            Effect::Send(message) => send(socket, &message)?,
-            Effect::Plan(queries) => source.plan(queries),
-            Effect::Refresh(query) => source.refresh(*query),
-        }
+/// Logs the first event of the Stream Deck application (a plugin that never hears from it shows
+/// in the log by its missing line), the keys coming and going and every request of a settings
+/// page; the other events only at debug level.
+fn log_event(event: &Incoming, heard: &mut bool) {
+    if !*heard {
+        *heard = true;
+        tracing::info!(event = event.name(), "first event of the Stream Deck application");
     }
-    Ok(())
+    match event {
+        Incoming::SendToPlugin(e) => {
+            let request = e.payload.get("request").and_then(serde_json::Value::as_str).unwrap_or("?");
+            tracing::info!(request = %clip_for_log(request), "the settings page of a key asked");
+        }
+        Incoming::WillAppear(_) | Incoming::WillDisappear(_) => tracing::info!("{}", event.name()),
+        _ => tracing::debug!("{}", event.name()),
+    }
+}
+
+/// At most 40 characters of a text from outside, for the log.
+fn clip_for_log(text: &str) -> &str {
+    text.char_indices().nth(40).map_or(text, |(at, _)| &text[..at])
+}
+
+/// Where the effects of the plugin go besides the socket.
+struct Out<'a> {
+    source: &'a TileThread,
+    app_list: &'a dyn AppList,
+    german: bool,
+}
+
+impl Out<'_> {
+    fn apply(&self, socket: &mut WebSocket<Pipe>, effects: Vec<Effect>) -> Result<(), String> {
+        for effect in effects {
+            match effect {
+                Effect::Send(message) => send(socket, &message)?,
+                Effect::Plan(queries) => self.source.plan(queries),
+                Effect::Refresh(query) => self.source.refresh(*query),
+                Effect::Publish(tiles) => self.app_list.publish(&tiles, self.german),
+            }
+        }
+        Ok(())
+    }
 }
 
 fn send(socket: &mut WebSocket<Pipe>, message: &Outgoing) -> Result<(), String> {
@@ -261,16 +284,14 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::SystemTime;
 
     use serde_json::{Value, json};
     use tessera_config::secret::SecretRef;
-    use tessera_config::widget::{TileLanguage, WallpaperWidget, WidgetKind};
+    use tessera_config::widget::{WallpaperWidget, WidgetKind};
     use tessera_homelab::SecretError;
     use tessera_homelab::fetch::{FetchError, HttpRequest, HttpResponse};
 
     use super::*;
-    use crate::tiles::Loaded;
 
     /// Gatus with one endpoint up and one down.
     struct FakeGatus(AtomicUsize);
@@ -295,32 +316,16 @@ mod tests {
         }
     }
 
-    /// The tiles, and how many tiles were published to the app list.
-    struct FixedSource(Mutex<Loaded>, Mutex<usize>);
+    /// The kinds of the tiles published last, and how often the list was published.
+    #[derive(Default)]
+    struct Recorded(Mutex<(Vec<WidgetKind>, usize)>);
 
-    impl TileSource for FixedSource {
-        fn load(&self) -> Loaded {
-            self.0.lock().unwrap().clone()
+    impl AppList for Recorded {
+        fn publish(&self, tiles: &[WallpaperWidget], _: bool) {
+            let mut r = self.0.lock().unwrap();
+            r.0 = tiles.iter().map(|t| t.kind).collect();
+            r.1 += 1;
         }
-
-        fn stamp(&self) -> Vec<Option<(SystemTime, u64)>> {
-            vec![None]
-        }
-
-        fn publish(&self, loaded: &Loaded, _: bool) {
-            *self.1.lock().unwrap() += loaded.tiles.len();
-        }
-    }
-
-    fn source() -> FixedSource {
-        let gatus = WallpaperWidget {
-            kind: WidgetKind::Gatus,
-            name: "Gatus".into(),
-            url: "https://gatus.example.internal".into(),
-            language: TileLanguage::En,
-            ..WallpaperWidget::default()
-        };
-        FixedSource(Mutex::new(Loaded { tiles: vec![gatus], error: None }), Mutex::new(0))
     }
 
     fn read_json(ws: &mut WebSocket<TcpStream>) -> Value {
@@ -365,28 +370,37 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let fetch = Arc::new(FakeGatus(AtomicUsize::new(0)));
         let plugin_fetch = Arc::clone(&fetch);
-        let tiles = Arc::new(source());
-        let plugin_tiles = Arc::clone(&tiles);
+        let list = Arc::new(Recorded::default());
+        let plugin_list = Arc::clone(&list);
         let plugin = std::thread::spawn(move || {
             let launch = Launch { port, uuid: "PLUGIN".into(), register_event: "registerPlugin".into() };
-            run(&launch, plugin_fetch, Arc::new(AnySecret), &*plugin_tiles, Lang::En)
+            run(&launch, plugin_fetch, Arc::new(AnySecret), &*plugin_list, Lang::En)
         });
         let (stream, _) = listener.accept().unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let mut ws = tungstenite::accept(stream).unwrap();
         assert_eq!(read_json(&mut ws), json!({"event": "registerPlugin", "uuid": "PLUGIN"}));
+        assert_eq!(read_json(&mut ws), json!({"event": "getGlobalSettings", "context": "PLUGIN"}));
 
+        let settings = json!({"kind": "gatus", "url": "https://gatus.example.internal", "language": "en"});
         let appear = json!({"event": "willAppear", "action": "io.github.axelcypher.tessera.tile", "context": "k1",
-            "device": "d", "payload": {"settings": {"tile": "Gatus"}, "coordinates": {"column": 0, "row": 0}}});
+            "device": "d", "payload": {"settings": settings, "coordinates": {"column": 0, "row": 0}}});
         ws.send(Message::text(appear.to_string())).unwrap();
         let first = read_until(&mut ws, |v| v["event"] == "setImage");
         assert_eq!(first["context"], "k1");
         let drawn = read_until(&mut ws, |v| v["event"] == "setImage" && image_text(v).contains(">1/2</text>"));
         assert!(image_text(&drawn).contains(">nextcloud</text>"));
 
+        // The stored tiles arrive: the key's tile is added, stored and published.
+        let global = json!({"event": "didReceiveGlobalSettings", "payload": {"settings": {}}});
+        ws.send(Message::text(global.to_string())).unwrap();
+        let stored = read_until(&mut ws, |v| v["event"] == "setGlobalSettings");
+        assert_eq!(stored["context"], "PLUGIN");
+        assert_eq!(stored["payload"]["tiles"][0]["tile"]["kind"], "gatus");
+
         // A long press fetches again and confirms with the check mark.
         let press = |event: &str| {
-            json!({"event": event, "action": "io.github.axelcypher.tessera.tile", "context": "k1", "payload": {"settings": {"tile": "Gatus"}}})
+            json!({"event": event, "action": "io.github.axelcypher.tessera.tile", "context": "k1", "payload": {"settings": settings}})
                 .to_string()
         };
         ws.send(Message::text(press("keyDown"))).unwrap();
@@ -403,7 +417,7 @@ mod tests {
         // Drain until the close handshake completes.
         while ws.read().is_ok() {}
         assert_eq!(plugin.join().unwrap(), Ok(()));
-        assert_eq!(*tiles.1.lock().unwrap(), 1, "the app list was kept with the one tile");
+        assert_eq!(*list.0.lock().unwrap(), (vec![WidgetKind::Gatus], 1), "the app list names the key's tile");
     }
 
     #[test]
@@ -413,7 +427,8 @@ mod tests {
             listener.local_addr().unwrap().port()
         };
         let launch = Launch { port, uuid: "u".into(), register_event: "registerPlugin".into() };
-        let result = run(&launch, Arc::new(FakeGatus(AtomicUsize::new(0))), Arc::new(AnySecret), &source(), Lang::En);
+        let result =
+            run(&launch, Arc::new(FakeGatus(AtomicUsize::new(0))), Arc::new(AnySecret), &Recorded::default(), Lang::En);
         assert!(result.unwrap_err().starts_with("cannot connect to the Stream Deck application"));
     }
 }

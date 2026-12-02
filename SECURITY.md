@@ -38,9 +38,13 @@ reads is written to its app list for Castellan, `%LOCALAPPDATA%\Latinum\credenti
 ([docs/wallpapers.md](docs/wallpapers.md#widgets-homelab-status-tiles)).
 
 The [Stream Deck plugin](docs/streamdeck.md) (`tessera-streamdeck.exe`) is a second program that
-reads the same entries the same way, for every status tile it offers, and keeps its own app list,
-`%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json` (app `tessera-streamdeck`, without
-the update token). What follows holds for both lists.
+reads entries the same way, for the tiles set up on its keys (it reads nothing of Tessera), and
+keeps its own app list, `%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json` (app
+`tessera-streamdeck`, without the update token). The settings of its keys and the tiles it
+remembers in its global settings (for keys of pages that are not open) are stored by the Stream
+Deck application and hold only references (`credman:`, `env:`, `vault:`) and user names: a value
+typed into a credential field is refused and never stored by the plugin. What follows holds for
+both lists.
 
 The app list is a request, not a permission. Anyone who can change it already runs as the same
 user, and can read that user's Credential Manager and `%LOCALAPPDATA%` directly: the list gives

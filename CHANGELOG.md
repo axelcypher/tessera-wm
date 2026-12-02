@@ -89,14 +89,16 @@ such as `-rc.1`.
   front with `border.colors.front` (Windows 11 system border). No extra windows, timers or blur
   ([docs/configuration.md](docs/configuration.md#transparency)).
 * Stream Deck plugin (`Tessera-StreamDeck-<version>-windows-x64.streamDeckPlugin`, installed by
-  double-click): the homelab status tiles of `tessera.toml` on Stream Deck keys, one tile per key
-  with its first two rows (or the second column), its colours, icon and name. A short press opens
-  the system, a long press asks it again at once. The plugin asks the systems itself, only for
-  visible keys and once per `refresh`, and reads the credentials like Tessera from the Windows
-  Credential Manager; Tessera does not have to run. Tiles with `enabled = false` are offered
-  too, and the plugin keeps its own app list for Castellan
+  double-click): homelab status tiles of Tessera's kinds on Stream Deck keys, one tile per key
+  with its first two rows (or the second column), its colours, icon and name. It stands on its
+  own: each key is set up in the Stream Deck application (kind, address, name, column, own link,
+  credential references, details), and nothing of Tessera is read or needed. A short press opens
+  the system, a long press asks it again at once. The plugin asks the systems itself with the
+  code of Tessera's tiles, only for visible keys, and reads the credentials like Tessera from the
+  Windows Credential Manager; the settings page shows what is missing or wrong and which entries
+  Castellan fills. The plugin keeps its own app list for Castellan
   (`%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json`) with the entries of every tile
-  it offers ([docs/streamdeck.md](docs/streamdeck.md)).
+  it has seen on a key in the last 30 days ([docs/streamdeck.md](docs/streamdeck.md)).
 
 ### Changed
 
