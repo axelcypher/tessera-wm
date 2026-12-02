@@ -268,7 +268,7 @@ your file.
 | Page | What it edits |
 |---|---|
 | **General** (Windows) | A switch tile **Focus follows the mouse**, then tiles for the groups of `[general]`, each a subpage: *Focus and mouse* (mouse follows focus, following windows that activate themselves, switching back with the same workspace key), *New windows* (tile or stack, position, monitor), *Floating windows*, *Moving, resizing and hiding*; **More options**: the space kept free on every monitor, the delay for slow-starting applications, window commands while a dialog has the focus, and settings newer than the page. The default workspace names are on **Monitors** (a link leads there). |
-| **Layout & gaps** (Windows) | The default layout as a quick choice (**BSP**, **Columns**, **Rows**, **Scrolling**; every other layout, also the custom ones, in the list below the tiles), then tiles: *Gaps* (around each window, at the monitor edges, smart gaps, scaling with the monitor), *Layout cycle*, *Scrolling layout*, *Scratchpad* (its size), and the link **Edit custom layouts** to the custom layouts (`[layouts.<name>]`: a choice of *Columns* or *Rows*, then the list of columns with their width or of rows with their height). |
+| **Layout & gaps** (Windows) | The default layout as a quick choice (**BSP**, **Columns**, **Rows**, **Scrolling**; every other layout, also the custom ones, in the list below the tiles), then tiles: *Gaps* (around each window, at the monitor edges, smart gaps, scaling with the monitor), *Layout cycle*, *Scrolling layout*, *Scratchpad* (its size, the monitor it is pinned to, always on top, hiding when it loses the focus; the tile names what is set), and the link **Edit custom layouts** to the custom layouts (`[layouts.<name>]`: a choice of *Columns* or *Rows*, then the list of columns with their width or of rows with their height). |
 | **Monitors** (Windows) | The monitors connected right now (from the running Tessera: index, name, device id, resolution, scaling, workspaces) in a card, then the tile *Default workspaces* (the names for monitors without an entry) and a tile per `[[monitors]]` entry with how it is matched, its number of workspaces and which connected monitor it is now. An entry's subpage has its name and work area offset, how it is matched (pick a connected monitor to match it by device id; *Now:* says which connected monitor the entry is for with the values shown, assigned like Tessera does), and the table of workspaces (name, layout — the built-in and the custom layouts, *not set* for the default —, tiling, paddings; layout rules and mirroring below); its ⋯ menu moves or removes the entry. **Add monitor** and **Add the connected monitors** (one entry per connected monitor; monitors of the same model get distinct names, `dell-u2720q`, `dell-u2720q-2`) are on the page. |
 | **App rules** (Windows) | The fixed places of applications (`[[rules]]`): the list of apps and groups on the left, the selected one on the right with *What happens with its windows* as a quick choice (the list and the app scroll on their own, each down to the bottom of the window); the community rules (`[community_rules]`) on a subpage opened by the tile below the list. See [Rules](#rules). |
 | **Hotkeys** (Windows) | A switch tile for the built-in hotkeys, tiles for the key bindings, the application-specific bindings and one per binding mode, each a subpage; see [Hotkeys](#hotkeys). |
@@ -550,8 +550,8 @@ many open windows it matches. Then the essentials:
   stack group for Tile and Tessera decides; Ignore shows nothing else. A key that is set but has
   no effect with the behaviour is listed with the reason (for example *no effect with Float*) and
   a **Remove** button.
-* **More options** (collapsed; its title says how many are set): title bar, focus border,
-  transparency when unfocused, **Also take windows Tessera normally skips** (`action =
+* **More options** (collapsed; its title says how many are set): **Always on top**
+  (`always_on_top`: on, off or not set), title bar, focus border, transparency when unfocused, **Also take windows Tessera normally skips** (`action =
   "manage"`; for Float only with a fixed position and size or On every workspace), the
   compatibility options, the app's own extra conditions (class, title, path) and, with window
   variants, whether all matching variants apply in order or only the first (`windows_match`).
@@ -584,8 +584,8 @@ executables of the open windows and of the listed apps and starts `{ name = "New
 or remove it, and *Conditions* under a fold for its class, title and path, which makes the plain
 executable a table; it is a plain string again once only the executable is left), **➕ Add app**
 (from the open windows or the list, or empty), the live check and then the same editor as an app:
-behaviour, where they go, more options and window variants. A group without apps is shown as an
-error.
+behaviour, where they go, more options (with **Always on top** for the windows of all its apps)
+and window variants. A group without apps is shown as an error.
 
 An app's own rule wins over its groups wherever it stands; its page says *Also in group Chat —
 its own rule wins* with **Show group**. Its **⋯** menu has **Add to group…** (it appends the

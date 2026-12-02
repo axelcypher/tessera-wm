@@ -36,6 +36,13 @@ such as `-rc.1`.
   runs without the user file.
 * `[[wallpaper.widgets]]`: at most 32 widgets instead of 16. Going back to 0.5.0 with more than
   16: 0.5.0 refuses the list and runs without the user file.
+* `[[rules]]` and `[[rules.windows]]`: new key `always_on_top` (`true` or `false`), also in app
+  groups. Going back to 0.5.0 with `always_on_top` in the user file: 0.5.0 does not know the key
+  and runs without the user file.
+* `[scratchpad]`: new keys `monitor` (index or monitor name; not set: the focused monitor, as
+  before), `always_on_top` (default `false`) and `hide_on_focus_loss` (default `false`). Going
+  back to 0.5.0 with one of them in the user file: 0.5.0 does not know the key and runs without
+  the user file.
 
 ### Added
 
@@ -78,7 +85,17 @@ such as `-rc.1`.
   as tall as the tallest one, so their names line up. In the settings
   app: Wallpaper → Widgets, with a preview of example figures
   ([docs/wallpapers.md](docs/wallpapers.md#widgets-homelab-status-tiles)).
-
+* Rules: `always_on_top = true` keeps a window above all others, `always_on_top = false` takes
+  that away from a window whose application puts itself on top; without the key nothing changes.
+  Tessera gives the window its own state back when it releases it, when it stops and, after a
+  crash, at the next start. The key works in rules, window variants and app groups. In the
+  settings app: **App rules** → **More options** → **Always on top**
+  ([docs/configuration.md](docs/configuration.md#always-on-top)).
+* Scratchpad: `scratchpad.monitor` pins the scratchpad window to a monitor,
+  `scratchpad.always_on_top = true` keeps the windows of the scratchpad above all others, and
+  `scratchpad.hide_on_focus_loss = true` hides the shown scratchpad window as soon as another
+  window gets the focus (its own dialogs and popups keep it shown). In the settings app: **Layout & gaps** → **Scratchpad**
+  ([docs/configuration.md](docs/configuration.md#scratchpad)).
 * Lyrics widget on the wallpaper: with `last_word = "break-off"` (in the settings app: **Last
   word**, *breaks off and falls away*) the last word of every line breaks off once it has been
   sung, tips over at the corner where it joined the line and falls away while the rest of the

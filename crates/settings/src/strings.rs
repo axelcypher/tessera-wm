@@ -176,6 +176,10 @@ pub const EDIT_AS_TOML: &str = "Edit as TOML";
 pub const STACK_GROUP: &str = "Stack group";
 pub const STACK_GROUP_HELP: &str = "Tiled windows of the same group share one stack on a workspace: a new window joins the \
                                     stack of the group instead of getting a tile of its own.";
+// App rules: always on top.
+pub const ALWAYS_ON_TOP: &str = "Always on top";
+pub const ALWAYS_ON_TOP_HELP: &str = "On keeps the window above all others while Tessera manages it; off takes that away, also \
+                                      when the app puts itself on top (dialogs follow their window). Not set: up to the app.";
 // App rules: conditions.
 pub const ADD_CONDITION_HINT: &str = "Another condition on the same property; all of them must match";
 // App rules: app groups.
@@ -450,6 +454,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
         "The window goes to the scratchpad when it opens; toggle-scratchpad shows it (with the geometry, if set).",
     ),
     ("rules[].titlebar", "Title bar", "Off removes the title bar while Tessera manages the window."),
+    ("rules[].always_on_top", ALWAYS_ON_TOP, ALWAYS_ON_TOP_HELP),
     ("rules[].border", "Focus border", "Draw a focus border around this window."),
     ("rules[].transparency", "Transparent when unfocused", "Allow the transparency of unfocused windows for it."),
     ("rules[].options", "Compatibility options", "For applications with unusual windows, e.g. ones that start slowly."),
@@ -460,6 +465,17 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ),
     ("scratchpad.width", "Width", "In pixels or percent of the work area's width (px / % next to it)."),
     ("scratchpad.height", "Height", "In pixels or percent of the work area's height (px / % next to it)."),
+    ("scratchpad.monitor", "Monitor", "The monitor the scratchpad window is shown on. Not set: the focused monitor."),
+    (
+        "scratchpad.always_on_top",
+        ALWAYS_ON_TOP,
+        "Keeps the windows of the scratchpad above all others. An app rule's \"Always on top\" wins.",
+    ),
+    (
+        "scratchpad.hide_on_focus_loss",
+        "Hide when it loses the focus",
+        "Hides the scratchpad window as soon as another window gets the focus (its own dialogs and popups do not count); toggle-scratchpad shows it again.",
+    ),
     ("rules[].geometry.width", "Width", "In pixels or percent of the work area's width (px / % next to it)."),
     ("rules[].geometry.height", "Height", "In pixels or percent of the work area's height (px / % next to it)."),
     (
@@ -482,6 +498,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("rules[].windows[].sticky", "On every workspace", "The window floats and stays visible on all workspaces."),
     ("rules[].windows[].scratchpad", "Send to the scratchpad", "The window goes to the scratchpad when it opens."),
     ("rules[].windows[].titlebar", "Title bar", "Off removes the title bar while Tessera manages the window."),
+    ("rules[].windows[].always_on_top", ALWAYS_ON_TOP, ALWAYS_ON_TOP_HELP),
     ("rules[].windows[].border", "Focus border", "Draw a focus border around this window."),
     ("rules[].windows[].transparency", "Transparent when unfocused", "Allow the transparency of unfocused windows."),
     ("rules[].windows[].options", "Compatibility options", "In addition to the app's options."),
