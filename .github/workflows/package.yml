@@ -141,7 +141,7 @@ jobs:
       - name: Note unsigned build
         if: env.SIGNING != 'true'
         shell: pwsh
-        run: Write-Output "::warning::No signing certificate configured (LATINUM_SIGN_PFX_BASE64, LATINUM_SIGN_PASSWORD); the test build is not signed."
+        run: Write-Output "::warning::No signing certificate (LATINUM_SIGN_PFX_BASE64, LATINUM_SIGN_PASSWORD missing, or a test build not from dev); the test build is not signed."
 
       - name: Third-party notices
         shell: pwsh

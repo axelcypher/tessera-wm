@@ -51,7 +51,7 @@ try {
         $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
         $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new($pfx, $env:LATINUM_SIGN_PASSWORD, $flags)
     } catch {
-        throw 'cannot open the certificate of LATINUM_SIGN_PFX_BASE64 (wrong password or damaged file)'
+        throw "cannot open the certificate of LATINUM_SIGN_PFX_BASE64 (wrong password or damaged file): $($_.Exception.Message)"
     }
     try {
         $thumbprint = $certificate.Thumbprint
@@ -79,12 +79,13 @@ try {
 }
 
 # Valid where the certificate is trusted (imported into the machine's root and trusted publisher
-# stores), UnknownError or NotTrusted where it is not; HashMismatch, NotSigned and the rest fail.
+# stores), UnknownError (untrusted root) where it is not. NotTrusted (the certificate is explicitly
+# distrusted, e.g. in the Disallowed store), HashMismatch, NotSigned and the rest fail.
 foreach ($file in $Files) {
     $signature = Get-AuthenticodeSignature -LiteralPath $file
     $problem = if (-not $signature.SignerCertificate) { 'is not signed' }
     elseif ($signature.SignerCertificate.Thumbprint -ne $expectedThumbprint) { "is signed by another certificate ($($signature.SignerCertificate.Thumbprint))" }
-    elseif (@('Valid', 'UnknownError', 'NotTrusted') -notcontains "$($signature.Status)") { "has no intact signature (status $($signature.Status))" }
+    elseif (@('Valid', 'UnknownError') -notcontains "$($signature.Status)") { "has no intact signature (status $($signature.Status))" }
     elseif (-not $signature.TimeStamperCertificate) { 'is signed without a timestamp' }
     if ($problem) { throw "$file $problem" }
     "{0}: signed by {1} ({2}), timestamped, status {3}" -f $file, $signature.SignerCertificate.Subject, $expectedThumbprint, $signature.Status

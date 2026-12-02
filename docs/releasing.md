@@ -190,10 +190,11 @@ maintainer's backup and in the repository secrets:
 timestamp server that does not answer gets two more tries, then the build fails). It accepts only
 the Latinum certificate: its public part is checked in as `packaging/latinum-codesign.cer`, a
 `.pfx` with another certificate fails the build, and so does an `installation.md` that does not
-name the thumbprint of that file. Windows does not trust the self-issued certificate on the runner,
-so `signtool verify /pa` would fail; the script checks every file with
-`Get-AuthenticodeSignature` instead (signed by exactly that certificate, status `Valid`,
-`UnknownError` or `NotTrusted`, with a timestamp). The `.pfx` is written to the job's temporary
+name the thumbprint of that file; every pull request checks the certificate, both documents and
+the secrets the callers pass in CI (`.github/scripts/check-signing.sh`). Windows does not trust
+the self-issued certificate on the runner, so `signtool verify /pa` would fail; the script checks
+every file with `Get-AuthenticodeSignature` instead (signed by exactly that certificate, status
+`Valid` or `UnknownError` for an untrusted root, with a timestamp). The `.pfx` is written to the job's temporary
 folder only for the call and removed again; the password reaches `signtool` on its command
 line, where other processes of the runner could see it for the duration of the call.
 

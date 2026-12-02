@@ -93,6 +93,7 @@ abgelegt und begründet die vergebene Note.
 | 7 – Doku, CI, Release und Paketierung (Nachprüfung: P7v6-N1 bis N3) | 7 | 9.0 | **bestanden** | [phase-7-attempt-7.md](phase-7-attempt-7.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Release-Ablauf dev → main, Testbuilds, automatische Releases) | 8 | 8.7 | **bestanden** | [phase-7-attempt-8.md](phase-7-attempt-8.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: WiX-Installation im MSI-Schritt) | 9 | 9.0 | **bestanden** | [phase-7-attempt-9.md](phase-7-attempt-9.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachtrag: Signieren mit dem Latinum-Zertifikat, PR #29) | 10 | 8.8 | **bestanden** | [phase-7-attempt-10.md](phase-7-attempt-10.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
 | 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
@@ -163,6 +164,16 @@ abgelegt und begründet die vergebene Note.
 
 ## Offene Punkte (Stand 02.12.2026)
 
+- **Phase 7, Nachtrag Signieren mit dem Latinum-Zertifikat (Versuch 10, 8.8, bestanden):** Keine
+  Befunde der Stufen Hoch oder Mittel. Danach behoben: P7v10-N2 (Modulkommentar des Updaters),
+  P7v10-N3 (SmartScreen warnt auch nach dem Vertrauen, `installation.md`), P7v10-N5 (CI-Job
+  „Signing certificate and docs“ mit `.github/scripts/check-signing.sh`, übernommen aus
+  `review-tests/phase-7-attempt-10.sh`). Zu P7v10-N4: `sign.ps1` nimmt `NotTrusted` (Zertifikat
+  ausdrücklich gesperrt) nicht mehr an, nur `Valid` und `UnknownError`; eine Kettenprüfung mit
+  `X509Chain` bringt bei einem fest eingetragenen Fingerabdruck eines selbst ausgestellten
+  Zertifikats nichts dazu. Teilweise P7v10-N1: Testbuilds bekommen das Zertifikat nur noch auf
+  `dev`; eine Umgebung (Environment) mit Branch-Regel für die Secrets ist eine Einstellung des
+  Repositorys und liegt beim Auftraggeber. Die Nachbesserung wird in Versuch 11 nachgeprüft.
 - **Phase 17, Stream-Deck-Plugin (Versuch 4, 8.90, bestanden):** Alle Befunde aus Versuch 3 sind
   behoben (Beleg im Bericht, mit Umgehungsversuchen der Bestätigung). Die drei neuen Befunde (alle
   Niedrig) danach behoben, nicht nachgeprüft: P17v4-N1 (Einstellungen, die eine offene Seite von

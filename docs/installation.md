@@ -67,11 +67,12 @@ installation and are never touched by installing, upgrading or uninstalling.
 **Code signing:** the programs (also the one inside the Stream Deck plugin) and the installer
 are signed with Authenticode, with the self-issued **Latinum** code signing certificate that all
 Latinum apps (Tessera, Castellan, Cavea, Scry, Fenestra) share, and with a timestamp; test builds
-too. Releases up to 0.5.0 are unsigned. Windows does not know a self-issued certificate:
-SmartScreen still warns when you open the downloaded MSI ("Windows protected your PC" → *More
-info* → *Run anyway*), and the administrator prompt shows an unknown publisher, unless you trust
-the certificate (below). The signature still shows that the file is unchanged since it was
-signed with this certificate. Check it in PowerShell:
+too. Releases up to 0.5.0 are unsigned. Windows does not know a self-issued certificate: the
+administrator prompt shows an unknown publisher unless you trust the certificate (below).
+SmartScreen warns when you open the downloaded MSI ("Windows protected your PC" → *More info* →
+*Run anyway*) even then, because it goes by the reputation of a publisher, which only a
+purchased certificate builds up. The signature still shows that the file is unchanged since it
+was signed with this certificate. Check it in PowerShell:
 
 ```powershell
 $signature = Get-AuthenticodeSignature .\Tessera-<version>-windows-x64.msi
@@ -80,10 +81,10 @@ $signature.Status
 ```
 
 The thumbprint must be `ACBC5CA496DA5A78048D7257EFC973874D5233E3` (subject `CN=Latinum`). The status
-is
-`UnknownError` or `NotTrusted` as long as Windows does not trust the certificate, and `Valid`
-after you trusted it; `HashMismatch` or `NotSigned` mean the file is damaged or not the one that
-was signed.
+is `UnknownError` as long as Windows does not trust the certificate, and `Valid` after you
+trusted it; `NotTrusted` means the certificate is blocked on this PC (in the *Untrusted
+Certificates* store), and `HashMismatch` or `NotSigned` mean the file is damaged or not the one
+that was signed.
 
 *Optional: trusting the certificate.* Only if you trust the source of the file. Windows then
 trusts **everything** signed with this certificate, i.e. all Latinum apps, and shows *Latinum*
