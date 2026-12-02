@@ -115,7 +115,7 @@ configuration file (or machine defaults with hotkeys) Tessera binds no keys.
 | [docs/wallpapers.md](docs/wallpapers.md) | Animated wallpapers, scenes with parallax, widgets |
 | [docs/rgb.md](docs/rgb.md) | RGB device control: WLED, QMK, Roccat, Corsair Hydro, OpenRGB and more |
 | [docs/effects.md](docs/effects.md) | RGB effects and their parameters |
-| [docs/streamdeck.md](docs/streamdeck.md) | The Stream Deck plugin: homelab status tiles on Stream Deck keys |
+| [docs/streamdeck.md](docs/streamdeck.md) | The Stream Deck plugin: homelab status tiles on Stream Deck keys, set up on each key, without Tessera |
 | [docs/releasing.md](docs/releasing.md) | For maintainers: branches, making a release, code signing |
 
 ## Command line

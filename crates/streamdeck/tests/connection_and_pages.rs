@@ -9,26 +9,41 @@ use std::io::Write as _;
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tessera_config::secret::SecretRef;
-use tessera_config::widget::{TileLanguage, WallpaperWidget, WidgetKind};
+use tessera_config::widget::WallpaperWidget;
 use tessera_homelab::fetch::{FetchError, HttpRequest, HttpResponse};
 use tessera_homelab::view::{Icon, Metric, TileView, Tone};
 use tessera_homelab::{Fetch, Lang, SecretError, Secrets, TileQuery, TileResult, TileSink, TileThread};
+use tessera_streamdeck::applist::AppList;
 use tessera_streamdeck::args::Launch;
 use tessera_streamdeck::key::{message_svg, tile_svg};
 use tessera_streamdeck::plugin::{Effect, Now, Plugin};
-use tessera_streamdeck::protocol::{Incoming, KeyEvent, KeyPayload, Outgoing};
+use tessera_streamdeck::protocol::{GlobalSettingsEvent, Incoming, KeyEvent, KeyPayload, Outgoing};
 use tessera_streamdeck::run::run;
-use tessera_streamdeck::tiles::{Loaded, TileSource};
 use tungstenite::{Message, WebSocket};
 
 const ACTION: &str = "io.github.axelcypher.tessera.tile";
 
-fn tile(kind: WidgetKind, name: &str, url: &str) -> WallpaperWidget {
-    WallpaperWidget { kind, name: name.into(), url: url.into(), language: TileLanguage::En, ..Default::default() }
+/// The settings of a Gatus key.
+fn gatus() -> Value {
+    json!({"kind": "gatus", "url": "https://gatus.example.internal", "language": "en"})
+}
+
+/// The global settings with the Gatus tile confirmed today.
+fn confirmed() -> Value {
+    let today = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
+    json!({"tiles": [{"tile": {"kind": "gatus", "url": "https://gatus.example.internal"}, "seen": today}]})
+}
+
+/// A plugin with the Gatus tile confirmed on this computer.
+fn trusting() -> Plugin {
+    let mut p = Plugin::new(Lang::En, "U");
+    let global = GlobalSettingsEvent { payload: KeyPayload { settings: confirmed() } };
+    p.handle(Incoming::DidReceiveGlobalSettings(global), Now::current());
+    p
 }
 
 fn key(context: &str, settings: Value) -> KeyEvent {
@@ -102,7 +117,7 @@ fn apply(thread: &TileThread, effects: &[Effect]) {
         match e {
             Effect::Plan(p) => thread.plan(p.clone()),
             Effect::Refresh(q) => thread.refresh((**q).clone()),
-            Effect::Send(_) => {}
+            Effect::Send(_) | Effect::Publish(_) => {}
         }
     }
 }
@@ -114,8 +129,7 @@ fn apply(thread: &TileThread, effects: &[Effect]) {
 
 #[test]
 fn a_first_answer_that_arrives_while_the_key_is_hidden_is_kept() {
-    let gatus = tile(WidgetKind::Gatus, "Gatus", "https://gatus.example.internal");
-    let mut plugin = Plugin::new(Lang::En, Loaded { tiles: vec![gatus], error: None });
+    let mut plugin = trusting();
     let fetch = Arc::new(SlowGatus(AtomicUsize::new(0)));
     let sink = Arc::new(Collect::default());
     let thread = TileThread::spawn(
@@ -129,7 +143,7 @@ fn a_first_answer_that_arrives_while_the_key_is_hidden_is_kept() {
     .unwrap();
     let now = Now::current();
     // The key appears; the source starts the first request.
-    let out = plugin.handle(Incoming::WillAppear(key("a", json!({"tile": "Gatus"}))), now);
+    let out = plugin.handle(Incoming::WillAppear(key("a", gatus())), now);
     apply(&thread, &out);
     wait(|| fetch.0.load(Ordering::SeqCst) == 1);
     // A folder is opened while the request runs.
@@ -141,7 +155,7 @@ fn a_first_answer_that_arrives_while_the_key_is_hidden_is_kept() {
     let out = plugin.post(q, r, Now::current());
     assert!(images(&out).is_empty());
     // The folder is closed again.
-    let out = plugin.handle(Incoming::WillAppear(key("a", json!({"tile": "Gatus"}))), Now::current());
+    let out = plugin.handle(Incoming::WillAppear(key("a", gatus())), Now::current());
     apply(&thread, &out);
     let shown = images(&out);
     std::thread::sleep(Duration::from_millis(600));
@@ -204,8 +218,7 @@ fn no_character_that_xml_forbids_reaches_the_svg() {
 /// the tiles of the configuration.
 #[test]
 fn rapid_page_changes_ask_once() {
-    let gatus = tile(WidgetKind::Gatus, "Gatus", "https://gatus.example.internal");
-    let mut plugin = Plugin::new(Lang::En, Loaded { tiles: vec![gatus], error: None });
+    let mut plugin = trusting();
     let fetch = Arc::new(SlowGatus(AtomicUsize::new(0)));
     let sink = Arc::new(Collect::default());
     let thread = TileThread::spawn(
@@ -219,12 +232,12 @@ fn rapid_page_changes_ask_once() {
     .unwrap();
     for i in 0..50 {
         let ctx = format!("k{}", i % 3);
-        let out = plugin.handle(Incoming::WillAppear(key(&ctx, json!({"tile": "Gatus"}))), Now::current());
+        let out = plugin.handle(Incoming::WillAppear(key(&ctx, gatus())), Now::current());
         apply(&thread, &out);
         let out = plugin.handle(Incoming::WillDisappear(key(&ctx, Value::Null)), Now::current());
         apply(&thread, &out);
     }
-    let out = plugin.handle(Incoming::WillAppear(key("k0", json!({"tile": "Gatus"}))), Now::current());
+    let out = plugin.handle(Incoming::WillAppear(key("k0", gatus())), Now::current());
     apply(&thread, &out);
     wait(|| !sink.0.lock().unwrap().is_empty());
     std::thread::sleep(Duration::from_millis(600));
@@ -235,16 +248,10 @@ fn rapid_page_changes_ask_once() {
 // ---------------------------------------------------------------------------------------------
 // run.rs: the new reader thread and the pipe
 
-struct Fixed(Loaded);
+struct NoList;
 
-impl TileSource for Fixed {
-    fn load(&self) -> Loaded {
-        self.0.clone()
-    }
-    fn stamp(&self) -> Vec<Option<(SystemTime, u64)>> {
-        vec![None]
-    }
-    fn publish(&self, _: &Loaded, _: bool) {}
+impl AppList for NoList {
+    fn publish(&self, _: &[WallpaperWidget], _: bool) {}
 }
 
 struct InstantGatus;
@@ -260,9 +267,7 @@ fn start_plugin(listener: &TcpListener) -> std::thread::JoinHandle<Result<(), St
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         let launch = Launch { port, uuid: "U".into(), register_event: "registerPlugin".into() };
-        let source =
-            Fixed(Loaded { tiles: vec![tile(WidgetKind::Gatus, "Gatus", "https://g.example.internal")], error: None });
-        run(&launch, Arc::new(InstantGatus), Arc::new(AnySecret), &source, Lang::En)
+        run(&launch, Arc::new(InstantGatus), Arc::new(AnySecret), &NoList, Lang::En)
     })
 }
 
@@ -271,6 +276,10 @@ fn accept(listener: &TcpListener) -> (WebSocket<TcpStream>, TcpStream) {
     stream.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
     let mut ws = tungstenite::accept(stream.try_clone().unwrap()).unwrap();
     let Some(Message::Text(_)) = next(&mut ws) else { panic!("no registration") };
+    let Some(Message::Text(t)) = next(&mut ws) else { panic!("no request for the global settings") };
+    assert!(t.as_str().contains("getGlobalSettings"), "{t}");
+    let global = json!({"event": "didReceiveGlobalSettings", "payload": {"settings": confirmed()}});
+    ws.send(Message::text(global.to_string())).unwrap();
     (ws, stream)
 }
 
@@ -294,9 +303,16 @@ fn finished(plugin: &std::thread::JoinHandle<Result<(), String>>, within: Durati
     plugin.is_finished()
 }
 
-/// An unmasked server text frame (payload under 126 bytes).
+/// An unmasked server text frame (payload under 64 KiB).
 fn frame(text: &str) -> Vec<u8> {
-    let mut f = vec![0x81, u8::try_from(text.len()).unwrap()];
+    let mut f = vec![0x81];
+    match u8::try_from(text.len()) {
+        Ok(n) if n < 126 => f.push(n),
+        _ => {
+            f.push(126);
+            f.extend_from_slice(&u16::try_from(text.len()).unwrap().to_be_bytes());
+        }
+    }
     f.extend_from_slice(text.as_bytes());
     f
 }
@@ -307,8 +323,7 @@ fn frames_split_over_many_reads_and_joined_in_one_read_are_handled() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let plugin = start_plugin(&listener);
     let (mut ws, mut raw) = accept(&listener);
-    let appear =
-        json!({"event":"willAppear","action":ACTION,"context":"k","payload":{"settings":{"tile":"Gatus"}}}).to_string();
+    let appear = json!({"event":"willAppear","action":ACTION,"context":"k","payload":{"settings":gatus()}}).to_string();
     let f = frame(&appear);
     for b in &f {
         raw.write_all(&[*b]).unwrap();

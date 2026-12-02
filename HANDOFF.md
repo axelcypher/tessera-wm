@@ -137,13 +137,21 @@ P11v4-N1).
   Abnahme als Nachtrag zu Phase 9.
 - **Stream-Deck-Plugin** (Wunsch vom 01.12.2026): neue Crate `tessera-streamdeck`, ein eigenes
   Programm, das die Stream-Deck-App startet (SDK 2, WebSocket zu 127.0.0.1). Je Taste eine
-  Homelab-Kachel aus `tessera.toml` (auch mit `enabled = false`), gezeichnet als SVG; kurz drücken
-  öffnet die App, lang drücken fragt neu ab. Das Plugin fragt selbst ab (Kachel-Quelle von
+  Homelab-Kachel der Arten von Tessera, gezeichnet als SVG; kurz drücken öffnet die App, lang
+  drücken fragt neu ab. **Eigenständig (Entscheidung vom 02.12.2026):** Jede Taste wird in der
+  Stream-Deck-App eingerichtet (Art, Adresse, Name, Spalte, eigener Link, Zugangsdaten-Verweise,
+  Erweitert); das Plugin liest nichts aus Tessera. Es fragt selbst ab (Kachel-Quelle von
   `tessera-homelab`, WinHTTP) und liest die Zugangsdaten wie Tessera aus der
-  Anmeldeinformationsverwaltung; Tessera muss nicht laufen. Eigene App-Liste für Castellan:
-  `%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json`. Die CI baut
-  `Tessera-StreamDeck-<version>-windows-x64.streamDeckPlugin` (Doppelklick installiert). Doku:
-  `docs/streamdeck.md`. Abnahme als Phase 17 (Versuch 2: 8.91, bestanden).
+  Anmeldeinformationsverwaltung. **Bestätigung je Rechner:** Eine Kachel wird erst abgefragt
+  (und bekommt Zugangsdaten), wenn sie auf diesem Rechner bestätigt ist: Adresse auf der
+  Einstellungsseite eingetragen, oder die Seite nennt den Host und man drückt „Bestätigen“
+  (Schutz gegen Tasten aus fremden Profilen, Befund H1 aus Phase 17 Versuch 3). Die Seite zeigt
+  außerdem die Hinweise von `tessera validate`. Eigene App-Liste für Castellan aus den bestätigten
+  Kacheln, die in den letzten 30 Tagen auf einer Taste zu sehen waren (gemerkt in den globalen
+  Einstellungen des Plugins): `%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json`. Die
+  CI baut `Tessera-StreamDeck-<version>-windows-x64.streamDeckPlugin` (Doppelklick installiert).
+  Doku: `docs/streamdeck.md`. Abnahme als Phase 17 (Versuch 2: 8.91, bestanden; der Umbau als
+  Nachtrag, Versuch 3: 7.98, nicht bestanden).
 
 ## Nächste Schritte (in dieser Reihenfolge)
 
@@ -262,21 +270,29 @@ waren dort noch nicht installiert.
   abgeschaltetem Dienst.
 - [ ] **Stream-Deck-Plugin:** `Tessera-StreamDeck-….streamDeckPlugin` aus dem Buildordner per
   Doppelklick installieren; erscheint die Kategorie „Tessera“ mit „Homelab-Kachel“ (mit Icons)?
-  **Zuerst:** Eine Taste belegen; zeigt sie überhaupt ein Bild („Kachel in den Einstellungen
-  wählen“)? Bleibt sie leer, dekodiert die App die prozentkodierte SVG-Data-URL nicht
-  (`crates/streamdeck/src/key.rs`, `data_url`). In den Einstellungen eine Kachel wählen: zeigt die
-  Taste Werte, Farben, Icon und Namen
-  (Schrift Segoe UI, nichts abgeschnitten, Prozentzeichen sichtbar)? Spalte 2 bei Glances und
-  Kubernetes. Kurz drücken öffnet die App, lang drücken (≥ 0,5 s) zeigt den Haken. Eine Kachel in
-  `tessera.toml` umbenennen: Taste sagt nach ≤ 3 s „nicht in tessera.toml“. Liegt
-  `%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json` mit den Einträgen vor, und
-  übernimmt Castellan sie (auch Einträge, die zugleich in `tessera.json` stehen)? Seite wechseln
-  und zurück: Werte sofort wieder da. Plugin im Task-Manager beenden und *dann* die Einstellungsseite
-  einer Taste öffnen: Sie sagt erst „Kacheln werden geladen …“, nach einigen Sekunden „Das Plugin
-  antwortet nicht“ und zeigt die Kacheln, sobald die App das Plugin neu gestartet hat (eine schon
-  offene Seite bemerkt das Ende nicht). Nach dem Aufwachen aus dem Standby sind die
-  Tasten wieder da. Log:
-  `%LOCALAPPDATA%\Tessera\logs\tessera-streamdeck.*.log`.
+  Eine neue Taste belegen: sagt sie „Einrichten / in den Einstellungen“? In den Einstellungen
+  Art und Adresse eintragen (Felder für Zugangsdaten passen zur Art, Longhorn nur bei
+  Kubernetes, Laufwerke nur bei Glances): Die Seite nennt den Namen und „Castellan füllt diese
+  Einträge aus Vault: …“, die Taste zeigt Werte, Farben, Icon und Namen (Schrift Segoe UI, nichts
+  abgeschnitten, Prozentzeichen sichtbar)? Spalte 2 bei Glances und Kubernetes. Ein Token direkt
+  ins Feld Token schreiben: Feld gelb markiert, „Zugang ungültig“ auf Seite und Taste.
+  **Bestätigung:** Ein Profil mit einer eingerichteten Taste exportieren, die Taste löschen und
+  das Profil wieder importieren: Zeigt die Taste „in Einstellungen bestätigen“ (ungekürzt) und
+  fragt nichts ab? Die Einstellungsseite nennt den Host und die Zugangsdaten, die mitgingen, und
+  „Bestätigen“; danach Werte. Liegt die
+  Bestätigung *nicht* im exportierten Profil (`.streamDeckProfile` ist ein Zip; die globalen
+  Einstellungen des Plugins dürfen darin nicht vorkommen)? Hinweise: `http://` bei Argo CD oder
+  ein eigener Link `ftp://x` erscheinen gelb unter den Feldern. Kurz
+  drücken öffnet die App, lang drücken (≥ 0,5 s) zeigt den Haken. Liegt
+  `%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json` mit den Einträgen vor (auch von
+  Tasten einer anderen Seite, die seit dem Start einmal sichtbar war), und übernimmt Castellan
+  sie? Stream-Deck-App neu starten: Die Liste bleibt gleich. Seite wechseln und zurück: Werte
+  sofort wieder da. Plugin im Task-Manager beenden und *dann* die Einstellungsseite einer Taste
+  öffnen: Sie sagt erst „Warte auf das Plugin …“, nach einigen Sekunden „Das Plugin antwortet
+  nicht“ und zeigt die Antwort, sobald die App das Plugin neu gestartet hat (eine schon offene
+  Seite bemerkt das Ende nicht). Nach dem Aufwachen aus dem Standby sind die Tasten wieder da.
+  Log: `%LOCALAPPDATA%\Tessera\logs\tessera-streamdeck.*.log` (Start, Verbindung, erstes
+  Ereignis der App, Tasten, Anfragen der Einstellungsseite).
 
 ## Lokal bauen und testen (Windows)
 

@@ -19,19 +19,35 @@
   body { font: 9pt "Segoe UI", sans-serif; padding: 8px 10px 12px 0; }
   .row { display: flex; align-items: center; min-height: 32px; }
   .row > label { flex: 0 0 96px; text-align: right; padding-right: 10px; color: var(--weak); }
-  .row > select, .row > input { flex: 1 1 auto; min-width: 0; height: 26px; box-sizing: border-box;
-    background: var(--field); color: var(--text); border: 1px solid var(--border); border-radius: 3px;
-    padding: 0 6px; font: inherit; }
+  .row > select, .row > input:not([type="checkbox"]) { flex: 1 1 auto; min-width: 0; height: 26px;
+    box-sizing: border-box; background: var(--field); color: var(--text); border: 1px solid var(--border);
+    border-radius: 3px; padding: 0 6px; font: inherit; }
   .row > select:focus, .row > input:focus { outline: none; border-color: var(--accent); }
-  .note { margin: 10px 0 0 106px; color: var(--weak); line-height: 1.4; }
+  .row > .invalid, .row > .hinted { border-color: var(--warn); }
+  button { margin: 8px 0 0 106px; height: 26px; padding: 0 12px; font: inherit; color: #fff;
+    background: var(--accent); border: none; border-radius: 3px; cursor: pointer; }
+  button:focus { outline: 1px solid var(--text); }
+  h2 { margin: 14px 0 4px 106px; font-size: 9pt; font-weight: 600; color: var(--text); }
+  details > summary { margin: 14px 0 4px 106px; cursor: pointer; font-weight: 600; }
+  .note { margin: 8px 0 0 106px; color: var(--weak); line-height: 1.4; }
   .note.error { color: var(--warn); }
-  [hidden] { display: none; }
+  ul.note { padding-left: 14px; }
+  ul.note li { overflow-wrap: anywhere; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
   <div class="row">
-    <label for="tile" data-text="tile"></label>
-    <select id="tile"></select>
+    <label for="kind" data-text="kind"></label>
+    <select id="kind"></select>
+  </div>
+  <div class="row">
+    <label for="url" data-text="url"></label>
+    <input id="url" type="url" spellcheck="false" autocomplete="off">
+  </div>
+  <div class="row">
+    <label for="name" data-text="name"></label>
+    <input id="name" type="text" maxlength="40" spellcheck="false" autocomplete="off">
   </div>
   <div class="row">
     <label for="column" data-text="column"></label>
@@ -44,9 +60,71 @@
     <label for="link" data-text="link"></label>
     <input id="link" type="url" spellcheck="false" autocomplete="off">
   </div>
+  <p class="note error" id="problem" hidden></p>
   <p class="note" id="waiting" hidden></p>
-  <p class="note error" id="error" hidden></p>
-  <p class="note" id="empty" data-text="empty" hidden></p>
+  <div id="confirmBox" hidden>
+    <p class="note error" id="confirmNote"></p>
+    <ul class="note error" id="sends" hidden></ul>
+    <button id="confirm" type="button" data-text="confirmButton"></button>
+  </div>
+  <ul class="note error" id="hints" hidden></ul>
+
+  <h2 data-text="credentials"></h2>
+  <div class="row" data-kinds="kubernetes glances crontab-ui backup-ui gatus argocd komodo" data-field="token">
+    <label for="token" data-text="token"></label>
+    <input id="token" type="text" spellcheck="false" autocomplete="off">
+  </div>
+  <div class="row" data-kinds="kubernetes glances crontab-ui backup-ui gatus argocd" data-field="username">
+    <label for="username" data-text="username"></label>
+    <input id="username" type="text" spellcheck="false" autocomplete="off">
+  </div>
+  <div class="row" data-kinds="kubernetes glances crontab-ui backup-ui gatus argocd" data-field="password">
+    <label for="password" data-text="password"></label>
+    <input id="password" type="text" spellcheck="false" autocomplete="off">
+  </div>
+  <div class="row" data-kinds="komodo" data-field="api_key">
+    <label for="api_key" data-text="api_key"></label>
+    <input id="api_key" type="text" spellcheck="false" autocomplete="off">
+  </div>
+  <div class="row" data-kinds="komodo" data-field="api_secret">
+    <label for="api_secret" data-text="api_secret"></label>
+    <input id="api_secret" type="text" spellcheck="false" autocomplete="off">
+  </div>
+  <p class="note" data-text="refHelp"></p>
+  <p class="note" id="entriesTitle" hidden></p>
+  <ul class="note" id="entries" hidden></ul>
+
+  <details>
+    <summary data-text="advanced"></summary>
+    <div class="row">
+      <label for="refresh" data-text="refresh"></label>
+      <input id="refresh" type="number" min="5" max="3600" step="1" placeholder="15">
+    </div>
+    <div class="row">
+      <label for="warn_at" data-text="warn_at"></label>
+      <input id="warn_at" type="number" min="1" max="100" step="1" placeholder="85">
+    </div>
+    <div class="row">
+      <label for="critical_at" data-text="critical_at"></label>
+      <input id="critical_at" type="number" min="1" max="100" step="1" placeholder="95">
+    </div>
+    <div class="row">
+      <label for="language" data-text="language"></label>
+      <select id="language">
+        <option value="" data-text="auto"></option>
+        <option value="de" data-text="de"></option>
+        <option value="en" data-text="en"></option>
+      </select>
+    </div>
+    <div class="row" data-kinds="kubernetes" data-field="longhorn">
+      <label for="longhorn" data-text="longhorn"></label>
+      <input id="longhorn" type="checkbox">
+    </div>
+    <div class="row" data-kinds="glances" data-field="mounts">
+      <label for="mounts" data-text="mounts"></label>
+      <input id="mounts" type="text" spellcheck="false" autocomplete="off">
+    </div>
+  </details>
   <p class="note" data-text="help"></p>
   <script src="pi.js"></script>
 </body>
