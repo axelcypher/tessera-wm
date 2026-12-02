@@ -252,8 +252,9 @@ waren dort noch nicht installiert.
   abgeschnitten, Prozentzeichen sichtbar)? Spalte 2 bei Glances und Kubernetes. Ein Token direkt
   ins Feld Token schreiben: Feld gelb markiert, „Zugang ungültig“ auf Seite und Taste.
   **Bestätigung:** Ein Profil mit einer eingerichteten Taste exportieren, die Taste löschen und
-  das Profil wieder importieren: Zeigt die Taste „in den Einstellungen bestätigen“ und fragt
-  nichts ab? Die Einstellungsseite nennt den Host und „Bestätigen“; danach Werte. Liegt die
+  das Profil wieder importieren: Zeigt die Taste „in Einstellungen bestätigen“ (ungekürzt) und
+  fragt nichts ab? Die Einstellungsseite nennt den Host und die Zugangsdaten, die mitgingen, und
+  „Bestätigen“; danach Werte. Liegt die
   Bestätigung *nicht* im exportierten Profil (`.streamDeckProfile` ist ein Zip; die globalen
   Einstellungen des Plugins dürfen darin nicht vorkommen)? Hinweise: `http://` bei Argo CD oder
   ein eigener Link `ftp://x` erscheinen gelb unter den Feldern. Kurz

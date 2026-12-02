@@ -9,7 +9,9 @@
 // The plugin fetches a tile, and sends credentials to its address, only once the tile is
 // confirmed on this computer (the settings of a key may come from someone else's profile). Once
 // the address has been entered on this page, every change confirms the tile it makes
-// ("confirm": true); otherwise the page names the host and confirms with its button.
+// ("confirm": true); otherwise the page names the host and the credentials that would go there
+// and confirms with its button. Settings that arrive from elsewhere with another kind, address or
+// credential field are not confirmed by later changes until the address is entered again.
 //
 // Until the plugin answers, the page says it is waiting, and after a few seconds that the plugin
 // does not answer (it may have crashed or been blocked); it keeps asking in case the plugin starts
@@ -38,6 +40,7 @@ const WORDS = {
     refHelp: "Leer lassen liest den Standardeintrag der Anmeldeinformationsverwaltung. Sonst ein Verweis wie credman:Name, env:NAME oder vault:apps/…#FELD, nie das Geheimnis selbst.",
     entries: "Castellan füllt diese Einträge aus Vault:",
     notConfirmed: "Diese Kachel ist auf diesem Rechner nicht bestätigt, etwa weil sie aus einem importierten Profil stammt. Erst nach der Bestätigung fragt das Plugin ab und schickt die Zugangsdaten an {host}.",
+    sends: "Dabei würde es diese Zugangsdaten lesen und mitschicken:",
     confirmButton: "Bestätigen",
     noEntries: "Castellan füllt für diese Taste nichts (eigene Verweise oder keine Zugangsdaten).",
     advanced: "Erweitert",
@@ -76,6 +79,7 @@ const WORDS = {
     refHelp: "Left empty, the standard entry of the Windows Credential Manager is read. Otherwise a reference such as credman:name, env:NAME or vault:apps/…#FIELD, never the secret itself.",
     entries: "Castellan fills these entries from Vault:",
     notConfirmed: "This tile is not confirmed on this computer, for example because it comes from an imported profile. Only once it is confirmed does the plugin fetch it and send the credentials to {host}.",
+    sends: "It would read and send these credentials:",
     confirmButton: "Confirm",
     noEntries: "Castellan fills nothing for this key (own references or no credentials).",
     advanced: "Advanced",
@@ -185,6 +189,9 @@ function send(message) {
 function check(confirm) {
   send({ action, event: "sendToPlugin", context: uuid, payload: { request: "check", settings, confirm: Boolean(confirm) } });
 }
+
+// The fields that make a tile: settings from elsewhere that differ in one of them are a new tile.
+const IDENTITY = ["kind", "url", "token", "username", "password", "api_key", "api_secret"];
 
 // The fields of the rows that the kind `kind` does not show.
 function hiddenFields(kind) {
@@ -299,8 +306,12 @@ function showAnswer(payload) {
   showList($("hints"), hints.map((h) => h.text));
   host = typeof payload.host === "string" ? payload.host : "";
   const unconfirmed = !problem && payload.confirmed === false && Boolean(settings.kind);
+  const sends = unconfirmed && Array.isArray(payload.sends) ? payload.sends.filter((s) => typeof s === "string" && s) : [];
   $("confirmBox").hidden = !unconfirmed;
-  $("confirmNote").textContent = unconfirmed ? words.notConfirmed.replace("{host}", host) : "";
+  $("confirmNote").textContent = unconfirmed
+    ? words.notConfirmed.replace("{host}", host) + (sends.length > 0 ? " " + words.sends : "")
+    : "";
+  showList($("sends"), sends);
   $("name").placeholder = typeof payload.name === "string" ? payload.name : "";
   const entries = Array.isArray(payload.entries)
     ? payload.entries.filter((e) => e && typeof e.target === "string")
@@ -353,7 +364,11 @@ function connectElgatoStreamDeckSocket(port, inspectorUuid, registerEvent, info,
       }
       showAnswer(message.payload);
     } else if (message.event === "didReceiveSettings" && message.payload) {
-      settings = readSettings(message.payload.settings);
+      const received = readSettings(message.payload.settings);
+      if (IDENTITY.some((id) => String(received[id]).trim() !== String(settings[id]).trim())) {
+        addressTyped = false;
+      }
+      settings = received;
       showSettings();
       check();
     }

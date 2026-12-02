@@ -71,10 +71,14 @@ key whose address collects the credentials it is sent. So the plugin asks a syst
 credentials, only for a tile that has been confirmed on this computer:
 
 * Entering the address on the settings page confirms the tile: every change made on the page
-  after that confirms the tile it makes (kind, address and credential fields).
+  after that confirms the tile it makes (kind, address and credential fields). Settings that
+  reach an open page from elsewhere with another kind, address or credential field are not
+  confirmed by later changes until the address is entered again.
 * A key whose tile is not confirmed (from an imported profile, or set up on another computer)
-  shows its name and *confirm in the settings*, and asks nothing. Its settings page names the
-  host the credentials would go to and offers **Confirm**.
+  shows its name and *confirm in the settings* (German *in Einstellungen bestätigen*), and asks
+  nothing. Its settings page names the host the credentials would go to and the credentials it
+  would read and send (as references, for example the standard entry
+  `vault:apps/server/argocd/api-tessera#TOKEN` of an empty field), and offers **Confirm**.
 * Changing the address, the kind or a credential field elsewhere (in another profile, by
   importing) makes a new tile that needs its own confirmation. The name, the column, the own
   link and the advanced settings do not count, except the name for Kubernetes, which names the

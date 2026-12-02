@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{Value, json};
-use tessera_config::credentials::tile_needed;
+use tessera_config::credentials::{tile_auth, tile_needed};
 use tessera_config::widget::{WallpaperWidget, WebTarget};
 use tessera_homelab::source::REST;
 use tessera_homelab::tile::tile_view;
@@ -328,6 +328,7 @@ impl Plugin {
             "hints": [],
             "confirmed": false,
             "host": null,
+            "sends": [],
             "name": fallback_name(&settings),
             "entries": [],
         });
@@ -349,6 +350,14 @@ impl Plugin {
                 answer["hints"] = Value::Array(hints);
                 answer["confirmed"] = Value::Bool(confirmed);
                 answer["host"] = Value::String(host(&tile.url).to_owned());
+                // What the tile reads and sends to the host, as references (never a value).
+                answer["sends"] = tile_auth(&tile)
+                    .credentials()
+                    .iter()
+                    .map(|c| c.reference.to_string())
+                    .filter(|r| !r.is_empty())
+                    .map(Value::String)
+                    .collect();
                 answer["name"] = Value::String(tile.tile_name());
                 answer["entries"] = Value::Array(entries);
             }
@@ -523,7 +532,7 @@ impl Words {
                 no_address: "Adresse fehlt",
                 address: "Adresse ungültig",
                 credential: "Zugang ungültig",
-                confirm: "in den Einstellungen bestätigen",
+                confirm: "in Einstellungen bestätigen",
                 link: "Der eigene Link lässt sich nicht öffnen; kurz drücken öffnet die Seite der Kachel.",
                 unencrypted: "http:// sendet die Zugangsdaten unverschlüsselt; nimm https://, wo das System es anbietet.",
                 no_password: "Ein Benutzer braucht auch ein Passwort.",
@@ -809,19 +818,33 @@ mod tests {
         payload.clone()
     }
 
+    /// The messages of a key fit on it uncut in both languages (review P17v4-N2).
+    #[test]
+    fn the_messages_of_a_key_fit() {
+        for lang in [Lang::De, Lang::En] {
+            let words = Words::of(lang);
+            for (title, line) in [("Kubernetes", words.confirm), (words.set_up, words.in_settings)] {
+                let svg = message_svg(title, line, Tone::Warn);
+                assert!(!svg.contains('…'), "{lang:?}: {svg}");
+            }
+        }
+    }
+
     #[test]
     fn the_settings_page_learns_what_its_settings_mean() {
         let mut p = plugin(Lang::De);
         assert_eq!(
             check(&mut p, json!({"kind": "gatus", "url": GATUS})),
             json!({"lang": "de", "problem": null, "field": null, "hints": [], "confirmed": true,
-                "host": "gatus.example.internal", "name": "Gatus",
+                "host": "gatus.example.internal", "sends": ["vault:apps/server/gatus/api-tessera#TOKEN"], "name": "Gatus",
                 "entries": [{"target": "apps/server/gatus/api-tessera/TOKEN", "purpose": "Gatus: Token"}]})
         );
         let answer =
             check(&mut p, json!({"kind": "argocd", "url": "http://other.example.internal:8080/x", "link": "x"}));
         assert_eq!((answer["confirmed"].as_bool(), answer["entries"].clone()), (Some(false), json!([])));
         assert_eq!(answer["host"], "other.example.internal:8080");
+        // Before the confirmation the page learns what would be sent there (review P17v4-N3).
+        assert_eq!(answer["sends"], json!(["vault:apps/server/argocd/api-tessera#TOKEN"]));
         let fields: Vec<&str> =
             answer["hints"].as_array().unwrap().iter().filter_map(|h| h["field"].as_str()).collect();
         assert_eq!(fields, ["link", "url"], "{answer}");

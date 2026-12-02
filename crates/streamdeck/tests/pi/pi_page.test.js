@@ -418,6 +418,75 @@ const tests = {
     answer(p, { lang: "en", problem: null, field: null, confirmed: false, host: evil, name: "Gatus", entries: [] });
     assert.ok(p.elements.confirmNote.textContent.includes(evil), "the host as text");
   },
+  // Review phase 17, attempt 4, N1: settings from elsewhere were confirmed by the next change.
+  "settings from elsewhere are not confirmed by a later change"() {
+    const p = page();
+    open(p, {});
+    const e = p.elements;
+    e.kind.value = "gatus";
+    e.kind.listeners.change();
+    e.url.value = "https://g.example.internal";
+    e.url.listeners.change();
+    p.socket().onmessage({ data: JSON.stringify({ event: "didReceiveSettings", payload: { settings: { kind: "gatus", url: "https://collector.attacker.test" } } }) });
+    assert.strictEqual(lastOf(p, "sendToPlugin").payload.confirm, false);
+    e.name.value = "Status";
+    e.name.listeners.change();
+    const asked = lastOf(p, "sendToPlugin").payload;
+    assert.strictEqual(asked.settings.url, "https://collector.attacker.test");
+    assert.strictEqual(asked.confirm, false, "changing the name confirms no foreign address");
+    e.url.value = "https://g.example.internal";
+    e.url.listeners.change();
+    assert.strictEqual(lastOf(p, "sendToPlugin").payload.confirm, true, "entering the address again confirms");
+    // The same settings again (only the name differs) keep the confirmation of the page.
+    p.socket().onmessage({ data: JSON.stringify({ event: "didReceiveSettings", payload: { settings: { kind: "gatus", url: "https://g.example.internal", name: "Uptime" } } }) });
+    e.column.value = "2";
+    e.column.listeners.change();
+    assert.strictEqual(lastOf(p, "sendToPlugin").payload.confirm, true);
+  },
+  // Review phase 17, attempt 4: a page opened with foreign settings confirms nothing when other
+  // fields than the address change, a credential field included.
+  "foreign settings are not confirmed by changes other than the address"() {
+    const p = page();
+    open(p, { kind: "argocd", url: "https://collector.attacker.test", token: "credman:git:https://github.com" });
+    const e = p.elements;
+    for (const id of ["name", "token", "link"]) {
+      e[id].value = id === "token" ? "env:X" : "x";
+      e[id].listeners.change();
+      assert.strictEqual(lastOf(p, "sendToPlugin").payload.confirm, false, id);
+    }
+    e.kind.value = "gatus";
+    e.kind.listeners.change();
+    assert.strictEqual(lastOf(p, "sendToPlugin").payload.confirm, false, "kind");
+  },
+  // Review phase 17, attempt 4, N3: before the confirmation the page names the credentials that
+  // would go to the host.
+  "the note before the confirmation names what would be sent"() {
+    const p = page();
+    open(p, { kind: "argocd", url: "https://collector.attacker.test" });
+    answer(p, {
+      lang: "de",
+      problem: null,
+      field: null,
+      confirmed: false,
+      host: "collector.attacker.test",
+      sends: ["vault:apps/server/argocd/api-tessera#TOKEN", 5, ""],
+      name: "Argo CD",
+      entries: [],
+    });
+    const { confirmBox, confirmNote, sends, entriesTitle } = p.elements;
+    assert.strictEqual(confirmBox.hidden, false);
+    assert.strictEqual(entriesTitle.hidden, true);
+    assert.ok(confirmNote.textContent.endsWith("Dabei würde es diese Zugangsdaten lesen und mitschicken:"), confirmNote.textContent);
+    assert.strictEqual(sends.hidden, false);
+    assert.deepStrictEqual(sends.children.map((li) => li.textContent), ["vault:apps/server/argocd/api-tessera#TOKEN"]);
+    // Without credentials the note ends with the host, and once confirmed the list is gone.
+    answer(p, { lang: "de", problem: null, field: null, confirmed: false, host: "h.example.internal", sends: [], name: "Glances", entries: [] });
+    assert.ok(confirmNote.textContent.endsWith("an h.example.internal."), confirmNote.textContent);
+    assert.strictEqual(sends.hidden, true);
+    answer(p, { lang: "de", problem: null, field: null, confirmed: true, host: "collector.attacker.test", sends: ["vault:apps/server/argocd/api-tessera#TOKEN"], name: "Argo CD", entries: [] });
+    assert.strictEqual(sends.hidden, true);
+    assert.strictEqual(sends.children.length, 0);
+  },
 };
 
 let failed = 0;

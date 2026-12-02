@@ -408,7 +408,8 @@ fn the_settings_page_learns_names_and_entries_never_values() {
     };
     assert_eq!((action.as_str(), context.as_str()), (ACTION, "a"));
     let keys: Vec<&str> = payload.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["confirmed", "entries", "field", "hints", "host", "lang", "name", "problem"]);
+    assert_eq!(keys, ["confirmed", "entries", "field", "hints", "host", "lang", "name", "problem", "sends"]);
+    assert_eq!(payload["sends"], json!(["vault:apps/server/k3s/api-tessera#TOKEN"]), "references only");
     assert_eq!(payload["name"], "k3s");
     assert_eq!(payload["confirmed"], true);
     assert_eq!(payload["host"], "k3s.example.internal:6443", "only the host, for the confirmation");

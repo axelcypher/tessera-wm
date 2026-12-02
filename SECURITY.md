@@ -49,8 +49,8 @@ The settings of a key travel with a Stream Deck profile, and a profile can come 
 else. Such a key could name the standard entries together with an address that collects what it
 is sent. So the plugin asks a system, sends it credentials and lists its entries for Castellan
 only for a tile confirmed on this computer: the address was entered on the key's settings page,
-or the page named the host and the user pressed *Confirm*
-([docs/streamdeck.md](docs/streamdeck.md#confirming-a-tile-on-this-computer)). The confirmed
+or the page named the host and the credentials that would go there and the user pressed
+*Confirm* ([docs/streamdeck.md](docs/streamdeck.md#confirming-a-tile-on-this-computer)). The confirmed
 tiles are kept in the plugin's global settings, which are not part of a profile. Changing the
 kind, the address or a credential field makes a new tile that needs its own confirmation. What
 follows holds for both lists.

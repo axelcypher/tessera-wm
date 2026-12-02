@@ -157,11 +157,25 @@ abgelegt und begründet die vergebene Note.
 | 17 – Stream-Deck-Plugin | 1 | 8.30 | nicht bestanden | [phase-17-attempt-1.md](phase-17-attempt-1.md) |
 | 17 – Stream-Deck-Plugin (Nachprüfung: P17-M1, M2, N1 bis N4) | 2 | 8.91 | **bestanden** | [phase-17-attempt-2.md](phase-17-attempt-2.md) |
 | 17 – Stream-Deck-Plugin (Nachtrag: eigenständige Tasten) | 3 | 7.98 | nicht bestanden | [phase-17-attempt-3.md](phase-17-attempt-3.md) |
+| 17 – Stream-Deck-Plugin (Nachprüfung: P17v3-H1, N1 bis N5) | 4 | 8.90 | **bestanden** | [phase-17-attempt-4.md](phase-17-attempt-4.md) |
 
 ## Offene Punkte (Stand 02.12.2026)
 
+- **Phase 17, Stream-Deck-Plugin (Versuch 4, 8.90, bestanden):** Alle Befunde aus Versuch 3 sind
+  behoben (Beleg im Bericht, mit Umgehungsversuchen der Bestätigung). Die drei neuen Befunde (alle
+  Niedrig) danach behoben, nicht nachgeprüft: P17v4-N1 (Einstellungen, die eine offene Seite von
+  außen erreichen, wurden mit der nächsten Änderung bestätigt; jetzt erst wieder nach erneutem
+  Eintragen der Adresse, wenn Art, Adresse oder ein Zugangsdatenfeld abweichen), P17v4-N2 (die
+  deutsche Taste kürzte „bestätigen“; jetzt „in Einstellungen bestätigen“, mit Test, dass die
+  Meldungen der Taste in beiden Sprachen ungekürzt passen) und P17v4-N3 (vor dem Bestätigen nennt
+  die Seite jetzt auch die Zugangsdaten, die mitgingen, als Verweise; Antwortfeld `sends`). Die
+  Tests des Reviewers sind in `crates/streamdeck/tests/confirmation.rs` und
+  `tests/pi/pi_page.test.js` übernommen. Rest ohne Befund: Das Ersetzen von Zwischenständen gilt
+  nur innerhalb eines Laufs; eine später umgebaute Taste lässt ihre alte Kachel bis zu 30 Tage in
+  der App-Liste. Am Gerät zu prüfen: Die globalen Einstellungen des Plugins dürfen nicht im
+  exportierten Profil liegen.
 - **Phase 17, Stream-Deck-Plugin (Versuch 3, Nachtrag eigenständige Tasten, 7.98, nicht
-  bestanden):** Behoben, Nachprüfung steht aus: P17v3-H1 (Tasten aus importierten Profilen
+  bestanden):** Behoben und in Versuch 4 nachgeprüft: P17v3-H1 (Tasten aus importierten Profilen
   schickten Zugangsdaten an beliebige Adressen; jetzt fragt das Plugin nur Kacheln ab, die auf
   diesem Rechner bestätigt sind: Adresse auf der Einstellungsseite eingetragen oder Host genannt
   und „Bestätigen“ gedrückt; die Bestätigungen liegen in den globalen Einstellungen, nur
