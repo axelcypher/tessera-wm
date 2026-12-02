@@ -5,7 +5,7 @@
 #  * packaging/latinum-codesign.cer is a code signing certificate for CN=Latinum;
 #  * docs/installation.md and docs/releasing.md name its SHA-1 thumbprint, and no other one;
 #  * testbuild.yml and release.yml pass exactly the two signing secrets to package.yml, each
-#    behind a guard on the branch (testbuild.yml: dev; release.yml: main and version tags), no
+#    behind a guard (testbuild.yml: dev; release.yml: main or a release check-release publishes), no
 #    other workflow reads them, and no workflow uses `secrets: inherit` or the old WINDOWS_CERT_*
 #    names.
 # Run from the repository root; needs git and sha1sum, and openssl for the subject and purpose
@@ -32,7 +32,7 @@ done
 # The guard of each caller: only these refs get the secrets (docs/releasing.md, "Code signing").
 declare -A guard=(
   [.github/workflows/testbuild.yml]="github\\.ref == 'refs/heads/dev'"
-  [.github/workflows/release.yml]="\\(github\\.ref == 'refs/heads/main' \\|\\| startsWith\\(github\\.ref, 'refs/tags/v'\\)\\)"
+  [.github/workflows/release.yml]="\\(github\\.ref == 'refs/heads/main' \\|\\| needs\\.check\\.outputs\\.publish == 'true'\\)"
 )
 for wf in "${!guard[@]}"; do
   for secret in LATINUM_SIGN_PFX_BASE64 LATINUM_SIGN_PASSWORD; do
@@ -42,7 +42,8 @@ for wf in "${!guard[@]}"; do
       { echo "::error::$wf reads $secret more than once"; fail=1; }
   done
 done
-readers=$(git grep -l -E 'secrets\.LATINUM_SIGN_' -- .github/workflows |
+# GitHub reads secret names without regard to case; secrets['…'] and toJSON(secrets) read them too.
+readers=$(git grep -l -i -E "secrets(\\.|\\[['\"])LATINUM_SIGN_|toJSON\\(secrets\\)" -- .github/workflows |
   grep -v -x -e .github/workflows/package.yml -e .github/workflows/testbuild.yml -e .github/workflows/release.yml || true)
 [[ -z $readers ]] || { echo "::error::other workflows read the signing secrets: $readers"; fail=1; }
 if git grep -n -E -e '^\s*secrets:\s*inherit' -e 'WINDOWS_CERT_' -- .github ':!.github/scripts/check-signing.sh'; then

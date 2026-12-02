@@ -10,7 +10,8 @@ name: Release
 # * a tag v<version> pushed by hand: it must be on `main` and match the version in Cargo.toml;
 #   then the same build and release (unless that release exists already).
 # * a manual run: a dry run that only builds the release artifacts. It needs the signing secrets,
-#   which this workflow passes only on `main` and on version tags.
+#   which this workflow passes only on `main` (and to a release that is published), so a dry run
+#   works on `main` only.
 #
 # The checks are in .github/scripts/release.sh (check-release).
 #
@@ -64,12 +65,12 @@ jobs:
     uses: ./.github/workflows/package.yml
     with:
       channel: release
-    # The signing secrets go only to runs on `main` and on version tags (release.sh checks that a
-    # pushed tag is on main); a manual dry run on another branch stops at the signing check of
-    # package.yml (docs/releasing.md, "Code signing").
+    # The signing secrets go only to runs on `main` and to a release that check-release lets publish
+    # (a pushed tag only once it is on main); a manual dry run on another branch or on a tag stops
+    # at the signing check of package.yml (docs/releasing.md, "Code signing").
     secrets:
-      LATINUM_SIGN_PFX_BASE64: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.LATINUM_SIGN_PFX_BASE64 || '' }}
-      LATINUM_SIGN_PASSWORD: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.LATINUM_SIGN_PASSWORD || '' }}
+      LATINUM_SIGN_PFX_BASE64: ${{ (github.ref == 'refs/heads/main' || needs.check.outputs.publish == 'true') && secrets.LATINUM_SIGN_PFX_BASE64 || '' }}
+      LATINUM_SIGN_PASSWORD: ${{ (github.ref == 'refs/heads/main' || needs.check.outputs.publish == 'true') && secrets.LATINUM_SIGN_PASSWORD || '' }}
 
   attest:
     name: Attest build provenance
