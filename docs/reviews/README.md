@@ -95,6 +95,7 @@ abgelegt und begründet die vergebene Note.
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: WiX-Installation im MSI-Schritt) | 9 | 9.0 | **bestanden** | [phase-7-attempt-9.md](phase-7-attempt-9.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Signieren mit dem Latinum-Zertifikat, PR #29) | 10 | 8.8 | **bestanden** | [phase-7-attempt-10.md](phase-7-attempt-10.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachprüfung: P7v10-N1 bis N5) | 11 | 9.0 | **bestanden** | [phase-7-attempt-11.md](phase-7-attempt-11.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachtrag: Signier-Secrets nur auf `main` und Versions-Tags, PR #30) | 12 | 9.1 | **bestanden** | [phase-7-attempt-12.md](phase-7-attempt-12.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
 | 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
@@ -180,6 +181,15 @@ abgelegt und begründet die vergebene Note.
   (`releasing.md` nennt die Bindung an `dev` und dieses Restrisiko noch nicht).
   `review-tests/phase-7-attempt-10.sh` erwartet den alten Secret-Ausdruck; seine Prüfung lebt in
   `.github/scripts/check-signing.sh` weiter.
+- **Phase 7, Nachtrag Signier-Secrets nur auf `main` und Versions-Tags (Versuch 12, 9.1, bestanden,
+  PR #30):** P7v11-N1 und P7v11-N2 sind behoben: `release.yml` reicht die Secrets nur bei
+  `refs/heads/main` oder `refs/tags/v*` weiter, ein Probelauf auf einem anderen Branch bricht an der
+  Signierprüfung ab, `releasing.md` nennt Bindung und Grenze (kostenlose Sperre im Workflow statt
+  Umgebung mit Branch-Regel), und `check-signing.sh` prüft den genauen Ausdruck, die Zahl der
+  Lesestellen und fremde Workflows (Gegenproben in `review-tests/phase-7-attempt-12.sh`). Offen
+  (Niedrig): P7v12-N1 (ein Probelauf von Hand auf einem Versions-Tag, das nicht auf `main` liegt,
+  bekommt die Secrets; `check-release` prüft die Lage nur beim Push) und P7v12-N2 (`releasing.md`:
+  „Test builds“ nennt die Bindung an `dev` nicht, fehlende Leerzeile vor „Renewing the certificate“).
 - **Phase 17, Stream-Deck-Plugin (Versuch 4, 8.90, bestanden):** Alle Befunde aus Versuch 3 sind
   behoben (Beleg im Bericht, mit Umgehungsversuchen der Bestätigung). Die drei neuen Befunde (alle
   Niedrig) danach behoben, nicht nachgeprüft: P17v4-N1 (Einstellungen, die eine offene Seite von
