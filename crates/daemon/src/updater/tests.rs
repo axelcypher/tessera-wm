@@ -615,8 +615,15 @@ fn p14_two_quick_confirmations_install_once() {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    // The second request arrives while the first is still running: the update thread cannot
+    // finish it while the test holds the fake system. Without that, a fast runner finished the
+    // first (cancelled) installation before the second request, which then rightly found the
+    // thread idle and installed again.
+    let busy = env.system.0.lock().unwrap();
     assert!(handle.install("0.2.1").is_ok());
+    std::thread::sleep(Duration::from_millis(300));
     let second = handle.install("0.2.1");
+    drop(busy);
     std::thread::sleep(Duration::from_millis(500));
     let installs = env.system.0.lock().unwrap().installs.len();
     assert!(second.is_err() || installs == 1, "second request: {second:?}, installer runs: {installs}");
