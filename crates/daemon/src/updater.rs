@@ -20,9 +20,10 @@
 //!    release's `SHA256SUMS.txt`, both only files of the release, through their API addresses
 //!    (with the token); GitHub answers with a redirect, which the updater follows itself and only
 //!    to GitHub's storage ([`is_storage_redirect`]), without the token (`Updater::fetch_asset`).
-//!    The installer is used only if its SHA-256 checksum matches. The files are not signed: the
-//!    checksum guards against damaged and swapped downloads, HTTPS (WinHTTP with the Windows
-//!    certificate store) against a forged source.
+//!    The installer is used only if its SHA-256 checksum matches. Releases after 0.5.0 carry an
+//!    Authenticode signature (the Latinum certificate, docs/installation.md), which the updater
+//!    does not check: the checksum guards against damaged and swapped downloads, HTTPS (WinHTTP
+//!    with the Windows certificate store) against a forged source.
 //! 4. **Install:** `msiexec /i … /passive` (Windows asks for administrator rights). The installer
 //!    closes the running Tessera programs, replaces them and starts the window manager again
 //!    (see `packaging/wix/Tessera.wxs`). A copy that was not installed with the installer (the

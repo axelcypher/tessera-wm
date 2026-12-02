@@ -13,12 +13,12 @@ name: Package
 #
 # Version and build number: .github/scripts/release.sh (docs/releasing.md, "Build numbers").
 #
-# Code signing is optional: with the repository secrets WINDOWS_CERT_PFX (the .pfx file,
-# base64 encoded) and WINDOWS_CERT_PASSWORD the executables and the MSI are signed with
-# Authenticode (packaging/sign.ps1); without them the artifacts are built unsigned. A .pfx only
-# works for certificates of an internal CA: publicly trusted code signing certificates keep
-# their key in hardware or a signing service (docs/releasing.md, "Code signing"). The callers
-# pass the secrets with `secrets: inherit`.
+# Code signing: with the repository secrets LATINUM_SIGN_PFX_BASE64 (the .pfx file of the
+# self-issued Latinum certificate, base64 encoded) and LATINUM_SIGN_PASSWORD the executables
+# and the MSI are signed with Authenticode (packaging/sign.ps1, which accepts only that
+# certificate); docs/releasing.md, "Code signing". A test build without the secrets is built
+# unsigned with a warning; a release without them fails. The callers pass exactly these two
+# secrets.
 #
 # Actions are pinned to commit SHAs (the comment names the release); Dependabot updates them.
 
@@ -29,6 +29,14 @@ on:
         description: "`test` or `release`"
         required: true
         type: string
+    # Only these two secrets reach this workflow (the callers name them, no `secrets: inherit`).
+    secrets:
+      LATINUM_SIGN_PFX_BASE64:
+        description: The .pfx of the Latinum code signing certificate, base64 encoded
+        required: false
+      LATINUM_SIGN_PASSWORD:
+        description: The password of that .pfx
+        required: false
     outputs:
       version:
         description: The version of Cargo.toml
@@ -62,7 +70,7 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER == 'helen' && '["self-hosted","windows","helen"]' || '"windows-latest"') }}
     timeout-minutes: 120
     env:
-      SIGNING: ${{ secrets.WINDOWS_CERT_PFX != '' && secrets.WINDOWS_CERT_PASSWORD != '' }}
+      SIGNING: ${{ secrets.LATINUM_SIGN_PFX_BASE64 != '' && secrets.LATINUM_SIGN_PASSWORD != '' }}
     outputs:
       version: ${{ steps.info.outputs.version }}
       build: ${{ steps.info.outputs.build }}
@@ -74,6 +82,13 @@ jobs:
         shell: bash
         run: |
           echo "::error::unknown channel '${{ inputs.channel }}'"
+          exit 1
+      - name: Require the signing certificate for a release
+        # Before the build: a release is published only signed (docs/releasing.md, "Code signing").
+        if: inputs.channel == 'release' && env.SIGNING != 'true'
+        shell: bash
+        run: |
+          echo "::error::A release is only built signed, but LATINUM_SIGN_PFX_BASE64 or LATINUM_SIGN_PASSWORD is missing."
           exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -116,8 +131,8 @@ jobs:
         if: env.SIGNING == 'true'
         shell: pwsh
         env:
-          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          LATINUM_SIGN_PFX_BASE64: ${{ secrets.LATINUM_SIGN_PFX_BASE64 }}
+          LATINUM_SIGN_PASSWORD: ${{ secrets.LATINUM_SIGN_PASSWORD }}
         run: >-
           ./packaging/sign.ps1 target/release/tessera.exe target/release/tesserac.exe
           target/release/tessera-bar.exe target/release/tessera-fx.exe target/release/tessera-settings.exe
@@ -126,7 +141,7 @@ jobs:
       - name: Note unsigned build
         if: env.SIGNING != 'true'
         shell: pwsh
-        run: Write-Output "::notice::No signing certificate configured (WINDOWS_CERT_PFX, WINDOWS_CERT_PASSWORD); the artifacts are not signed."
+        run: Write-Output "::warning::No signing certificate (LATINUM_SIGN_PFX_BASE64, LATINUM_SIGN_PASSWORD missing, or a test build not from dev); the test build is not signed."
 
       - name: Third-party notices
         shell: pwsh
@@ -204,8 +219,8 @@ jobs:
         if: env.SIGNING == 'true'
         shell: pwsh
         env:
-          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          LATINUM_SIGN_PFX_BASE64: ${{ secrets.LATINUM_SIGN_PFX_BASE64 }}
+          LATINUM_SIGN_PASSWORD: ${{ secrets.LATINUM_SIGN_PASSWORD }}
         run: ./packaging/sign.ps1 "dist/${{ steps.info.outputs.name }}.msi"
 
       - name: Checksums

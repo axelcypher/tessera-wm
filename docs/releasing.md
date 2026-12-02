@@ -173,16 +173,45 @@ The build number comes from the environment variable `TESSERA_BUILD_NUMBER`
 
 ## Code signing
 
-The release is **not signed** yet. `packaging/sign.ps1` signs the executables (before they go
-into the MSI) and then the MSI with `signtool`, with an RFC 3161 timestamp, and verifies the
-result; the release workflow calls it when the secrets `WINDOWS_CERT_PFX` and
-`WINDOWS_CERT_PASSWORD` exist. That only works with a certificate whose private key can be
-exported as a `.pfx` file, i.e. one of an internal CA (useful inside an organisation that trusts
-that CA, e.g. for AppLocker or WDAC publisher rules). Publicly trusted code signing certificates
-(OV and EV) have been issued since June 2023 only with the key in a hardware security module:
-a USB token, which a hosted CI runner cannot use, or a cloud signing service.
+Test builds and releases are signed with the self-issued **Latinum** code signing certificate
+(subject `CN=Latinum`, thumbprint `ACBC5CA496DA5A78048D7257EFC973874D5233E3`, RSA 3072, valid until
+2036-11-29). All Latinum apps (Tessera, Castellan, Cavea, Scry, Fenestra) share it, so a user who
+trusts it once trusts all of them ([installation.md](installation.md#verifying-a-download)). It
+was created on the maintainer's PC on 2026-12-02; the private key exists only there, in the
+maintainer's backup and in the repository secrets:
 
-An official signed release therefore needs one of these services. What each takes:
+| Secret | Content |
+|---|---|
+| `LATINUM_SIGN_PFX_BASE64` | The certificate with its private key (`.pfx`), base64 encoded |
+| `LATINUM_SIGN_PASSWORD` | The password of the `.pfx` |
+
+`packaging/sign.ps1` signs the executables (before they go into the MSI) and then the MSI with
+`signtool` (SHA-256, RFC 3161 timestamp from `SIGNING_TIMESTAMP_URL`, default DigiCert's; a
+timestamp server that does not answer gets two more tries, then the build fails). It accepts only
+the Latinum certificate: its public part is checked in as `packaging/latinum-codesign.cer`, a
+`.pfx` with another certificate fails the build, and so does an `installation.md` that does not
+name the thumbprint of that file; every pull request checks the certificate, both documents and
+the secrets the callers pass in CI (`.github/scripts/check-signing.sh`). Windows does not trust
+the self-issued certificate on the runner, so `signtool verify /pa` would fail; the script checks
+every file with `Get-AuthenticodeSignature` instead (signed by exactly that certificate, status
+`Valid` or `UnknownError` for an untrusted root, with a timestamp). The `.pfx` is written to the job's temporary
+folder only for the call and removed again; the password reaches `signtool` on its command
+line, where other processes of the runner could see it for the duration of the call.
+
+`package.yml` signs in both channels when both secrets exist. A test build without them is
+built unsigned with a warning; a release without them fails before the build.
+Renewing the certificate means: new secrets in every Latinum repository, the new
+`packaging/latinum-codesign.cer`, the new thumbprint here and in
+[installation.md](installation.md#verifying-a-download) (and the same in the other apps), and a
+note in the changelog.
+
+### A publicly trusted certificate
+
+The Latinum certificate keeps SmartScreen warning and Windows naming an unknown publisher on PCs
+that do not trust it. Publicly trusted code signing certificates (OV and EV) have been issued
+since June 2023 only with the key in a hardware security module: a USB token, which a hosted CI
+runner cannot use, or a cloud signing service. A release Windows trusts out of the box therefore
+needs one of these services. What each takes:
 
 | | What is needed | Publisher shown by Windows |
 |---|---|---|
@@ -193,9 +222,9 @@ An official signed release therefore needs one of these services. What each take
 Whichever service is used, the workflow has to keep the order it has now — sign the
 executables, build the MSI from them, sign the MSI, compute the checksums last — and should run
 the signing only for a release run on `main`, with the credentials in a GitHub *environment*
-that requires an approval. `packaging/sign.ps1` would get a second mode for the service (the
-`.pfx` mode stays for internal certificates); the documentation then has to name the publisher
-in [installation.md](installation.md#verifying-a-download).
+that requires an approval. `packaging/sign.ps1` would get a second mode for the service; the
+documentation then has to name the publisher in
+[installation.md](installation.md#verifying-a-download).
 
 ## Build provenance
 
@@ -219,7 +248,7 @@ pushed by hand names the tag (`--source-ref refs/tags/v0.2.0`).
 workflow with `id-token: write` and `attestations: write`, also on a branch, could). Unlike
 the checksums, which come from the same release page as the files, this detects a file that
 was not built by this repository's release workflow from that ref. Windows does not evaluate it:
-SmartScreen, AppLocker and WDAC still see an unsigned file.
+SmartScreen, AppLocker and WDAC only see the Authenticode signature.
 
 * **Only for public repositories:** GitHub offers attestations for private repositories only
   with GitHub Enterprise Cloud. While the repository is private, the job is skipped

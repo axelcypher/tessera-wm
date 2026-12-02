@@ -23,4 +23,7 @@ jobs:
     uses: ./.github/workflows/package.yml
     with:
       channel: test
-    secrets: inherit
+    # Only test builds of dev are signed; one started by hand from another branch is not.
+    secrets:
+      LATINUM_SIGN_PFX_BASE64: ${{ github.ref == 'refs/heads/dev' && secrets.LATINUM_SIGN_PFX_BASE64 || '' }}
+      LATINUM_SIGN_PASSWORD: ${{ github.ref == 'refs/heads/dev' && secrets.LATINUM_SIGN_PASSWORD || '' }}
