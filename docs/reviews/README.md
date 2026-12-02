@@ -96,6 +96,7 @@ abgelegt und begründet die vergebene Note.
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Signieren mit dem Latinum-Zertifikat, PR #29) | 10 | 8.8 | **bestanden** | [phase-7-attempt-10.md](phase-7-attempt-10.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachprüfung: P7v10-N1 bis N5) | 11 | 9.0 | **bestanden** | [phase-7-attempt-11.md](phase-7-attempt-11.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Signier-Secrets nur auf `main` und Versions-Tags, PR #30) | 12 | 9.1 | **bestanden** | [phase-7-attempt-12.md](phase-7-attempt-12.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachprüfung: P7v12-N1 und N2, PR #30) | 13 | 9.3 | **bestanden** | [phase-7-attempt-13.md](phase-7-attempt-13.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
 | 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
@@ -190,6 +191,15 @@ abgelegt und begründet die vergebene Note.
   (Niedrig): P7v12-N1 (ein Probelauf von Hand auf einem Versions-Tag, das nicht auf `main` liegt,
   bekommt die Secrets; `check-release` prüft die Lage nur beim Push) und P7v12-N2 (`releasing.md`:
   „Test builds“ nennt die Bindung an `dev` nicht, fehlende Leerzeile vor „Renewing the certificate“).
+  Versuch 13 (9.3, bestanden) hat die Nachbesserung nachgeprüft: P7v12-N1 ist behoben, die Sperre in
+  `release.yml` lautet jetzt `(github.ref == 'refs/heads/main' || needs.check.outputs.publish == 'true')`;
+  ein Lauf von Hand bekommt die Secrets nur noch auf `main`, ein Tag nur, wenn `check-release` es nach
+  der Prüfung der Lage auf `main` veröffentlicht. P7v12-N2 ist behoben, und `check-signing.sh` sucht
+  fremde Workflows jetzt auch ohne Groß-/Kleinschreibung, in der Index-Schreibweise und mit
+  `toJSON(secrets)`. Keine neuen Befunde. Hinweise: Die Zählprüfung in den erlaubten Aufrufern
+  (`release.yml`, `testbuild.yml`) erkennt eine zweite Lesestelle in anderer Schreibweise oder
+  `toJSON(secrets)` nicht (außerhalb des Bedrohungsmodells); `review-tests/phase-7-attempt-12.sh` ist
+  durch `review-tests/phase-7-attempt-13.sh` ersetzt.
 - **Phase 17, Stream-Deck-Plugin (Versuch 4, 8.90, bestanden):** Alle Befunde aus Versuch 3 sind
   behoben (Beleg im Bericht, mit Umgehungsversuchen der Bestätigung). Die drei neuen Befunde (alle
   Niedrig) danach behoben, nicht nachgeprüft: P17v4-N1 (Einstellungen, die eine offene Seite von
