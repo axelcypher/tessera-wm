@@ -140,10 +140,11 @@ Two manual ways remain:
   git push origin v0.7.0
   ```
 
-* **Dry run:** the workflow *Release* started by hand on any branch or tag (*Actions → Release →
-  Run workflow*) builds and tests everything and keeps the zip, the MSI, the Stream Deck
+* **Dry run:** the workflow *Release* started by hand on `main` or a version tag (*Actions →
+  Release → Run workflow*) builds and tests everything and keeps the zip, the MSI, the Stream Deck
   plugin and `SHA256SUMS.txt` with the release names as an artifact of the run, without
-  publishing anything.
+  publishing anything. Started on another branch it stops at the signing check, because only
+  `main` and version tags get the signing secrets (see [Code signing](#code-signing)).
 
 Runs that may publish wait for each other (one concurrency group), so a version is published
 once even when the push to `main` and a tag pushed by hand meet.
@@ -200,6 +201,14 @@ line, where other processes of the runner could see it for the duration of the c
 
 `package.yml` signs in both channels when both secrets exist. A test build without them is
 built unsigned with a warning; a release without them fails before the build.
+
+The callers pass the secrets only where signing belongs: `testbuild.yml` only on `dev`,
+`release.yml` only on `main` and on version tags `v*` (a pushed tag must be on `main`). A run
+started by hand on another branch therefore gets no secrets: a test build stays unsigned, a dry
+run of a release stops. GitHub offers environments with a branch rule, which would enforce this
+on the server, for private repositories only in paid plans; the guard in the workflows protects
+against such a run by mistake, not against a workflow changed on purpose, and
+`check-signing.sh` makes sure the guard stays.
 Renewing the certificate means: new secrets in every Latinum repository, the new
 `packaging/latinum-codesign.cer`, the new thumbprint here and in
 [installation.md](installation.md#verifying-a-download) (and the same in the other apps), and a
