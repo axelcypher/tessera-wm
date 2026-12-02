@@ -82,7 +82,8 @@ pub struct InspectorEvent {
     pub action: String,
     /// The key the inspector belongs to.
     pub context: String,
-    /// What the inspector sent: `{"request": "tiles"}` asks for the tiles to choose from.
+    /// What the inspector sent: `{"request": "check", "settings": {…}}` asks what the settings
+    /// mean, with `"confirm": true` also confirms their tile on this computer.
     #[serde(default)]
     pub payload: Value,
 }

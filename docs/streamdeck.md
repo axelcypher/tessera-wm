@@ -47,14 +47,47 @@ executable, the manifest, the images, the settings page, `LICENSE` and
 | **Advanced** | *Fetch every* (seconds, 5 to 3600, default 15), *Warn from* and *Critical from* (per cent, default 85 and 95), *Language* of the tile's texts (like Windows, German or English), for Kubernetes *Show Longhorn* (default on), for Glances the *Mount points* to show (comma separated; empty: all) |
 
 These are the keys of a tile in `tessera.toml` with the same defaults and limits, so a key looks
-and behaves like the tile on Tessera's wallpaper. The settings page asks the plugin what the
-settings mean and shows it below the fields: what is missing or wrong (the field is marked),
-the name the key shows and the entries of the Credential Manager that Castellan fills for it.
-The key itself says the same in short (*no address*, *invalid credential*, …).
+and behaves like the tile on Tessera's wallpaper. The page shows only the fields the chosen kind
+reads; the others are stored empty, so a credential typed for another kind does not stay behind
+unseen. The settings page asks the plugin what the settings mean and shows it below the fields:
 
-The settings belong to the key and are stored by the Stream Deck application (in its profiles,
-so they move with a profile that is exported or imported); the plugin keeps no files of its own
+* what is missing or wrong (the field is marked); the key says the same in short (*no address*,
+  *invalid credential*, …) and asks nothing;
+* the hints `tessera validate` gives for the same tile (the field is marked in yellow; the key
+  works anyway): an own link that cannot be opened, credentials sent over `http://` (for kinds
+  that always send them), a user name without a password or the other way round, Kubernetes
+  without a name or token reference, *Warn from* above *Critical from*;
+* whether the tile still has to be [confirmed on this computer](#confirming-a-tile-on-this-computer);
+* the name the key shows and the entries of the Credential Manager that Castellan fills for it.
+
+The settings belong to the key and are stored by the Stream Deck application in its profiles, so
+they move with a profile that is exported or imported. The plugin keeps no files of its own
 except its log and its [app list](#credentials).
+
+## Confirming a tile on this computer
+
+Because the settings of a key travel with a profile, a profile from someone else could bring a
+key whose address collects the credentials it is sent. So the plugin asks a system, and sends it
+credentials, only for a tile that has been confirmed on this computer:
+
+* Entering the address on the settings page confirms the tile: every change made on the page
+  after that confirms the tile it makes (kind, address and credential fields).
+* A key whose tile is not confirmed (from an imported profile, or set up on another computer)
+  shows its name and *confirm in the settings*, and asks nothing. Its settings page names the
+  host the credentials would go to and offers **Confirm**.
+* Changing the address, the kind or a credential field elsewhere (in another profile, by
+  importing) makes a new tile that needs its own confirmation. The name, the column, the own
+  link and the advanced settings do not count, except the name for Kubernetes, which names the
+  standard entries.
+
+The confirmed tiles are kept in the plugin's global settings, which the Stream Deck application
+stores for the plugin on this computer and not in a profile: the kind, the address, the name
+(for Kubernetes) and the credential fields the kind reads (references and a user name, never a
+value), with the day a key last showed the tile. A tile that no key showed for 30 days (its key
+was removed or set up differently) is forgotten and must be confirmed again; at most 100 tiles
+are kept. While a key is being set up, its intermediate states are not kept: a new tile confirmed
+from a key replaces the one the same key confirmed before in this run, unless another key shows
+that one.
 
 ## What a key shows
 
@@ -102,23 +135,20 @@ example `apps/server/argocd/api-tessera/TOKEN` (for Kubernetes named after the k
 `apps/server/<name>/api-tessera/TOKEN`); a `vault:` reference reads the entry named after the
 Vault field; `credman:` and `env:` work as in Tessera. Anything else in a credential field (a
 token typed in, for example) is refused: the key says *invalid credential* and asks nothing, and
-the value is not stored among the tiles the plugin remembers.
+the value is not stored among the confirmed tiles.
 
 Castellan fills these entries from Vault using the *app lists* of the Latinum applications. The
 plugin keeps a list of its own: `%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json`
 (format 1, app `tessera-streamdeck`, display name *Tessera Stream Deck*), with the entries of the
 tiles set up on its keys, without the update token (the plugin does not update itself).
 
-The Stream Deck application tells the plugin about a key only while it is visible. So that the
-list also names the keys of pages and folders that are not open, the plugin remembers every
-tile it has seen on a key, with the day it saw it last, in its global settings (stored by the
-Stream Deck application with its profiles): only the kind, the address, the name and the
-credential fields (references and a user name, never a value). A tile that no key showed for
-30 days (its key was removed or set up differently) is forgotten; at most 100 tiles are kept.
-The list is written once the remembered tiles have been read at the plugin's start and whenever
-a key brings a new tile, only when its content changes. Fields of two tiles whose entries
-differ only in upper and lower case, with different Vault fields, are left out of the list. The
-list holds names and Vault paths, never values.
+The list names the entries of the [confirmed tiles](#confirming-a-tile-on-this-computer), so
+it also covers the keys of pages and folders that are not open (the Stream Deck application
+tells the plugin about a key only while it is visible), and never a tile of an imported profile
+that was not confirmed. The list is written once the confirmed tiles have been read at the
+plugin's start and whenever a tile is confirmed or forgotten, only when its content changes.
+Fields of two tiles whose entries differ only in upper and lower case, with different Vault
+fields, are left out of the list. The list holds names and Vault paths, never values.
 
 HTTPS uses the certificates Windows trusts, as Tessera does (paragraph *Certificates* there): a
 cluster with its own CA needs that CA among the user's trusted root certificates.
@@ -127,8 +157,11 @@ cluster with its own CA needs that CA among the user's trusted root certificates
 
 * The plugin only reads: it asks the systems the same read-only questions as Tessera's tiles,
   and it changes nothing anywhere.
+* Credentials go only to the address of a tile confirmed on this computer, so a key brought by
+  an imported profile cannot send them elsewhere until its host has been seen and confirmed on
+  the settings page.
 * Secrets never reach a key, the settings page, the Stream Deck application or the log: the key
-  settings and the remembered tiles hold only references to credentials (`credman:`, `env:`,
+  settings and the confirmed tiles hold only references to credentials (`credman:`, `env:`,
   `vault:`), and the settings page learns only entry names and purposes.
 * It connects to the Stream Deck application on `127.0.0.1` (the port the application gives it)
   and to the addresses of the tiles, nothing else.
@@ -145,6 +178,9 @@ end and a crash with its place.
   the page keeps asking and shows the answer as soon as the plugin answers. A log without the
   line *first event of the Stream Deck application* means that the application never spoke to
   the plugin.
+* **A key says *confirm in the settings*:** its tile is not confirmed on this computer (see
+  [Confirming a tile](#confirming-a-tile-on-this-computer)). Open its settings, check the host
+  the page names and press **Confirm**.
 * **A key says that an entry is missing:** the entry is not in the Credential Manager. Switch on
   Castellan's automatic sync (or run it once): the entries of the keys are in the plugin's app
   list. The settings page names them.
@@ -165,7 +201,7 @@ end and a crash with its place.
 The crate [`tessera-streamdeck`](../crates/streamdeck) is the plugin: `args` (the command line
 of the Stream Deck application), `protocol` (the events and messages of the Stream Deck SDK 2 and
 the settings of a key), `setup` (the tile the settings describe, with Tessera's defaults),
-`known` (the tiles seen on keys, in the global settings), `applist` (the app list for
+`known` (the tiles confirmed on this computer, in the global settings), `applist` (the app list for
 Castellan), `key` (the key images), `plugin` (the state without I/O) and `run` (the WebSocket
 connection and the loop). The settings page is `plugin/pi` (`pi.js`, tested with node by
 `tests/pi_page.rs`). The code lives in Tessera's repository because it shares the fetching and

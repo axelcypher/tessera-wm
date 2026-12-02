@@ -20,11 +20,11 @@ for (const m of html.matchAll(/<select id="([^"]+)">([\s\S]*?)<\/select>/g)) {
   staticOptions[m[1]] = [...m[2].matchAll(/<option value="([^"]*)"/g)].map((o) => ({ value: o[1], textContent: "" }));
 }
 // The rows shown for some kinds only: the id of their field and the kinds.
-const kindRows = [...html.matchAll(/data-kinds="([^"]+)">\s*<label for="([^"]+)"/g)].map((m) => ({
-  field: m[2],
-  dataset: { kinds: m[1] },
-  hidden: false,
-}));
+const kindRows = [...html.matchAll(/data-kinds="([^"]+)" data-field="([^"]+)">\s*<label for="([^"]+)"/g)].map((m) => {
+  assert.strictEqual(m[2], m[3], "the field of a row is the one its label names");
+  return { field: m[2], dataset: { kinds: m[1], field: m[2] }, hidden: false };
+});
+assert.strictEqual(kindRows.length, 7, "the rows of the kinds are found in the page");
 const hiddenAtFirst = new Set([...html.matchAll(/id="([^"]+)"[^>]*\shidden/g)].map((m) => m[1]));
 
 function element(id) {
@@ -144,10 +144,11 @@ const tests = {
       action: "io.github.axelcypher.tessera.tile",
       event: "sendToPlugin",
       context: "PI",
-      payload: { request: "check", settings: checks(p)[0].payload.settings },
+      payload: { request: "check", settings: checks(p)[0].payload.settings, confirm: false },
     });
     assert.strictEqual(checks(p)[0].payload.settings.url, "https://gatus.example.internal");
-    answer(p, { lang: "de", problem: null, field: null, name: "Gatus", entries: [GATUS_ENTRY] });
+    answer(p, { lang: "de", problem: null, field: null, confirmed: true, name: "Gatus", entries: [GATUS_ENTRY] });
+    assert.strictEqual(p.elements.confirmBox.hidden, true, "nothing to confirm");
     assert.strictEqual(waiting.hidden, true);
     assert.strictEqual(problem.hidden, true);
     assert.strictEqual(name.placeholder, "Gatus", "the name the key shows when the field is empty");
@@ -248,12 +249,16 @@ const tests = {
       longhorn: true,
     };
     assert.deepStrictEqual(stored, { event: "setSettings", context: "PI", payload: expected });
-    assert.deepStrictEqual(lastOf(p, "sendToPlugin").payload, { request: "check", settings: expected });
+    assert.deepStrictEqual(lastOf(p, "sendToPlugin").payload, { request: "check", settings: expected, confirm: true });
     e.longhorn.checked = false;
     e.language.value = "en";
     e.longhorn.listeners.change();
-    assert.strictEqual(lastOf(p, "setSettings").payload.longhorn, false);
+    assert.strictEqual(lastOf(p, "setSettings").payload.longhorn, true, "Glances shows no Longhorn: stored as the default");
     assert.strictEqual(lastOf(p, "setSettings").payload.language, "en");
+    e.kind.value = "kubernetes";
+    e.kind.listeners.change();
+    assert.strictEqual(lastOf(p, "setSettings").payload.longhorn, false);
+    assert.strictEqual(lastOf(p, "setSettings").payload.mounts, "", "Kubernetes reads no mount points");
   },
   "settings changed elsewhere reach the page and are checked"() {
     const p = page();
@@ -293,6 +298,125 @@ const tests = {
     open(p, {}, "en");
     const label = p.texts.find((el) => el.dataset.text === "link");
     assert.strictEqual(label.textContent, "Own link", "as in the documentation");
+  },
+  "a tile not confirmed here names its host and is confirmed with the button"() {
+    const p = page();
+    open(p, { kind: "gatus", url: "https://g.example.internal", name: "Status" });
+    const { confirmBox, confirmNote, confirm, entriesTitle, entries } = p.elements;
+    assert.strictEqual(confirmBox.hidden, true, "hidden until the plugin answers");
+    answer(p, { lang: "de", problem: null, field: null, confirmed: false, host: "g.example.internal", name: "Status", entries: [] });
+    assert.strictEqual(confirmBox.hidden, false);
+    assert.ok(confirmNote.textContent.includes("g.example.internal"), confirmNote.textContent);
+    assert.ok(confirmNote.textContent.startsWith("Diese Kachel ist auf diesem Rechner nicht bestätigt"), confirmNote.textContent);
+    assert.strictEqual(entriesTitle.hidden, true, "no app list entries before the confirmation");
+    assert.strictEqual(entries.hidden, true);
+    p.elements.name.value = "Uptime";
+    p.elements.name.listeners.change();
+    assert.strictEqual(lastOf(p, "sendToPlugin").payload.confirm, false, "changing the name does not confirm");
+    confirm.listeners.click();
+    const asked = lastOf(p, "sendToPlugin").payload;
+    assert.strictEqual(asked.confirm, true);
+    assert.strictEqual(asked.settings.url, "https://g.example.internal");
+    assert.strictEqual(asked.settings.name, "Uptime", "the settings as shown");
+    answer(p, { lang: "de", problem: null, field: null, confirmed: true, host: "g.example.internal", name: "Uptime", entries: [GATUS_ENTRY] });
+    assert.strictEqual(confirmBox.hidden, true);
+    assert.strictEqual(entriesTitle.hidden, false);
+    assert.strictEqual(entries.children.length, 1);
+  },
+  "nothing is offered to confirm while the settings are wrong or no kind is chosen"() {
+    const p = page();
+    open(p, { kind: "gatus", url: "ftp://g.example.internal" });
+    answer(p, { lang: "en", problem: "the address is not http(s)", field: "url", confirmed: false, host: "", name: "Gatus", entries: [] });
+    assert.strictEqual(p.elements.confirmBox.hidden, true);
+    const q = page();
+    open(q, {});
+    answer(q, { lang: "en", problem: null, field: null, confirmed: false, host: "", name: "?", entries: [] });
+    assert.strictEqual(q.elements.confirmBox.hidden, true);
+  },
+  "entering the address on this page confirms the tile it makes"() {
+    const p = page();
+    open(p, {});
+    const e = p.elements;
+    e.kind.value = "gatus";
+    e.kind.listeners.change();
+    assert.strictEqual(lastOf(p, "sendToPlugin").payload.confirm, false, "no address entered yet");
+    e.url.value = "https://g.example.internal";
+    e.url.listeners.change();
+    assert.strictEqual(lastOf(p, "sendToPlugin").payload.confirm, true);
+    e.token.value = "credman:gatus";
+    e.token.listeners.change();
+    assert.strictEqual(lastOf(p, "sendToPlugin").payload.confirm, true, "each later change too");
+    assert.strictEqual(lastOf(p, "sendToPlugin").payload.settings.token, "credman:gatus");
+    // Settings changed elsewhere are only checked, never confirmed by that.
+    p.socket().onmessage({ data: JSON.stringify({ event: "didReceiveSettings", payload: { settings: { kind: "gatus", url: "https://other.example.internal" } } }) });
+    assert.strictEqual(lastOf(p, "sendToPlugin").payload.confirm, false);
+  },
+  "hints are listed and their fields marked"() {
+    const p = page();
+    open(p, { kind: "kubernetes", url: "https://k3s.example.internal:6443", link: "ftp://x" });
+    answer(p, {
+      lang: "en",
+      problem: null,
+      field: null,
+      confirmed: true,
+      hints: [
+        { field: "link", text: "The own link is not an http(s) address." },
+        { field: "name", text: "Without a name, Kubernetes shows its address." },
+        { field: "url", text: 7 },
+        null,
+      ],
+      name: "Kubernetes",
+      entries: [],
+    });
+    const { hints, link, name, url } = p.elements;
+    assert.strictEqual(hints.hidden, false);
+    assert.deepStrictEqual(hints.children.map((li) => li.textContent), [
+      "The own link is not an http(s) address.",
+      "Without a name, Kubernetes shows its address.",
+    ]);
+    assert.strictEqual(link.classList.contains("hinted"), true);
+    assert.strictEqual(name.classList.contains("hinted"), true);
+    assert.strictEqual(url.classList.contains("hinted"), false, "a hint without text is left out");
+    assert.strictEqual(link.classList.contains("invalid"), false, "a hint is not a problem");
+    answer(p, { lang: "en", problem: null, field: null, confirmed: true, hints: [], name: "Kubernetes", entries: [] });
+    assert.strictEqual(hints.hidden, true);
+    assert.strictEqual(link.classList.contains("hinted"), false);
+  },
+  // Review phase 17, attempt 3, N3: a credential field of another kind kept its value, hidden.
+  "the fields of another kind are stored empty"() {
+    const p = page();
+    open(p, { kind: "gatus", url: "https://g.example.internal", password: "credman:gatus", username: "admin" });
+    p.elements.kind.value = "komodo";
+    p.elements.kind.listeners.change();
+    const sent = lastOf(p, "setSettings").payload;
+    assert.strictEqual(sent.password, "", "Komodo reads no password");
+    assert.strictEqual(sent.username, "");
+    assert.strictEqual(sent.url, "https://g.example.internal", "the address belongs to every kind");
+    assert.strictEqual(p.row("password").hidden, true);
+    assert.deepStrictEqual(lastOf(p, "sendToPlugin").payload.settings, sent, "checked as stored");
+  },
+  // Review phase 17, attempt 3: the answer is shown as text, never as markup.
+  "names, hints and entries from the answer are text"() {
+    const p = page();
+    open(p, { kind: "gatus", url: "https://g.example.internal" });
+    const evil = "<img src=x onerror=alert(1)>";
+    answer(p, {
+      lang: "en",
+      problem: evil,
+      field: "nope",
+      hints: [{ field: "nope", text: evil }],
+      confirmed: false,
+      host: evil,
+      name: evil,
+      entries: [{ target: evil, purpose: evil }, { target: 5 }, null],
+    });
+    assert.strictEqual(p.elements.problem.textContent, evil);
+    assert.strictEqual(p.elements.hints.children[0].textContent, evil);
+    assert.strictEqual(p.elements.entries.children.length, 1, "entries without a text target are left out");
+    assert.strictEqual(p.elements.entries.children[0].textContent, evil + " (" + evil + ")");
+    assert.strictEqual(p.elements.name.placeholder, evil);
+    answer(p, { lang: "en", problem: null, field: null, confirmed: false, host: evil, name: "Gatus", entries: [] });
+    assert.ok(p.elements.confirmNote.textContent.includes(evil), "the host as text");
   },
 };
 

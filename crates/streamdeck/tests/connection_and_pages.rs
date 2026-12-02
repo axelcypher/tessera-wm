@@ -21,7 +21,7 @@ use tessera_streamdeck::applist::AppList;
 use tessera_streamdeck::args::Launch;
 use tessera_streamdeck::key::{message_svg, tile_svg};
 use tessera_streamdeck::plugin::{Effect, Now, Plugin};
-use tessera_streamdeck::protocol::{Incoming, KeyEvent, KeyPayload, Outgoing};
+use tessera_streamdeck::protocol::{GlobalSettingsEvent, Incoming, KeyEvent, KeyPayload, Outgoing};
 use tessera_streamdeck::run::run;
 use tungstenite::{Message, WebSocket};
 
@@ -30,6 +30,20 @@ const ACTION: &str = "io.github.axelcypher.tessera.tile";
 /// The settings of a Gatus key.
 fn gatus() -> Value {
     json!({"kind": "gatus", "url": "https://gatus.example.internal", "language": "en"})
+}
+
+/// The global settings with the Gatus tile confirmed today.
+fn confirmed() -> Value {
+    let today = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
+    json!({"tiles": [{"tile": {"kind": "gatus", "url": "https://gatus.example.internal"}, "seen": today}]})
+}
+
+/// A plugin with the Gatus tile confirmed on this computer.
+fn trusting() -> Plugin {
+    let mut p = Plugin::new(Lang::En, "U");
+    let global = GlobalSettingsEvent { payload: KeyPayload { settings: confirmed() } };
+    p.handle(Incoming::DidReceiveGlobalSettings(global), Now::current());
+    p
 }
 
 fn key(context: &str, settings: Value) -> KeyEvent {
@@ -115,7 +129,7 @@ fn apply(thread: &TileThread, effects: &[Effect]) {
 
 #[test]
 fn a_first_answer_that_arrives_while_the_key_is_hidden_is_kept() {
-    let mut plugin = Plugin::new(Lang::En, "U");
+    let mut plugin = trusting();
     let fetch = Arc::new(SlowGatus(AtomicUsize::new(0)));
     let sink = Arc::new(Collect::default());
     let thread = TileThread::spawn(
@@ -204,7 +218,7 @@ fn no_character_that_xml_forbids_reaches_the_svg() {
 /// the tiles of the configuration.
 #[test]
 fn rapid_page_changes_ask_once() {
-    let mut plugin = Plugin::new(Lang::En, "U");
+    let mut plugin = trusting();
     let fetch = Arc::new(SlowGatus(AtomicUsize::new(0)));
     let sink = Arc::new(Collect::default());
     let thread = TileThread::spawn(
@@ -264,6 +278,8 @@ fn accept(listener: &TcpListener) -> (WebSocket<TcpStream>, TcpStream) {
     let Some(Message::Text(_)) = next(&mut ws) else { panic!("no registration") };
     let Some(Message::Text(t)) = next(&mut ws) else { panic!("no request for the global settings") };
     assert!(t.as_str().contains("getGlobalSettings"), "{t}");
+    let global = json!({"event": "didReceiveGlobalSettings", "payload": {"settings": confirmed()}});
+    ws.send(Message::text(global.to_string())).unwrap();
     (ws, stream)
 }
 

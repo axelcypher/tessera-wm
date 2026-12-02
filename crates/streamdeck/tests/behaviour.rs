@@ -57,8 +57,31 @@ fn plans(effects: &[Effect]) -> Vec<&Vec<TileQuery>> {
         .collect()
 }
 
+fn today() -> String {
+    chrono::Local::now().date_naive().format("%Y-%m-%d").to_string()
+}
+
+/// The global settings with `tiles` confirmed today.
+fn confirmed(tiles: &[Value]) -> Incoming {
+    let tiles: Vec<Value> = tiles.iter().map(|t| json!({"tile": t, "seen": today()})).collect();
+    Incoming::DidReceiveGlobalSettings(GlobalSettingsEvent {
+        payload: KeyPayload { settings: json!({ "tiles": tiles }) },
+    })
+}
+
+/// A plugin with `tiles` confirmed on this computer.
+fn trusting(tiles: &[Value]) -> Plugin {
+    let mut p = Plugin::new(Lang::En, "U");
+    p.handle(confirmed(tiles), Now::current());
+    p
+}
+
 fn inspector(payload: Value) -> Incoming {
-    Incoming::SendToPlugin(InspectorEvent { action: ACTION.into(), context: "a".into(), payload })
+    inspector_of("a", payload)
+}
+
+fn inspector_of(context: &str, payload: Value) -> Incoming {
+    Incoming::SendToPlugin(InspectorEvent { action: ACTION.into(), context: context.into(), payload })
 }
 
 fn key(context: &str, settings: Value) -> KeyEvent {
@@ -303,9 +326,9 @@ fn command_line_with_info_json_and_unknown_flags() {
 
 #[test]
 fn presses_links_and_keys_that_share_a_tile() {
-    let mut p = Plugin::new(Lang::En, "U");
-    let t0 = Now::current();
     let a = "https://gatus-a.example.internal";
+    let mut p = trusting(&[gatus_at(a), gatus_at("https://gatus-b.example.internal")]);
+    let t0 = Now::current();
     let out = p.handle(Incoming::WillAppear(key("k", gatus_at(a))), t0);
     assert_eq!(plans(&out).len(), 1);
     assert!(plans(&out)[0][0].url.starts_with("https://gatus-a."));
@@ -351,7 +374,8 @@ fn presses_links_and_keys_that_share_a_tile() {
 
 #[test]
 fn a_key_set_up_wrong_and_its_repair() {
-    let mut p = Plugin::new(Lang::En, "U");
+    let mut p =
+        trusting(&[json!({"kind": "gatus", "url": "https://gatus.example.internal", "token": "credman:my-gatus"})]);
     let now = Now::current();
     // A token itself instead of a reference: nothing is fetched and the key says so.
     let plain = json!({"kind": "gatus", "url": "https://gatus.example.internal", "token": "abc123"});
@@ -375,18 +399,21 @@ fn a_key_set_up_wrong_and_its_repair() {
 
 #[test]
 fn the_settings_page_learns_names_and_entries_never_values() {
-    let mut p = Plugin::new(Lang::En, "U");
-    let settings = json!({"kind": "kubernetes", "name": "k3s", "url": "https://k3s.example.internal:6443",
+    let settings = json!({"kind": "kubernetes", "name": "k3s", "url": "https://k3s.example.internal:6443/x?y=z",
         "token": "vault:apps/server/k3s/api-tessera#TOKEN"});
+    let mut p = trusting(std::slice::from_ref(&settings));
     let out = p.handle(inspector(json!({"request": "check", "settings": settings})), Now::current());
     let [Effect::Send(Outgoing::SendToPropertyInspector { action, context, payload })] = out.as_slice() else {
         panic!("{out:?}")
     };
     assert_eq!((action.as_str(), context.as_str()), (ACTION, "a"));
     let keys: Vec<&str> = payload.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["entries", "field", "lang", "name", "problem"]);
+    assert_eq!(keys, ["confirmed", "entries", "field", "hints", "host", "lang", "name", "problem"]);
     assert_eq!(payload["name"], "k3s");
-    assert!(!payload.to_string().contains("example.internal"), "the address is not echoed: {payload}");
+    assert_eq!(payload["confirmed"], true);
+    assert_eq!(payload["host"], "k3s.example.internal:6443", "only the host, for the confirmation");
+    let text = payload.to_string();
+    assert!(!text.contains("https://") && !text.contains("y=z") && !text.contains("/x"), "{payload}");
     // A key set up wrong learns what is wrong, never the value it typed.
     let out = p.handle(
         inspector(json!({"request": "check", "settings": {"kind": "argocd", "url": "https://a.example.internal",
@@ -405,7 +432,7 @@ fn the_settings_page_learns_names_and_entries_never_values() {
 /// last answer at once instead of the loading image.
 #[test]
 fn returning_to_a_page_shows_the_last_answer() {
-    let mut p = Plugin::new(Lang::En, "U");
+    let mut p = trusting(&[gatus()]);
     let now = Now::current();
     p.handle(Incoming::WillAppear(key("a", gatus())), now);
     let q = p.plan()[0].clone();
@@ -593,13 +620,12 @@ fn global(settings: Value) -> Incoming {
 }
 
 #[test]
-fn app_list_has_the_tiles_of_every_key_seen_and_is_written_on_change_only() {
+fn app_list_has_the_tiles_confirmed_here_and_is_written_on_change_only() {
     let dir = temp_dir("applist");
     let path = dir.join("credentials").join("tessera-streamdeck.json");
     let list = CastellanList::at(path.clone());
     let mut p = Plugin::new(Lang::En, "U");
     let now = Now::current();
-    // Keys on the open page, before the stored tiles arrive: nothing is stored or published yet.
     let keys = [
         json!({"kind": "backup-ui", "url": "https://backup.example.internal", "column": 2, "link": "https://x.example.internal"}),
         json!({"kind": "kubernetes", "name": "k3s", "url": "https://k3s.example.internal:6443",
@@ -609,33 +635,38 @@ fn app_list_has_the_tiles_of_every_key_seen_and_is_written_on_change_only() {
         json!({"kind": "glances", "url": "http://docker.example.internal:61208", "token": "credman:my-own-entry"}),
         json!({"kind": "gatus", "url": "https://gatus.example.internal", "token": "plain-value"}),
     ];
+    // Keys before the stored tiles arrive: nothing is stored or published yet.
     for (i, settings) in keys.iter().enumerate() {
         let out = p.handle(Incoming::WillAppear(key(&format!("k{i}"), settings.clone())), now);
         assert!(published(&out).is_none(), "nothing published before the stored tiles are read");
         assert!(!out.iter().any(|e| matches!(e, Effect::Send(Outgoing::SetGlobalSettings { .. }))));
     }
-    // The stored tiles arrive with a key of a page that is not open (Argo CD).
+    // The stored tiles arrive: Argo CD of 2026-01-01 is older than a month and forgotten; the keys
+    // are not confirmed, so the list is empty.
     let stored = json!({"tiles": [{"tile": {"kind": "argocd", "url": "https://argocd.example.internal"}, "seen": "2026-01-01"}]});
     let out = p.handle(global(stored), now);
-    let Some(Effect::Send(Outgoing::SetGlobalSettings { uuid, settings })) =
-        out.iter().find(|e| matches!(e, Effect::Send(Outgoing::SetGlobalSettings { .. })))
-    else {
-        panic!("{out:?}")
-    };
-    assert_eq!(uuid, "U");
-    let text = settings.to_string();
-    assert!(
-        !text.contains("plain-value") && !text.contains("column") && !text.contains("x.example.internal"),
-        "{text}"
-    );
-    let tiles = published(&out).unwrap();
+    assert!(out.iter().any(
+        |e| matches!(e, Effect::Send(Outgoing::SetGlobalSettings { settings, .. }) if settings["tiles"] == json!([]))
+    ));
+    assert_eq!(published(&out), Some(vec![]));
+    // Each key confirmed on its settings page; the one set up wrong cannot be.
+    let mut tiles = Vec::new();
+    for (i, settings) in keys.iter().enumerate() {
+        let request = json!({"request": "check", "settings": settings, "confirm": true});
+        let out = p.handle(inspector_of(&format!("k{i}"), request), now);
+        if let Some(Effect::Send(Outgoing::SetGlobalSettings { settings, .. })) =
+            out.iter().find(|e| matches!(e, Effect::Send(Outgoing::SetGlobalSettings { .. })))
+        {
+            let text = settings.to_string();
+            assert!(!text.contains("plain-value") && !text.contains("column") && !text.contains("x.example"), "{text}");
+        }
+        if let Some(t) = published(&out) {
+            tiles = t;
+        }
+    }
     let mut kinds: Vec<WidgetKind> = tiles.iter().map(|t| t.kind).collect();
     kinds.sort_by_key(|k| format!("{k:?}"));
-    assert_eq!(
-        kinds,
-        [WidgetKind::BackupUi, WidgetKind::Glances, WidgetKind::Kubernetes, WidgetKind::Kubernetes],
-        "Argo CD of 2026-01-01 is older than a month and forgotten; the key set up wrong is left out"
-    );
+    assert_eq!(kinds, [WidgetKind::BackupUi, WidgetKind::Glances, WidgetKind::Kubernetes, WidgetKind::Kubernetes]);
     list.publish(&tiles, false);
     let bytes = std::fs::read(&path).unwrap();
     let parsed = parse_app_list(&bytes).unwrap();
@@ -654,13 +685,10 @@ fn app_list_has_the_tiles_of_every_key_seen_and_is_written_on_change_only() {
     list.publish(&tiles, false);
     assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), modified);
 
-    // A key set up anew today: stored and published at once.
-    let out = p.handle(Incoming::DidReceiveSettings(key("k4", gatus())), now);
-    assert!(out.iter().any(|e| matches!(e, Effect::Send(Outgoing::SetGlobalSettings { .. }))));
-    assert_eq!(published(&out).unwrap().len(), 5);
-    // The same again: nothing stored.
+    // A key whose settings change to a tile not confirmed here: not stored, not published.
     let out = p.handle(Incoming::DidReceiveSettings(key("k4", gatus())), now);
     assert!(published(&out).is_none());
+    assert!(!out.iter().any(|e| matches!(e, Effect::Send(Outgoing::SetGlobalSettings { .. }))));
 
     // No tiles at all: an empty list.
     list.publish(&[], false);
@@ -720,6 +748,10 @@ fn the_loop_survives_noise_answers_pings_is_quiet_when_idle_and_ends_when_droppe
         serde_json::from_str::<Value>(t.as_str()).unwrap(),
         json!({"event": "getGlobalSettings", "context": "U"})
     );
+    // The key's tile is confirmed on this computer (stored exactly so: nothing to store again).
+    let global = json!({"event": "didReceiveGlobalSettings", "context": "U", "payload": {"settings": {"tiles": [
+        {"tile": {"kind": "gatus", "url": "https://g.example.internal"}, "seen": today()}]}}});
+    ws.send(Message::text(global.to_string())).unwrap();
 
     // Idle (no key): nothing is sent for a second.
     let start = Instant::now();

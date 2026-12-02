@@ -382,21 +382,27 @@ mod tests {
         assert_eq!(read_json(&mut ws), json!({"event": "registerPlugin", "uuid": "PLUGIN"}));
         assert_eq!(read_json(&mut ws), json!({"event": "getGlobalSettings", "context": "PLUGIN"}));
 
+        // No tile is confirmed on this computer yet.
+        ws.send(Message::text(json!({"event": "didReceiveGlobalSettings", "payload": {"settings": {}}}).to_string()))
+            .unwrap();
         let settings = json!({"kind": "gatus", "url": "https://gatus.example.internal", "language": "en"});
         let appear = json!({"event": "willAppear", "action": "io.github.axelcypher.tessera.tile", "context": "k1",
             "device": "d", "payload": {"settings": settings, "coordinates": {"column": 0, "row": 0}}});
         ws.send(Message::text(appear.to_string())).unwrap();
         let first = read_until(&mut ws, |v| v["event"] == "setImage");
         assert_eq!(first["context"], "k1");
-        let drawn = read_until(&mut ws, |v| v["event"] == "setImage" && image_text(v).contains(">1/2</text>"));
-        assert!(image_text(&drawn).contains(">nextcloud</text>"));
+        assert!(image_text(&first).contains(">confirm in the</text>"), "{}", image_text(&first));
+        assert_eq!(fetch.0.load(Ordering::SeqCst), 0, "not fetched before it is confirmed");
 
-        // The stored tiles arrive: the key's tile is added, stored and published.
-        let global = json!({"event": "didReceiveGlobalSettings", "payload": {"settings": {}}});
-        ws.send(Message::text(global.to_string())).unwrap();
+        // The settings page confirms the tile: stored, then fetched and drawn.
+        let check = json!({"event": "sendToPlugin", "action": "io.github.axelcypher.tessera.tile", "context": "k1",
+            "payload": {"request": "check", "settings": settings, "confirm": true}});
+        ws.send(Message::text(check.to_string())).unwrap();
         let stored = read_until(&mut ws, |v| v["event"] == "setGlobalSettings");
         assert_eq!(stored["context"], "PLUGIN");
         assert_eq!(stored["payload"]["tiles"][0]["tile"]["kind"], "gatus");
+        let drawn = read_until(&mut ws, |v| v["event"] == "setImage" && image_text(v).contains(">1/2</text>"));
+        assert!(image_text(&drawn).contains(">nextcloud</text>"));
 
         // A long press fetches again and confirms with the check mark.
         let press = |event: &str| {
@@ -417,7 +423,7 @@ mod tests {
         // Drain until the close handshake completes.
         while ws.read().is_ok() {}
         assert_eq!(plugin.join().unwrap(), Ok(()));
-        assert_eq!(*list.0.lock().unwrap(), (vec![WidgetKind::Gatus], 1), "the app list names the key's tile");
+        assert_eq!(*list.0.lock().unwrap(), (vec![WidgetKind::Gatus], 2), "empty at first, then the confirmed tile");
     }
 
     #[test]

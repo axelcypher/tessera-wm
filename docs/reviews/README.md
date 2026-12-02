@@ -156,8 +156,22 @@ abgelegt und begründet die vergebene Note.
 | 15 – App-Regeln (Nachtrag: App-Gruppen) | 6 | 9.1 | **bestanden** | [phase-15-attempt-6.md](phase-15-attempt-6.md) |
 | 17 – Stream-Deck-Plugin | 1 | 8.30 | nicht bestanden | [phase-17-attempt-1.md](phase-17-attempt-1.md) |
 | 17 – Stream-Deck-Plugin (Nachprüfung: P17-M1, M2, N1 bis N4) | 2 | 8.91 | **bestanden** | [phase-17-attempt-2.md](phase-17-attempt-2.md) |
+| 17 – Stream-Deck-Plugin (Nachtrag: eigenständige Tasten) | 3 | 7.98 | nicht bestanden | [phase-17-attempt-3.md](phase-17-attempt-3.md) |
 
-## Offene Punkte (Stand 01.12.2026)
+## Offene Punkte (Stand 02.12.2026)
+
+- **Phase 17, Stream-Deck-Plugin (Versuch 3, Nachtrag eigenständige Tasten, 7.98, nicht
+  bestanden):** Behoben, Nachprüfung steht aus: P17v3-H1 (Tasten aus importierten Profilen
+  schickten Zugangsdaten an beliebige Adressen; jetzt fragt das Plugin nur Kacheln ab, die auf
+  diesem Rechner bestätigt sind: Adresse auf der Einstellungsseite eingetragen oder Host genannt
+  und „Bestätigen“ gedrückt; die Bestätigungen liegen in den globalen Einstellungen, nur
+  bestätigte Kacheln kommen in die App-Liste), P17v3-N1 (Zwischenstände beim Einrichten; eine
+  neu bestätigte Kachel ersetzt die zuvor von derselben Taste bestätigte, wenn keine andere Taste
+  sie zeigt), P17v3-N2 (dauerhaft sichtbare Tasten werden täglich vermerkt), P17v3-N3 (Felder
+  anderer Arten werden leer gespeichert), P17v3-N4 (Hinweise von `tessera validate` auf der
+  Einstellungsseite) und P17v3-N5 (Doc-Kommentar), dazu die beiden Kleinigkeiten aus der
+  Codequalität (`LEVEL_RANGE`, `MAX_NAME`). Die Tests des Reviewers sind umgedreht in
+  `crates/streamdeck/tests/trust_and_settings.rs` und `tests/pi/pi_page.test.js` übernommen.
 
 - **Phase 17, Stream-Deck-Plugin (Versuch 2, 8.91, bestanden):** Alle Befunde aus Versuch 1 sind
   behoben (Beleg im Bericht). Die drei neuen Befunde (alle Niedrig) danach behoben, nicht

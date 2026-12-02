@@ -95,10 +95,13 @@ such as `-rc.1`.
   credential references, details), and nothing of Tessera is read or needed. A short press opens
   the system, a long press asks it again at once. The plugin asks the systems itself with the
   code of Tessera's tiles, only for visible keys, and reads the credentials like Tessera from the
-  Windows Credential Manager; the settings page shows what is missing or wrong and which entries
-  Castellan fills. The plugin keeps its own app list for Castellan
-  (`%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json`) with the entries of every tile
-  it has seen on a key in the last 30 days ([docs/streamdeck.md](docs/streamdeck.md)).
+  Windows Credential Manager; the settings page shows what is missing or wrong, the hints of
+  `tessera validate` and which entries Castellan fills. A tile is asked, and gets credentials,
+  only once it is confirmed on this computer (entering its address on the settings page does
+  that; a key from an imported profile asks for it with the host named). The plugin keeps its own
+  app list for Castellan (`%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json`) with the
+  entries of the confirmed tiles a key showed in the last 30 days
+  ([docs/streamdeck.md](docs/streamdeck.md)).
 
 ### Changed
 

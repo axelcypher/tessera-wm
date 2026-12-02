@@ -23,7 +23,10 @@
     box-sizing: border-box; background: var(--field); color: var(--text); border: 1px solid var(--border);
     border-radius: 3px; padding: 0 6px; font: inherit; }
   .row > select:focus, .row > input:focus { outline: none; border-color: var(--accent); }
-  .row > .invalid { border-color: var(--warn); }
+  .row > .invalid, .row > .hinted { border-color: var(--warn); }
+  button { margin: 8px 0 0 106px; height: 26px; padding: 0 12px; font: inherit; color: #fff;
+    background: var(--accent); border: none; border-radius: 3px; cursor: pointer; }
+  button:focus { outline: 1px solid var(--text); }
   h2 { margin: 14px 0 4px 106px; font-size: 9pt; font-weight: 600; color: var(--text); }
   details > summary { margin: 14px 0 4px 106px; cursor: pointer; font-weight: 600; }
   .note { margin: 8px 0 0 106px; color: var(--weak); line-height: 1.4; }
@@ -59,25 +62,30 @@
   </div>
   <p class="note error" id="problem" hidden></p>
   <p class="note" id="waiting" hidden></p>
+  <div id="confirmBox" hidden>
+    <p class="note error" id="confirmNote"></p>
+    <button id="confirm" type="button" data-text="confirmButton"></button>
+  </div>
+  <ul class="note error" id="hints" hidden></ul>
 
   <h2 data-text="credentials"></h2>
-  <div class="row" data-kinds="kubernetes glances crontab-ui backup-ui gatus argocd komodo">
+  <div class="row" data-kinds="kubernetes glances crontab-ui backup-ui gatus argocd komodo" data-field="token">
     <label for="token" data-text="token"></label>
     <input id="token" type="text" spellcheck="false" autocomplete="off">
   </div>
-  <div class="row" data-kinds="kubernetes glances crontab-ui backup-ui gatus argocd">
+  <div class="row" data-kinds="kubernetes glances crontab-ui backup-ui gatus argocd" data-field="username">
     <label for="username" data-text="username"></label>
     <input id="username" type="text" spellcheck="false" autocomplete="off">
   </div>
-  <div class="row" data-kinds="kubernetes glances crontab-ui backup-ui gatus argocd">
+  <div class="row" data-kinds="kubernetes glances crontab-ui backup-ui gatus argocd" data-field="password">
     <label for="password" data-text="password"></label>
     <input id="password" type="text" spellcheck="false" autocomplete="off">
   </div>
-  <div class="row" data-kinds="komodo">
+  <div class="row" data-kinds="komodo" data-field="api_key">
     <label for="api_key" data-text="api_key"></label>
     <input id="api_key" type="text" spellcheck="false" autocomplete="off">
   </div>
-  <div class="row" data-kinds="komodo">
+  <div class="row" data-kinds="komodo" data-field="api_secret">
     <label for="api_secret" data-text="api_secret"></label>
     <input id="api_secret" type="text" spellcheck="false" autocomplete="off">
   </div>
@@ -107,11 +115,11 @@
         <option value="en" data-text="en"></option>
       </select>
     </div>
-    <div class="row" data-kinds="kubernetes">
+    <div class="row" data-kinds="kubernetes" data-field="longhorn">
       <label for="longhorn" data-text="longhorn"></label>
       <input id="longhorn" type="checkbox">
     </div>
-    <div class="row" data-kinds="glances">
+    <div class="row" data-kinds="glances" data-field="mounts">
       <label for="mounts" data-text="mounts"></label>
       <input id="mounts" type="text" spellcheck="false" autocomplete="off">
     </div>

@@ -130,12 +130,16 @@ P11v4-N1).
   Stream-Deck-App eingerichtet (Art, Adresse, Name, Spalte, eigener Link, Zugangsdaten-Verweise,
   Erweitert); das Plugin liest nichts aus Tessera. Es fragt selbst ab (Kachel-Quelle von
   `tessera-homelab`, WinHTTP) und liest die Zugangsdaten wie Tessera aus der
-  Anmeldeinformationsverwaltung. Eigene App-Liste für Castellan aus den Kacheln, die in den
-  letzten 30 Tagen auf einer Taste zu sehen waren (gemerkt in den globalen Einstellungen des
-  Plugins): `%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json`. Die CI baut
-  `Tessera-StreamDeck-<version>-windows-x64.streamDeckPlugin` (Doppelklick installiert). Doku:
-  `docs/streamdeck.md`. Abnahme als Phase 17 (Versuch 2: 8.91, bestanden; der Umbau als
-  Nachtrag).
+  Anmeldeinformationsverwaltung. **Bestätigung je Rechner:** Eine Kachel wird erst abgefragt
+  (und bekommt Zugangsdaten), wenn sie auf diesem Rechner bestätigt ist: Adresse auf der
+  Einstellungsseite eingetragen, oder die Seite nennt den Host und man drückt „Bestätigen“
+  (Schutz gegen Tasten aus fremden Profilen, Befund H1 aus Phase 17 Versuch 3). Die Seite zeigt
+  außerdem die Hinweise von `tessera validate`. Eigene App-Liste für Castellan aus den bestätigten
+  Kacheln, die in den letzten 30 Tagen auf einer Taste zu sehen waren (gemerkt in den globalen
+  Einstellungen des Plugins): `%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json`. Die
+  CI baut `Tessera-StreamDeck-<version>-windows-x64.streamDeckPlugin` (Doppelklick installiert).
+  Doku: `docs/streamdeck.md`. Abnahme als Phase 17 (Versuch 2: 8.91, bestanden; der Umbau als
+  Nachtrag, Versuch 3: 7.98, nicht bestanden).
 
 ## Nächste Schritte (in dieser Reihenfolge)
 
@@ -246,7 +250,13 @@ waren dort noch nicht installiert.
   Kubernetes, Laufwerke nur bei Glances): Die Seite nennt den Namen und „Castellan füllt diese
   Einträge aus Vault: …“, die Taste zeigt Werte, Farben, Icon und Namen (Schrift Segoe UI, nichts
   abgeschnitten, Prozentzeichen sichtbar)? Spalte 2 bei Glances und Kubernetes. Ein Token direkt
-  ins Feld Token schreiben: Feld gelb markiert, „Zugang ungültig“ auf Seite und Taste. Kurz
+  ins Feld Token schreiben: Feld gelb markiert, „Zugang ungültig“ auf Seite und Taste.
+  **Bestätigung:** Ein Profil mit einer eingerichteten Taste exportieren, die Taste löschen und
+  das Profil wieder importieren: Zeigt die Taste „in den Einstellungen bestätigen“ und fragt
+  nichts ab? Die Einstellungsseite nennt den Host und „Bestätigen“; danach Werte. Liegt die
+  Bestätigung *nicht* im exportierten Profil (`.streamDeckProfile` ist ein Zip; die globalen
+  Einstellungen des Plugins dürfen darin nicht vorkommen)? Hinweise: `http://` bei Argo CD oder
+  ein eigener Link `ftp://x` erscheinen gelb unter den Feldern. Kurz
   drücken öffnet die App, lang drücken (≥ 0,5 s) zeigt den Haken. Liegt
   `%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json` mit den Einträgen vor (auch von
   Tasten einer anderen Seite, die seit dem Start einmal sichtbar war), und übernimmt Castellan

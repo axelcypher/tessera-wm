@@ -40,11 +40,20 @@ reads is written to its app list for Castellan, `%LOCALAPPDATA%\Latinum\credenti
 The [Stream Deck plugin](docs/streamdeck.md) (`tessera-streamdeck.exe`) is a second program that
 reads entries the same way, for the tiles set up on its keys (it reads nothing of Tessera), and
 keeps its own app list, `%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json` (app
-`tessera-streamdeck`, without the update token). The settings of its keys and the tiles it
-remembers in its global settings (for keys of pages that are not open) are stored by the Stream
-Deck application and hold only references (`credman:`, `env:`, `vault:`) and user names: a value
-typed into a credential field is refused and never stored by the plugin. What follows holds for
-both lists.
+`tessera-streamdeck`, without the update token). The settings of its keys and the tiles
+confirmed in its global settings are stored by the Stream Deck application and hold only
+references (`credman:`, `env:`, `vault:`) and user names: a value typed into a credential field
+is refused and never stored by the plugin.
+
+The settings of a key travel with a Stream Deck profile, and a profile can come from someone
+else. Such a key could name the standard entries together with an address that collects what it
+is sent. So the plugin asks a system, sends it credentials and lists its entries for Castellan
+only for a tile confirmed on this computer: the address was entered on the key's settings page,
+or the page named the host and the user pressed *Confirm*
+([docs/streamdeck.md](docs/streamdeck.md#confirming-a-tile-on-this-computer)). The confirmed
+tiles are kept in the plugin's global settings, which are not part of a profile. Changing the
+kind, the address or a credential field makes a new tile that needs its own confirmation. What
+follows holds for both lists.
 
 The app list is a request, not a permission. Anyone who can change it already runs as the same
 user, and can read that user's Credential Manager and `%LOCALAPPDATA%` directly: the list gives
