@@ -156,8 +156,10 @@ abgelegt und begründet die vergebene Note.
 | 15 – App-Regeln (Nachtrag: App-Gruppen) | 6 | 9.1 | **bestanden** | [phase-15-attempt-6.md](phase-15-attempt-6.md) |
 | 16 – Always on top in Fensterregeln (`always_on_top`) | 1 | 8.9 | **bestanden** | [phase-16-attempt-1.md](phase-16-attempt-1.md) |
 | 16 – Always on top (Nachtrag: Scratchpad-Optionen, App-Gruppen, aktueller dev-Stand) | 2 | 8.7 | **bestanden** | [phase-16-attempt-2.md](phase-16-attempt-2.md) |
+| 17 – Stream-Deck-Plugin | 1 | 8.30 | nicht bestanden | [phase-17-attempt-1.md](phase-17-attempt-1.md) |
+| 17 – Stream-Deck-Plugin (Nachprüfung: P17-M1, M2, N1 bis N4) | 2 | 8.91 | **bestanden** | [phase-17-attempt-2.md](phase-17-attempt-2.md) |
 
-## Offene Punkte (Stand 01.12.2026)
+## Offene Punkte (Stand 02.12.2026)
 
 - **Phase 16, Nachtrag Scratchpad-Optionen und App-Gruppen (Versuch 2):** Auf die Wünsche des
   Auftraggebers vom 01.12.2026 (Scratchpad „always on top“, an einen Monitor pinnen, bei
@@ -195,6 +197,26 @@ abgelegt und begründet die vergebene Note.
   `float.exe` und prüft nur nach Stopp und Absturz. Unter echtem Windows nicht geprüft: ob das
   Fenster über einem fokussierten Fenster bleibt, ob Rahmen und Stapelleiste dahinter liegen und
   wie schnell `SWP_ASYNCWINDOWPOS` ausgeführt wird.
+- **Phase 17, Stream-Deck-Plugin (Versuch 2, 8.91, bestanden):** Alle Befunde aus Versuch 1 sind
+  behoben (Beleg im Bericht). Die drei neuen Befunde (alle Niedrig) danach behoben, nicht
+  nachgeprüft: P17v2-N1 (die erste Antwort einer Kachel ging verloren, wenn sie bei verdeckter
+  Taste eintraf; jetzt behält das Plugin Ergebnisse aller Kacheln der Konfiguration), P17v2-N2
+  („nach zehn Minuten vergessen“ galt nur, wenn zwischendurch etwas geschah; jetzt vergisst
+  `set_plan` zuerst, und das Plugin zeigt ein Ergebnis nach mindestens `REST` außer Sicht nicht
+  mehr) und P17v2-N3 (Prüfpunkt in `HANDOFF.md` umformuliert: eine schon offene
+  Einstellungsseite bemerkt das Ende des Plugins nicht). Die Rust-Tests des Reviewers sind in
+  `crates/streamdeck/tests/connection_and_pages.rs` übernommen; der JS-Test zu P17v2-N3 nicht,
+  weil er nur den alten Prüfpunkt belegt. Am Gerät weiter nicht geprüft: Data-URL, Schrift,
+  Paket per Doppelklick, Übernahme der App-Liste durch Castellan.
+- **Phase 17, Stream-Deck-Plugin (Versuch 1, 8.30, nicht bestanden):** P17-M1 (lange Texte von
+  Fernsystemen wurden in quadratischer Zeit eingepasst; jetzt vor dem Einpassen auf 160 Zeichen
+  gekürzt), P17-M2 (ein Seitenwechsel verwarf Ergebnis, laufende Abfrage und „seit“; jetzt ruht
+  eine Abfrage außerhalb des Plans 10 Minuten in `TileThread`, und das Plugin behält die
+  Ergebnisse), P17-N1 (Einstellungsseite ohne Antwort des Plugins; jetzt Ladezustand, danach „Das
+  Plugin antwortet nicht“ mit dem Pfad des Logs), P17-N2 (U+FFFE/U+FFFF im SVG), P17-N3
+  (50-ms-Abfrage der Schleife; jetzt Lese-Thread und `select!`) und P17-N4 (Doku) behoben,
+  nachgeprüft in Versuch 2. Die Review-Tests sind in `crates/streamdeck/tests/behaviour.rs`
+  übernommen, die Einstellungsseite hat einen eigenen Test (`tests/pi_page.rs` mit node).
 - **Phase 1, Nachtrag Transparenz-Modi (Versuch 15):** Auf den Wunsch des Auftraggebers vom
   28.11. (im Transparenzmodus scheinen überlappende Fenster durcheinander durch, ohne Blur lösen;
   alle Varianten umschaltbar) mit 8.8 bestanden: `transparency.mode` (`uniform`, `overlap`,

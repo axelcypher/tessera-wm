@@ -84,7 +84,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          foreach ($exe in 'tessera', 'tesserac', 'tessera-bar', 'tessera-fx', 'tessera-settings') {
+          foreach ($exe in 'tessera', 'tesserac', 'tessera-bar', 'tessera-fx', 'tessera-settings', 'tessera-streamdeck') {
             $path = "target/release/$exe.exe"
             if (-not (Test-Path $path)) { throw "$path was not built" }
             $p = Start-Process -FilePath $path -ArgumentList '--version' -NoNewWindow -Wait -PassThru
@@ -105,6 +105,7 @@ jobs:
             target/release/tessera-bar.exe
             target/release/tessera-fx.exe
             target/release/tessera-settings.exe
+            target/release/tessera-streamdeck.exe
           retention-days: 14
 
   linux:

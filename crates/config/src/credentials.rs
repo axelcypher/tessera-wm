@@ -26,7 +26,8 @@
 //!   reference or a `credman:` name under the rule, and always the update token ([`needed`],
 //!   [`app_list`]). The daemon writes it
 //!   ([`write_app_list`]); the settings application lists the same entries and stores a value
-//!   only for one of them.
+//!   only for one of them. The Stream Deck plugin keeps a list of its own for the tiles it offers,
+//!   enabled or not ([`tile_needed`], [`app_list_of`]).
 //!
 //! Entry names in the Credential Manager ignore case: fields whose entries differ only in case
 //! but come from different Vault fields, or that name the update token's entry, are a
@@ -499,9 +500,15 @@ fn read_tile(config: &Config, w: &WallpaperWidget) -> bool {
 /// Every field of the enabled tiles that reads an entry under the shared rule, by entry name in
 /// lower case, in configuration order.
 fn uses_by_target(config: &Config) -> BTreeMap<String, Vec<FieldUse>> {
+    uses_of(config.wallpaper.widgets.iter().enumerate().filter(|(_, w)| read_tile(config, w)))
+}
+
+/// Every field of `tiles` (with their positions) that reads an entry under the shared rule, by
+/// entry name in lower case, in the order given.
+fn uses_of<'a>(tiles: impl IntoIterator<Item = (usize, &'a WallpaperWidget)>) -> BTreeMap<String, Vec<FieldUse>> {
     let mut groups: BTreeMap<String, Vec<FieldUse>> = BTreeMap::new();
-    for (index, w) in config.wallpaper.widgets.iter().enumerate() {
-        if !read_tile(config, w) {
+    for (index, w) in tiles {
+        if !w.is_tile() {
             continue;
         }
         let auth = tile_auth(w);
@@ -622,7 +629,26 @@ pub fn update_token(german: bool) -> Option<Needed> {
 #[must_use]
 pub fn needed(config: &Config, german: bool) -> Vec<Needed> {
     let mut out: Vec<Needed> = update_token(german).into_iter().collect();
-    for (key, uses) in uses_by_target(config) {
+    out.extend(needed_of(uses_by_target(config), german));
+    out.sort_by(|a, b| a.target.cmp(&b.target));
+    out
+}
+
+/// The entries the status tiles among `tiles` read under the shared rule, whether they are
+/// enabled or not, as [`needed`] lists them but without the update token: for another program
+/// that shows Tessera's tiles (the Stream Deck plugin) and keeps an app list of its own
+/// ([`app_list_of`]). Fields whose entries conflict among `tiles` are left out.
+#[must_use]
+pub fn tile_needed(tiles: &[WallpaperWidget], german: bool) -> Vec<Needed> {
+    let mut out = needed_of(uses_of(tiles.iter().enumerate()), german);
+    out.sort_by(|a, b| a.target.cmp(&b.target));
+    out
+}
+
+/// One entry per group of fields (see [`needed`]), the conflicts left out; not sorted.
+fn needed_of(groups: BTreeMap<String, Vec<FieldUse>>, german: bool) -> Vec<Needed> {
+    let mut out = Vec::new();
+    for (key, uses) in groups {
         if is_conflict(&key, &uses) {
             continue;
         }
@@ -640,7 +666,6 @@ pub fn needed(config: &Config, german: bool) -> Vec<Needed> {
             purpose: clip(&purposes.join("; "), MAX_PURPOSE),
         });
     }
-    out.sort_by(|a, b| a.target.cmp(&b.target));
     out
 }
 
@@ -709,15 +734,24 @@ pub fn serialize(list: &AppList) -> Vec<u8> {
 /// entries and [`MAX_BYTES`] bytes. Over a limit, entries are left out from the end of the order,
 /// never the update token.
 #[must_use]
-pub fn app_list(mut needed: Vec<Needed>) -> BuiltList {
+pub fn app_list(needed: Vec<Needed>) -> BuiltList {
+    app_list_of(APP, DISPLAY_NAME, needed)
+}
+
+/// [`app_list`] for another application: `app` is its name ([`is_app_name`], also the name of
+/// the file, `<app>.json`), `display_name` what Castellan shows (at most [`MAX_DISPLAY_NAME`]
+/// characters, cut otherwise).
+#[must_use]
+pub fn app_list_of(app: &str, display_name: &str, mut needed: Vec<Needed>) -> BuiltList {
     needed.sort_by(|a, b| a.target.cmp(&b.target));
     let mut entries: Vec<AppListEntry> = needed.iter().map(AppListEntry::of).collect();
     let mut left_out = Vec::new();
+    let display_name = clip(display_name, MAX_DISPLAY_NAME);
     loop {
         let list = AppList {
             format: FORMAT,
-            app: APP.to_owned(),
-            display_name: DISPLAY_NAME.to_owned(),
+            app: app.to_owned(),
+            display_name: display_name.clone(),
             credentials: entries.clone(),
         };
         let bytes = serialize(&list);

@@ -37,6 +37,11 @@ from the Windows Credential Manager of the signed-in user (or an environment var
 reads is written to its app list for Castellan, `%LOCALAPPDATA%\Latinum\credentials\tessera.json`
 ([docs/wallpapers.md](docs/wallpapers.md#widgets-homelab-status-tiles)).
 
+The [Stream Deck plugin](docs/streamdeck.md) (`tessera-streamdeck.exe`) is a second program that
+reads the same entries the same way, for every status tile it offers, and keeps its own app list,
+`%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json` (app `tessera-streamdeck`, without
+the update token). What follows holds for both lists.
+
 The app list is a request, not a permission. Anyone who can change it already runs as the same
 user, and can read that user's Credential Manager and `%LOCALAPPDATA%` directly: the list gives
 them nothing they did not have. What Castellan copies from Vault stays limited by the Vault

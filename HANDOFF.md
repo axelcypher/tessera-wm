@@ -135,6 +135,15 @@ P11v4-N1).
   für Castellan (`%LOCALAPPDATA%\Latinum\credentials\tessera.json`), die Einstellungen haben
   System › Credentials. Doku: `docs/wallpapers.md`, Abschnitt „Widgets: homelab status tiles“.
   Abnahme als Nachtrag zu Phase 9.
+- **Stream-Deck-Plugin** (Wunsch vom 01.12.2026): neue Crate `tessera-streamdeck`, ein eigenes
+  Programm, das die Stream-Deck-App startet (SDK 2, WebSocket zu 127.0.0.1). Je Taste eine
+  Homelab-Kachel aus `tessera.toml` (auch mit `enabled = false`), gezeichnet als SVG; kurz drücken
+  öffnet die App, lang drücken fragt neu ab. Das Plugin fragt selbst ab (Kachel-Quelle von
+  `tessera-homelab`, WinHTTP) und liest die Zugangsdaten wie Tessera aus der
+  Anmeldeinformationsverwaltung; Tessera muss nicht laufen. Eigene App-Liste für Castellan:
+  `%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json`. Die CI baut
+  `Tessera-StreamDeck-<version>-windows-x64.streamDeckPlugin` (Doppelklick installiert). Doku:
+  `docs/streamdeck.md`. Abnahme als Phase 17 (Versuch 2: 8.91, bestanden).
 
 ## Nächste Schritte (in dieser Reihenfolge)
 
@@ -251,6 +260,23 @@ waren dort noch nicht installiert.
   die App, aber nicht bei einem Fenster oder Desktop-Icon über der Kachel, und bei Doppelklick
   nur einmal? Pausiert die Abfrage bei Vollbild? `tesserac fx status` zeigt `source_error` bei
   abgeschaltetem Dienst.
+- [ ] **Stream-Deck-Plugin:** `Tessera-StreamDeck-….streamDeckPlugin` aus dem Buildordner per
+  Doppelklick installieren; erscheint die Kategorie „Tessera“ mit „Homelab-Kachel“ (mit Icons)?
+  **Zuerst:** Eine Taste belegen; zeigt sie überhaupt ein Bild („Kachel in den Einstellungen
+  wählen“)? Bleibt sie leer, dekodiert die App die prozentkodierte SVG-Data-URL nicht
+  (`crates/streamdeck/src/key.rs`, `data_url`). In den Einstellungen eine Kachel wählen: zeigt die
+  Taste Werte, Farben, Icon und Namen
+  (Schrift Segoe UI, nichts abgeschnitten, Prozentzeichen sichtbar)? Spalte 2 bei Glances und
+  Kubernetes. Kurz drücken öffnet die App, lang drücken (≥ 0,5 s) zeigt den Haken. Eine Kachel in
+  `tessera.toml` umbenennen: Taste sagt nach ≤ 3 s „nicht in tessera.toml“. Liegt
+  `%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json` mit den Einträgen vor, und
+  übernimmt Castellan sie (auch Einträge, die zugleich in `tessera.json` stehen)? Seite wechseln
+  und zurück: Werte sofort wieder da. Plugin im Task-Manager beenden und *dann* die Einstellungsseite
+  einer Taste öffnen: Sie sagt erst „Kacheln werden geladen …“, nach einigen Sekunden „Das Plugin
+  antwortet nicht“ und zeigt die Kacheln, sobald die App das Plugin neu gestartet hat (eine schon
+  offene Seite bemerkt das Ende nicht). Nach dem Aufwachen aus dem Standby sind die
+  Tasten wieder da. Log:
+  `%LOCALAPPDATA%\Tessera\logs\tessera-streamdeck.*.log`.
 
 ## Lokal bauen und testen (Windows)
 
