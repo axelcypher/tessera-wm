@@ -612,6 +612,36 @@ to the former look.
 The scratchpad is a hidden floating window that `toggle-scratchpad` shows centred on the focused
 monitor (`send-to-scratchpad` puts the focused window there).
 
+```toml
+[scratchpad]
+width = "60%"
+height = "60%"
+monitor = "left"           # always on this monitor (index or [[monitors]] name)
+always_on_top = true       # stays above the other windows while it is shown
+hide_on_focus_loss = true  # hides as soon as another application gets the focus
+```
+
+* `monitor` pins the scratchpad window to a monitor: `toggle-scratchpad` shows it there whichever
+  monitor has the focus (by index, `0` is the first, or by the `name` of a `[[monitors]]` entry,
+  like a rule's `monitor`). Without it, or while that monitor is not connected, it is shown on the
+  focused monitor (the log says so once). Focusing the scratchpad window does not make its monitor
+  the focused one.
+* `always_on_top = true` keeps the windows of the scratchpad above all other windows while they
+  are in it, as an [`always_on_top`](#always-on-top) rule would; an `always_on_top` rule of the
+  window wins. A window that leaves the scratchpad, or all of them when you turn the setting off,
+  gets its own state back.
+* `hide_on_focus_loss = true` hides the shown scratchpad window as soon as another window gets
+  the focus (a click on another window, the desktop or the taskbar), instead of leaving it behind
+  that window. Its own dialogs and popups keep it shown: windows of the same process that have an
+  owner (dialogs) or that Tessera does not manage (flyouts, tool windows). Another window of the
+  same program that Tessera manages hides it like any other window: Windows Terminal, Explorer,
+  browsers and Electron applications keep all their windows in one process (a dialog of such
+  another window still counts as one of its own and keeps it shown). It only hides once it
+  has had the focus since it was shown, so focus changes Windows reports late (after a quick
+  double `toggle-scratchpad`, for one) do not hide it. It keeps its place in the scratchpad, so
+  the next `toggle-scratchpad` shows the same window again (hiding it with `toggle-scratchpad`
+  moves it behind the other scratchpad windows, as before).
+
 A rule with `scratchpad = true` sends a window there as soon as Tessera manages it, without
 showing it on a workspace (the focus stays where it was). With a `geometry` in the rule,
 `toggle-scratchpad` (and `focus-app`, or a click on its taskbar button) shows the window at that
@@ -635,7 +665,10 @@ a window (`tesserac check` warns about them), and it floats also with `action = 
 
 | Key | Type | Default | Description |
 |---|---|---|---|
+| `always_on_top` | bool | `false` | Keep the windows of the scratchpad above all other windows (default `false`). An `always_on_top` rule of the window wins. |
 | `height` | pixels or `"NN%"` | `"60%"` | Height of the scratchpad window (pixels or percent of the work area, default 60%). |
+| `hide_on_focus_loss` | bool | `false` | Hide the scratchpad window as soon as another window gets the focus; its own dialogs and popups keep it shown (default `false`: it stays where it is, behind the focused window). |
+| `monitor` | name or index |  | The monitor the scratchpad window is shown on (index or configured monitor name). Not set: the focused monitor. |
 | `width` | pixels or `"NN%"` | `"60%"` | Width of the scratchpad window (pixels or percent of the work area, default 60%). |
 
 ## [[monitors]]
@@ -724,6 +757,7 @@ shown next.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `action` | `"ignore"` \| `"manage"` \| `"tile"` \| `"float"` |  | How a matching window is managed. |
+| `always_on_top` | bool |  | Keep the window above all other windows (`true`), or take that away from it (`false`, also when its application makes it always on top itself), while Tessera manages it. Not set: left to the application. See [Always on top](#always-on-top). |
 | `apps` | list of executables or condition tables |  | An app group: the applications the rule is for, instead of its own conditions; an application's own rule wins over its group. See [App groups](#app-groups). |
 | `border` | bool |  | Draw focus borders for this window. |
 | `class` | matcher |  | Condition on the window class name. |
@@ -754,7 +788,7 @@ A variant has a `title`, `class` and/or `path` condition of its own (at least on
 added to the rule's conditions (`match = "any"`: one of the variant's conditions is enough), and
 any of the keys `action`, `workspace`, `monitor`, `enforce`, `slot`,
 `stack`, `geometry`, `sticky`, `scratchpad`, `follow`, `transparency`, `border`, `titlebar`,
-`options` and `name`. Every key the variant does not set comes from the rule.
+`always_on_top`, `options` and `name`. Every key the variant does not set comes from the rule.
 
 ```toml
 [[rules]]
@@ -940,6 +974,52 @@ appears; `enforce = "always"` also whenever the window is shown again or changes
 `slot = 0` puts the window into the main position of the layout, `follow = true` switches to the
 target workspace when the window opens there.
 
+### Always on top
+
+`always_on_top = true` keeps a window above all other windows, like the "always on top" option
+some applications have; `always_on_top = false` takes it away from a window whose application
+puts itself on top. Without the key the application decides, as before.
+
+```toml
+# A small floating notepad stays above the other windows.
+[[rules]]
+name = "Notes"
+exe = "notepad.exe"
+action = "float"
+geometry = { x = "70%", y = "5%", width = "28%", height = "40%" }
+always_on_top = true
+
+# This application puts itself on top; it should not.
+[[rules]]
+exe = "Overlay.exe"
+always_on_top = false
+```
+
+* The key works in a rule, in a window variant (`[[rules.windows]]`) and in an app group (`apps`);
+  an app's own rule wins over its group. For the windows of the scratchpad there is also
+  [`scratchpad.always_on_top`](#scratchpad).
+* The state applies while Tessera manages the window, tiled or floating, also while it is hidden
+  on another workspace. Its dialogs follow it. Like the title bar, it is only set on windows
+  Tessera manages: for a popup or tool window add `action = "manage"`.
+* `always_on_top = false` does not apply to dialogs (owned windows), also not through a window
+  variant: Windows keeps a dialog above the window it belongs to, and taking the state from a
+  dialog takes it from that window too. Dialogs follow their window.
+* Tessera reads the window's state whenever the window reports something (it gets the focus,
+  changes its title, is shown, maximized or restored). Windows carries Tessera's request out a
+  moment later, so reports within the first 0.4 seconds that still show the old state are not
+  taken as a change. An application that changes it back is corrected then, at most four times
+  within ten seconds (Tessera's first request does not count); after that Tessera tries again once
+  the ten seconds are over, so that it does not fight an application that keeps changing it.
+* When Tessera releases the window (`unmanage`, community rules that ignore it now), when no rule
+  sets the key any more (also when a rule of yours ignores the window now) and when Tessera stops,
+  the window gets back the state it had before Tessera first changed it. A change you make in the
+  application while the window already has the state the rule asks for goes unnoticed: the
+  earlier state comes back all the same. After a crash the next start gives it back (the recovery
+  list records it).
+* Taking the state away places the window above the other windows that are not always on top.
+* A window of an elevated program keeps its state while Tessera does not run elevated (Windows
+  does not let it change the window).
+
 ### Stack groups
 
 `stack` names a group of windows that share one stack (one tile, with the stackbar to switch
@@ -1075,8 +1155,8 @@ layer komorebi's semantics apply (`ignore` wins). Your rules win over it:
   below.
 * A rule of yours that only makes sense for a managed window lifts a community `ignore`: one
   that places the window (`workspace`, `monitor`, `slot`, `follow`), gives it a `geometry`,
-  makes it `sticky`, or sets its `border`, `transparency` or `titlebar`, or the option `layered`
-  or `slow-start`. The window is managed (by the usual heuristics) and placed. A rule with
+  makes it `sticky`, or sets its `border`, `transparency`, `titlebar` or `always_on_top`, or the
+  option `layered` or `slow-start`. The window is managed (by the usual heuristics) and placed. A rule with
   `exe = "Zoom.exe"` and `workspace = "chat"` keeps working although the community file ignores
   `Zoom.exe`. A rule of yours with `action = "manage"`, `"float"` or `"tile"` lifts it too.
 * A community `ignore` gives way only to a rule of yours that **looks at every property it

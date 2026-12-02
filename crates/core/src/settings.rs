@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::color::Color;
 use crate::geometry::Sides;
 use crate::layout::{CustomLayout, Flip, Layout};
-use crate::rules::{Length, Rule};
+use crate::rules::{Length, MonitorRef, Rule};
 
 /// How windows on inactive workspaces are hidden.
 ///
@@ -559,7 +559,7 @@ pub struct MonitorSettings {
     pub workspaces: Vec<WorkspaceSettings>,
 }
 
-/// Scratchpad window size.
+/// The scratchpad: size, monitor and behaviour of its window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct ScratchpadSettings {
@@ -567,11 +567,27 @@ pub struct ScratchpadSettings {
     pub width: Length,
     /// Height of the scratchpad window (pixels or percent of the work area, default 60%).
     pub height: Length,
+    /// The monitor the scratchpad window is shown on (index or configured monitor name). Not set:
+    /// the focused monitor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<MonitorRef>,
+    /// Keep the windows of the scratchpad above all other windows (default `false`). An
+    /// `always_on_top` rule of the window wins.
+    pub always_on_top: bool,
+    /// Hide the scratchpad window as soon as another window gets the focus; its own dialogs and
+    /// popups keep it shown (default `false`: it stays where it is, behind the focused window).
+    pub hide_on_focus_loss: bool,
 }
 
 impl Default for ScratchpadSettings {
     fn default() -> Self {
-        Self { width: Length::Percent(60.0), height: Length::Percent(60.0) }
+        Self {
+            width: Length::Percent(60.0),
+            height: Length::Percent(60.0),
+            monitor: None,
+            always_on_top: false,
+            hide_on_focus_loss: false,
+        }
     }
 }
 
@@ -596,7 +612,7 @@ pub struct WmSettings {
     pub monitors: Vec<MonitorSettings>,
     /// Window rules (`[[rules]]`).
     pub rules: Vec<Rule>,
-    /// Scratchpad window size (`[scratchpad]`).
+    /// The scratchpad (`[scratchpad]`).
     pub scratchpad: ScratchpadSettings,
 }
 

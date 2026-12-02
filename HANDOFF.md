@@ -111,6 +111,18 @@ P11v4-N1).
   Programm-Icons, nach exe gruppiert und gestapelt, auch die von Tessera versteckten; `scope`
   (`all`/`monitor`/`workspace`), `icon_size`; Klick holt das Programm nach vorn, Rechtsklick
   listet seine Fenster. Neuer Befehl `focus-window <handle>`. Abnahme als Phase 4, Versuch 7.
+- **Always on top in Regeln** (Wunsch vom 28.11.2026): `always_on_top = true` hält ein Fenster
+  über allen anderen, `false` nimmt es einem Fenster, das sich selbst nach oben setzt; ohne den
+  Schlüssel bleibt alles wie bisher. Rückgabe beim Freigeben, beim Beenden und nach einem Absturz
+  (Recovery-Liste). In den Einstellungen unter „App rules“ → „More options“. Phase 16, Versuch 1
+  mit 8.9 bestanden; die vier niedrigen Befunde sind behoben (nicht nachgeprüft). `false` gilt
+  nicht für Dialoge (besitzte Fenster), sie folgen ihrem Fenster. Seit 01.12.2026 auf dem
+  aktuellen `dev`-Stand (der frühere PR #16 war nie gemergt) und ausdrücklich auch für App-Gruppen.
+- **Scratchpad-Optionen** (Wunsch vom 01.12.2026): `[scratchpad]` mit `monitor` (an einen Monitor
+  anpinnen), `always_on_top` (Scratchpad-Fenster bleiben oben; eine Regel des Fensters gewinnt) und
+  `hide_on_focus_loss` (blendet aus, sobald ein anderes Fenster den Fokus bekommt; eigene Dialoge
+  und Popups nicht, ein zweites verwaltetes Fenster desselben Programms schon). In den Einstellungen unter „Layout & gaps“ → „Scratchpad“. Abnahme als
+  Nachtrag von Phase 16.
 - Die Windows-Taskleiste selbst zu ersetzen (wie TranslucentTB) ist gestrichen, der Auftraggeber
   bleibt bei TranslucentTB.
 - **Homelab-Statuskacheln** (Wunsch vom 28.11.2026, Vorlage: Infoleiste der Homepage): sieben
@@ -215,6 +227,19 @@ waren dort noch nicht installiert.
 - [ ] **Stapel-Gruppen:** zwei Anwendungen mit derselben `stack`-Gruppe öffnen; landen sie in
   einem Stapel (auch auf einem anderen Workspace über `workspace = …`)? Bleibt ein herausgezogenes
   Fenster draußen?
+- [ ] **Always on top per Regel:** `always_on_top = true` für ein schwebendes Fenster (z. B.
+  Editor mit `action = "float"`): bleibt es über anderen Fenstern, auch über einem fokussierten,
+  und folgen seine Dialoge? Mit `false` für eine App, die sich selbst nach oben setzt (Option
+  „Immer im Vordergrund“ der App): verliert sie es, und nach dem Umschalten in der App spätestens
+  beim nächsten Fokuswechsel wieder? Rahmen (`border.implementation = "overlay"`) sichtbar um ein
+  solches Fenster? Nach `tesserac stop` und nach einem `taskkill /f` mit Neustart wieder im
+  eigenen Zustand?
+- [ ] **Scratchpad-Optionen:** mit `monitor = 1` erscheint das Scratchpad auf dem zweiten Monitor,
+  auch wenn der erste den Fokus hat; mit `always_on_top = true` bleibt es über einem angeklickten
+  Fenster; mit `hide_on_focus_loss = true` verschwindet es beim Klick auf ein anderes Fenster, den
+  Desktop oder die Taskleiste, auch bei einem zweiten Fenster desselben Programms (z. B. Windows
+  Terminal), aber nicht bei einem eigenen Dialog (z. B. „Datei öffnen“) oder Menü-Flyout, und
+  `toggle-scratchpad` holt es zurück.
 - [x] **Upgrade per MSI bei laufendem Tessera** mit voller Oberfläche: am 16.10.2026 von 0.1.0.7
   auf 0.1.0.10 erfolgreich (Restart Manager beendet Tessera, 3 s später läuft es wieder mit allen
   Monitoren und der Sitzung). Offen bleiben:

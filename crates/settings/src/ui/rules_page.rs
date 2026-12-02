@@ -1439,8 +1439,8 @@ fn no_effect_box(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, a: Appl
     }
 }
 
-/// "More options" (collapsed; its title says how many are set): title bar, focus border,
-/// transparency, taking skipped windows, compatibility options, the entry's own conditions and
+/// "More options" (collapsed; its title says how many are set): always on top, title bar, focus
+/// border, transparency, taking skipped windows, compatibility options, the entry's own conditions and
 /// which variants apply. Its rows are on a card (`nested`: on the card it is on already).
 #[allow(clippy::too_many_arguments)]
 fn more_options(
@@ -1458,7 +1458,8 @@ fn more_options(
     let windows_match = app.is_none() && (has_variants || t.contains_key(app_rules::WINDOWS_MATCH));
     let mut keys: Vec<&str> = Vec::new();
     if styled {
-        keys.extend(["titlebar", "border", "transparency", "options", "action"]);
+        keys.extend(app_rules::STYLE_KEYS);
+        keys.extend(["options", "action"]);
     }
     keys.extend(conditions);
     if windows_match {
@@ -1500,7 +1501,7 @@ fn more_options_rows(
     windows_match: bool,
 ) {
     if styled {
-        generic::fields(ui, ctx, p, &["titlebar", "border", "transparency"]);
+        generic::fields(ui, ctx, p, &app_rules::STYLE_KEYS);
         take_switch(ui, ctx, p, t, app);
         generic::fields(ui, ctx, p, &["options"]);
     }
@@ -1580,6 +1581,7 @@ fn variant_title(v: &Table) -> String {
         flag("transparency", "transparency on", "no transparency"),
         flag("border", "border on", "no border"),
         flag("titlebar", "title bar on", "no title bar"),
+        flag("always_on_top", "always on top", "not on top"),
         v.get("stack").and_then(Value::as_str).map(str::trim).filter(|g| !g.is_empty()).map(|g| format!("stack {g}")),
         v.get("slot").and_then(Value::as_integer).map(|s| format!("position {s}")),
         v.get("options").and_then(Value::as_array).filter(|o| !o.is_empty()).map(|_| "options".to_owned()),
@@ -2674,6 +2676,48 @@ mod tests {
                 ..tessera_core::rules::Pattern::default()
             }))
         );
+    }
+
+    /// `always_on_top` in an app group: counted under the group's "More options" and shown there.
+    #[test]
+    fn always_on_top_renders_for_app_groups() {
+        let text = "[[rules]]\nname = \"Players\"\napps = [\"mpv.exe\", \"vlc.exe\"]\nalways_on_top = true\n";
+        let mut d = doc(text);
+        let live = Live::default();
+        let mut state = UiState { rule_app: Some(AppKey::Group(0)), ..UiState::default() };
+        let egui_ctx = egui::Context::default();
+        theme::install(&egui_ctx);
+        state.highlight = Some(KeyPath::parse("rules[0].always_on_top"));
+        let _ = ts::render_in(&egui_ctx, &mut d, &mut state, &live, page);
+        let texts = ts::render_in(&egui_ctx, &mut d, &mut state, &live, page);
+        for want in ["More options (1 set)", s::ALWAYS_ON_TOP] {
+            assert!(ts::shows(&texts, want), "{want}: {texts:?}");
+        }
+        assert!(!d.is_dirty(), "rendering changes nothing");
+    }
+
+    /// `always_on_top`: counted under "More options", its field shows there, and a variant that
+    /// only changes it says so in its card's title.
+    #[test]
+    fn always_on_top_renders_in_more_options_and_in_variant_titles() {
+        let text = "[[rules]]\nexe = \"pip.exe\"\nalways_on_top = true\ntitlebar = false\n\
+                    [[rules.windows]]\nname = \"Settings\"\ntitle = \"Settings\"\nalways_on_top = false\n";
+        let mut d = doc(text);
+        let live = Live::default();
+        let mut state = UiState { rule_app: Some(AppKey::Exe("pip.exe".into())), ..UiState::default() };
+        let egui_ctx = egui::Context::default();
+        theme::install(&egui_ctx);
+        state.highlight = Some(KeyPath::parse("rules[0].always_on_top"));
+        let _ = ts::render_in(&egui_ctx, &mut d, &mut state, &live, page);
+        let texts = ts::render_in(&egui_ctx, &mut d, &mut state, &live, page);
+        for want in [
+            "More options (2 set)",
+            s::ALWAYS_ON_TOP,
+            "Settings: When title is \"Settings\" → Same as app · not on top",
+        ] {
+            assert!(ts::shows(&texts, want), "{want}: {texts:?}");
+        }
+        assert!(!d.is_dirty(), "rendering changes nothing");
     }
 
     fn render_rule(text: &str) -> Vec<String> {
