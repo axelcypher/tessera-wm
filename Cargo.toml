@@ -12,6 +12,7 @@ members = [
     "crates/rgb",
     "crates/lyrics",
     "crates/homelab",
+    "crates/streamdeck",
     "crates/settings",
     "crates/build",
 ]
@@ -27,6 +28,7 @@ default-members = [
     "crates/rgb",
     "crates/lyrics",
     "crates/homelab",
+    "crates/streamdeck",
     "crates/settings",
     "crates/build",
 ]
@@ -75,6 +77,9 @@ notify = "8.2"
 parking_lot = "0.12"
 windows = "0.62"
 proptest = "1.5"
+# The WebSocket client of the Stream Deck plugin (plain `ws://` to the Stream Deck application on
+# 127.0.0.1; no TLS).
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

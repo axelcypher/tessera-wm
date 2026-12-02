@@ -1,6 +1,7 @@
 name: Package
 
-# Builds the Windows artifacts: a portable zip, an MSI installer and SHA-256 checksums. Called by
+# Builds the Windows artifacts: a portable zip, an MSI installer, the Stream Deck plugin
+# (.streamDeckPlugin) and SHA-256 checksums. Called by
 # testbuild.yml (channel `test`) and release.yml (channel `release`); it publishes nothing.
 #
 # * channel `test`: file names with the build number (Tessera-0.6.0.712-windows-x64.msi,
@@ -103,7 +104,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($exe in 'tessera', 'tesserac', 'tessera-bar', 'tessera-fx', 'tessera-settings') {
+          foreach ($exe in 'tessera', 'tesserac', 'tessera-bar', 'tessera-fx', 'tessera-settings', 'tessera-streamdeck') {
             $info = (Get-Item "target/release/$exe.exe").VersionInfo
             "{0}: {1} {2}, file version {3}, {4}" -f $exe, $info.ProductName, $info.ProductVersion, $info.FileVersion, $info.FileDescription
             if ($info.ProductName -ne 'Tessera' -or $info.ProductVersion -ne '${{ steps.info.outputs.version }}' -or $info.FileVersion -ne '${{ steps.info.outputs.msi }}') {
@@ -120,6 +121,7 @@ jobs:
         run: >-
           ./packaging/sign.ps1 target/release/tessera.exe target/release/tesserac.exe
           target/release/tessera-bar.exe target/release/tessera-fx.exe target/release/tessera-settings.exe
+          target/release/tessera-streamdeck.exe
 
       - name: Note unsigned build
         if: env.SIGNING != 'true'
@@ -155,6 +157,32 @@ jobs:
           # docs/rgb.md links ../firmware/qmk/tessera_rgb.c and .h.
           Copy-Item firmware/qmk/tessera_rgb.c, firmware/qmk/tessera_rgb.h "$stage/firmware/qmk/"
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/$name.zip"
+          Remove-Item -Recurse -Force $stage
+
+      - name: Stream Deck plugin
+        shell: pwsh
+        # The folder crates/streamdeck/plugin with the executable and the version in its manifest
+        # (four numbers, like the MSI), zipped with the folder as the top entry: the Stream Deck
+        # application installs a .streamDeckPlugin on double-click (docs/streamdeck.md).
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $plugin = 'io.github.axelcypher.tessera.sdPlugin'
+          $stage = Join-Path $env:RUNNER_TEMP 'streamdeck'
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -Recurse crates/streamdeck/plugin "$stage/$plugin"
+          Copy-Item target/release/tessera-streamdeck.exe, LICENSE, target/THIRD-PARTY-NOTICES.html "$stage/$plugin/"
+          # The folder keeps the placeholder 0.0.0.0 (crates/streamdeck/tests/manifest.rs).
+          $manifest = "$stage/$plugin/manifest.json"
+          $text = Get-Content -Raw $manifest
+          $versioned = $text.Replace('"Version": "0.0.0.0"', '"Version": "${{ steps.info.outputs.msi }}"')
+          if ($versioned -eq $text) { throw "manifest.json has no version placeholder" }
+          Set-Content -NoNewline -Encoding utf8NoBOM $manifest $versioned
+          # ZipFile writes '/' as the separator, which the Stream Deck application expects.
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $name = '${{ steps.info.outputs.name }}' -replace '^Tessera-', 'Tessera-StreamDeck-'
+          $target = Join-Path (Resolve-Path dist) "$name.streamDeckPlugin"
+          [System.IO.Compression.ZipFile]::CreateFromDirectory("$stage/$plugin", $target, 'Optimal', $true)
           Remove-Item -Recurse -Force $stage
 
       - name: MSI installer

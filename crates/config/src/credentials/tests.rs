@@ -481,6 +481,50 @@ url = "https://k3s.example.internal:6443"
     assert!(is_app_name(APP) && DISPLAY_NAME.len() <= MAX_DISPLAY_NAME);
 }
 
+/// Another program's list (the Stream Deck plugin): the entries of the tiles it is given, enabled
+/// or not and whatever the wallpaper says, without the update token and without conflicts.
+#[test]
+fn a_list_of_given_tiles_names_their_entries_under_another_app() {
+    let c = config(
+        r#"
+[[wallpaper.widgets]]
+kind = "argocd"
+url = "https://argocd.example.internal"
+enabled = false
+
+[[wallpaper.widgets]]
+kind = "kubernetes"
+name = "k3s"
+url = "https://k3s.example.internal:6443"
+token = "vault:apps/server/team/api-tessera#TOKEN"
+
+[[wallpaper.widgets]]
+kind = "kubernetes"
+name = "k3s-b"
+url = "https://k3s-b.example.internal:6443"
+token = "vault:apps/server/Team/api-tessera#TOKEN"
+
+[[wallpaper.widgets]]
+kind = "lyrics"
+"#,
+    );
+    let wanted = tile_needed(&c.wallpaper.widgets, false);
+    let targets: Vec<&str> = wanted.iter().map(|n| n.target.as_str()).collect();
+    assert_eq!(targets, ["apps/server/argocd/api-tessera/TOKEN"], "the conflicting pair is left out");
+    assert_eq!(wanted[0].purpose, "Argo CD: token");
+    assert!(
+        needed(&c, false).iter().all(|n| n.target != "apps/server/argocd/api-tessera/TOKEN"),
+        "Tessera reads it not"
+    );
+
+    let built = app_list_of("tessera-streamdeck", "Tessera Stream Deck", wanted);
+    let list = parse_app_list(&built.bytes).unwrap();
+    assert_eq!((list.app.as_str(), list.display_name.as_str()), ("tessera-streamdeck", "Tessera Stream Deck"));
+    assert_eq!(list.credentials.len(), 1);
+    assert_eq!(app_list_of("x", &"y".repeat(50), Vec::new()).list.display_name.chars().count(), MAX_DISPLAY_NAME);
+    assert!(parse_app_list(&app_list_of("x", "y", Vec::new()).bytes).is_ok(), "an empty list is a list");
+}
+
 /// The checker of the format refuses what breaks a rule (it guards the tests of the writer).
 #[test]
 fn broken_app_lists_are_refused() {

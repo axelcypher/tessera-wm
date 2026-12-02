@@ -24,15 +24,16 @@ Requirements: Windows 10 or Windows 11, x64. Some features (system borders, Mica
 
 ### Installer or zip
 
-Every [release](https://github.com/axelcypher/windowmanager/releases) has three files:
+Every [release](https://github.com/axelcypher/windowmanager/releases) has four files:
 
 | File | Content |
 |---|---|
 | `Tessera-<version>-windows-x64.msi` | The installer. |
 | `Tessera-<version>-windows-x64.zip` | The portable archive: the same programs, plus `README.md`, `CHANGELOG.md`, `SECURITY.md` and the documentation (`docs\`). |
-| `SHA256SUMS.txt` | The SHA-256 checksums of both (see [Verifying a download](#verifying-a-download)). |
+| `Tessera-StreamDeck-<version>-windows-x64.streamDeckPlugin` | The optional [Stream Deck plugin](streamdeck.md), installed by the Stream Deck application. It is a zip archive with `tessera-streamdeck.exe`, `LICENSE` and `THIRD-PARTY-NOTICES.html`; the program inside is signed like the others, the package itself carries no signature. |
+| `SHA256SUMS.txt` | The SHA-256 checksums of the other three (see [Verifying a download](#verifying-a-download)). |
 
-Both contain the five programs, `LICENSE`, `THIRD-PARTY-NOTICES.html` (the licenses of the
+The installer and the zip contain the five programs, `LICENSE`, `THIRD-PARTY-NOTICES.html` (the licenses of the
 libraries compiled into the programs), the JSON schema of `tessera.toml` and the QMK firmware
 module (`firmware\qmk`, see [rgb.md](rgb.md#a-qmk-keyboard)).
 
@@ -95,7 +96,7 @@ Every file must show `OK`. The checksums come from the same release page as the 
 detect a damaged download, not a tampered release.
 
 **Build provenance:** releases of the public repository carry a build provenance attestation
-for the zip and the MSI. Check it with the [GitHub CLI](https://cli.github.com/), naming the
+for the zip, the MSI and the Stream Deck plugin. Check it with the [GitHub CLI](https://cli.github.com/), naming the
 release workflow and the tag of the version you downloaded:
 
 ```powershell

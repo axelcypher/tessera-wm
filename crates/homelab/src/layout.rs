@@ -91,11 +91,11 @@ pub const TEXT: Rgba = Rgba::rgb(0xe2, 0xe8, 0xf0);
 /// Yellow values (amber-400).
 pub const WARN: Rgba = Rgba::rgb(0xfb, 0xbf, 0x24);
 /// Yellow bars (amber-500 at 85 %).
-const WARN_BAR: Rgba = Rgba([0xf5, 0x9e, 0x0b, 217]);
+pub const WARN_BAR: Rgba = Rgba([0xf5, 0x9e, 0x0b, 217]);
 /// Red values (red-400).
 pub const CRITICAL: Rgba = Rgba::rgb(0xf8, 0x71, 0x71);
 /// Red bars (red-500 at 85 %).
-const CRITICAL_BAR: Rgba = Rgba([0xef, 0x44, 0x44, 217]);
+pub const CRITICAL_BAR: Rgba = Rgba([0xef, 0x44, 0x44, 217]);
 
 /// A piece of text with its own size, weight and colour.
 #[derive(Debug, Clone, PartialEq)]
