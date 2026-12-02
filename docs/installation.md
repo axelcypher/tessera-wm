@@ -64,15 +64,45 @@ installation and are never touched by installing, upgrading or uninstalling.
 
 ### Verifying a download
 
-**Code signing:** the programs and the installer are not signed with an Authenticode
-certificate yet. Windows SmartScreen therefore warns when you open the downloaded MSI ("Windows
-protected your PC" → *More info* → *Run anyway*), and AppLocker or WDAC (App Control) can only
-allow Tessera with path or hash rules, not with a publisher rule. The release workflow has an
-optional signing step for a certificate supplied as a `.pfx` file; publicly trusted code signing
-certificates issued since June 2023 keep their key in hardware or a cloud signing service and
-cannot be exported that way, so signing official builds will need such a service instead (what
-it takes is described in [releasing.md](releasing.md#code-signing)). Whether a file is signed
-shows `Get-AuthenticodeSignature .\tessera.exe` (`Valid` or `NotSigned`).
+**Code signing:** the programs (also the one inside the Stream Deck plugin) and the installer
+are signed with Authenticode, with the self-issued **Latinum** code signing certificate that all
+Latinum apps (Tessera, Castellan, Cavea, Scry, Fenestra) share, and with a timestamp; test builds
+too. Releases up to 0.5.0 are unsigned. Windows does not know a self-issued certificate:
+SmartScreen still warns when you open the downloaded MSI ("Windows protected your PC" → *More
+info* → *Run anyway*), and the administrator prompt shows an unknown publisher, unless you trust
+the certificate (below). The signature still shows that the file is unchanged since it was
+signed with this certificate. Check it in PowerShell:
+
+```powershell
+$signature = Get-AuthenticodeSignature .\Tessera-<version>-windows-x64.msi
+$signature.SignerCertificate.Thumbprint
+$signature.Status
+```
+
+The thumbprint must be `ACBC5CA496DA5A78048D7257EFC973874D5233E3` (subject `CN=Latinum`). The status
+is
+`UnknownError` or `NotTrusted` as long as Windows does not trust the certificate, and `Valid`
+after you trusted it; `HashMismatch` or `NotSigned` mean the file is damaged or not the one that
+was signed.
+
+*Optional: trusting the certificate.* Only if you trust the source of the file. Windows then
+trusts **everything** signed with this certificate, i.e. all Latinum apps, and shows *Latinum*
+as the publisher; AppLocker and WDAC (App Control) can then allow them with a publisher rule. In
+a PowerShell window started as administrator, in the download folder:
+
+```powershell
+$signature = Get-AuthenticodeSignature .\Tessera-<version>-windows-x64.msi
+if ($signature.SignerCertificate.Thumbprint -ne 'ACBC5CA496DA5A78048D7257EFC973874D5233E3') { throw 'Wrong certificate.' }
+Export-Certificate -Cert $signature.SignerCertificate -FilePath latinum-codesign.cer
+Import-Certificate -FilePath latinum-codesign.cer -CertStoreLocation Cert:\LocalMachine\Root
+Import-Certificate -FilePath latinum-codesign.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher
+```
+
+The certificate then sits in *Trusted Root Certification Authorities* (a self-issued
+certificate is its own root) and in *Trusted Publishers*. If you trusted it once for another
+Latinum app, nothing needs to be done. To undo it, delete it from both stores (`certlm.msc`). The
+same public certificate is in the repository as
+[`packaging/latinum-codesign.cer`](../packaging/latinum-codesign.cer).
 
 **Version information:** every program carries a version resource (Explorer: *Properties →
 Details*; PowerShell: `(Get-Item .\tessera.exe).VersionInfo`): product *Tessera*, the
@@ -278,9 +308,10 @@ administrator rights; it closes Tessera's programs as described in
 [the next section](#upgrading-with-the-installer) and starts the window manager again. If you
 cancel the administrator prompt, nothing changes and the update stays offered.
 
-* The files are not signed yet (see [Verifying a download](#verifying-a-download)): the checksum
-  protects against damaged and swapped downloads, HTTPS against a forged server, but not against
-  a compromised release on GitHub.
+* The updater checks the checksum, not the signature (see
+  [Verifying a download](#verifying-a-download)): the checksum protects against damaged and
+  swapped downloads, HTTPS against a forged server, but not against a compromised release on
+  GitHub.
 * Only a copy installed with the MSI updates itself. The portable zip and builds from source
   are told about new versions too, but get the release page instead of an installation.
 * An elevated Tessera (the scheduled task of [Running elevated](#running-elevated)) starts the

@@ -163,6 +163,11 @@ such as `-rc.1`.
 
 ### Security
 
+* The programs, the program of the Stream Deck plugin and the MSI are signed with the
+  self-issued Latinum code signing certificate shared by all Latinum apps, with a timestamp
+  (test builds too). Windows shows an unknown publisher until the certificate is trusted; how to
+  check the signature and optionally trust the certificate:
+  [docs/installation.md](docs/installation.md#verifying-a-download).
 * Tessera's app list for Castellan holds names and Vault paths only, never values. It is trusted
   like the Credential Manager itself: whoever can change it runs as the same user and could read
   the entries directly; what Castellan copies stays limited by the Vault policy of its role

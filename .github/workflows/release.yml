@@ -63,7 +63,9 @@ jobs:
     uses: ./.github/workflows/package.yml
     with:
       channel: release
-    secrets: inherit
+    secrets:
+      LATINUM_SIGN_PFX_BASE64: ${{ secrets.LATINUM_SIGN_PFX_BASE64 }}
+      LATINUM_SIGN_PASSWORD: ${{ secrets.LATINUM_SIGN_PASSWORD }}
 
   attest:
     name: Attest build provenance
