@@ -36,7 +36,7 @@ jobs:
     # its version is valid, greater than the latest tag v* and not tagged yet, and CHANGELOG.md
     # has its section. Skipped for everything else.
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
-    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -55,7 +55,7 @@ jobs:
     # packaging/latinum-codesign.cer, the thumbprint in installation.md and releasing.md and the
     # secrets the callers pass to package.yml agree; otherwise only the first signed build after
     # the merge would notice (docs/releasing.md, "Code signing").
-    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -64,7 +64,7 @@ jobs:
 
   format:
     name: Format
-    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -76,7 +76,7 @@ jobs:
 
   windows:
     name: Windows (build, clippy, test)
-    runs-on: ${{ fromJSON(vars.CI_RUNNER == 'helen' && '["self-hosted","windows","helen"]' || '"windows-latest"') }}
+    runs-on: windows-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -122,7 +122,7 @@ jobs:
 
   linux:
     name: Linux (portable crates, clippy, test)
-    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -146,7 +146,7 @@ jobs:
 
   msrv:
     name: Minimum supported Rust version
-    runs-on: ${{ fromJSON(vars.CI_RUNNER == 'helen' && '["self-hosted","windows","helen"]' || '"windows-latest"') }}
+    runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -162,7 +162,7 @@ jobs:
 
   firmware:
     name: QMK firmware module (host test)
-    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -179,7 +179,7 @@ jobs:
 
   deny:
     name: Dependencies (cargo deny)
-    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       # Pinned release of cargo-deny; the archive is checked against this SHA-256 (the one

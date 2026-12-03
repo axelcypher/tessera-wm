@@ -38,7 +38,7 @@ concurrency:
 jobs:
   check:
     name: Release or not
-    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       publish: ${{ steps.check.outputs.publish }}
@@ -73,7 +73,7 @@ jobs:
     # Only for a release that is published, of a public repository; `publish` does not wait
     # for it.
     if: needs.check.outputs.publish == 'true' && github.event.repository.private == false
-    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -96,7 +96,7 @@ jobs:
     name: Publish GitHub release
     needs: [check, package]
     if: needs.check.outputs.publish == 'true'
-    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write

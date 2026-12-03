@@ -67,7 +67,7 @@ env:
 jobs:
   package:
     name: Build and package (Windows x64)
-    runs-on: ${{ fromJSON(vars.CI_RUNNER == 'helen' && '["self-hosted","windows","helen"]' || '"windows-latest"') }}
+    runs-on: windows-latest
     timeout-minutes: 120
     env:
       SIGNING: ${{ secrets.LATINUM_SIGN_PFX_BASE64 != '' && secrets.LATINUM_SIGN_PASSWORD != '' }}
