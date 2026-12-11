@@ -137,16 +137,17 @@ change, never per frame.
 | `auto`       | The device's own geometry: OpenRGB matrix zones (keyboards, matrix fans) and Razer grids at their real cell positions, QMK keys at the positions of the keyboard's `g_led_config`, the LEDs of a Roccat mouse or a Corsair cooler where they sit on the device, the zones of a HyperX microphone (the upper one above the lower one; the QuadCast 2 S's LEDs as a 12 × 9 grid), Nanoleaf panels at their positions in your arrangement; anything else as `horizontal`. |
 | `horizontal` | One row through the middle of the rectangle, left to right.                       |
 | `vertical`   | One column through the middle of the rectangle, top to bottom.                    |
-| `ring`       | Around the edge of the rectangle, **clockwise starting at the top-left corner**: along the top edge to the right, down the right edge, back along the bottom, up the left edge. LEDs are spaced evenly along the *physical* perimeter, taking the canvas aspect ratio into account, so a 16:9 rectangle gets more LEDs on its long edges. |
+| `ring`       | Around the edge of the rectangle, **clockwise starting at the top-left corner**: along the top edge to the right, down the right edge, back along the bottom, up the left edge. `start_corner` (`top-left`, `top-right`, `bottom-right` or `bottom-left`) moves the first LED to another corner; the LEDs still run clockwise from there. LEDs are spaced evenly along the *physical* perimeter, taking the canvas aspect ratio into account, so a 16:9 rectangle gets more LEDs on its long edges. |
 | `circle`     | Evenly on the ellipse inscribed in the rectangle (fans, round lamps), **clockwise starting at the top** (12 o'clock). `rotation` moves the first LED clockwise. |
 | `custom`     | At the positions listed in `leds = [[x, y], …]`, in LED order, relative to the rectangle (`[0, 0]` its top-left, `[1, 1]` its bottom-right corner). LEDs beyond the list sample the centre of the rectangle. |
 | `matrix`     | Rows of `columns` LEDs, row by row from the top-left corner (an LED matrix panel; without `columns` about square). |
 | `point`      | Every LED at the centre of the rectangle: one colour (a lamp, a single LED). |
 
 `reverse = true` inverts the LED order of any layout (a `ring` then runs counter-clockwise,
-ending at the top-left corner). `flip_x = true` mirrors the LED positions left to right inside
-the rectangle, `flip_y = true` top to bottom (a device seen from behind, a strip mounted upside
-down); mirroring happens before the rotation.
+starting and ending at its start corner). `flip_x = true` mirrors the LED positions left to
+right inside the rectangle, `flip_y = true` top to bottom (a device seen from behind, a strip
+mounted upside down); mirroring happens before the rotation and takes the start corner along (a
+`ring` from `top-right` with `flip_x` starts at the top-left and runs counter-clockwise).
 
 `rotation` (degrees, −360 to 360) turns the LED positions clockwise around the centre of the
 rectangle. The turn happens in physical units, so `rotation = 90` makes a horizontal strip
@@ -366,8 +367,8 @@ One table per device. Keys that only apply to some backends are marked.
 | `token`        | string          | –            | **nanoleaf** (required): the auth token of the local API (see [Nanoleaf panels](#nanoleaf-panels)). Never shown in the status or the log. |
 | `match`        | string          | `name`       | **openrgb**: part of the controller name to look for (case-insensitive). **qmk**: part of "manufacturer product" of the keyboard, or `vid:pid` in hex (`"feed:6060"`); without it the first keyboard with the module is used. **roccat**, **corsair-hydro**, **hyperx-mic**, **gigabyte-fusion2**: the same, to pick one of several mice, coolers, microphones or controllers (without it the first one found is used). |
 | `layout_file`  | string          | –            | **qmk**: path of the keyboard's `keyboard.json` (or `info.json`) in your QMK sources. Gives the key positions of keyboards with SignalRGB's firmware module (see [A QMK keyboard](#a-qmk-keyboard)). |
-| `zone`         | string          | –            | **openrgb**: use only this zone of the controller (case-insensitive; an exact name wins over a partial one). **gigabyte-fusion2**: the zone this device drives, `D_LED1`–`D_LED4` or `LED1`–`LED8`; without it the board's fixed zones (see [A Gigabyte mainboard](#a-gigabyte-mainboard-rgb-fusion-2)). |
-| `led_count`    | integer 1–10000 | –            | **wled**: number of LEDs. Read from the controller (`/json/info`) when omitted. **govee**: number of points (laid out by `layout`) whose average colour the light shows (default 1: the centre of the rectangle; at most 256 are used). **gigabyte-fusion2** D_LED zones: the number of LEDs on the strip (at most 1024; 256 on the 5711 and 8950). |
+| `zone`         | string          | –            | **openrgb**: use only this zone of the controller (case-insensitive; an exact name wins over a partial one). **gigabyte-fusion2**: the zone this device drives, `D_LED1`–`D_LED4` or `LED1`–`LED8`; without it the board's fixed zones (see [A Gigabyte mainboard](#a-gigabyte-mainboard-rgb-fusion-2)). **wled**: one segment of the controller, by its name (case-insensitive) or else its number (`1`, or `Segment 1` as WLED shows an unnamed segment); its LEDs are read from the controller (see [A WLED strip in zones](#a-wled-strip-in-zones)). |
+| `led_count`    | integer 1–10000 | –            | **wled**: number of LEDs of the whole strip. Read from the controller (`/json/info`) when omitted; not used with `zone`. **govee**: number of points (laid out by `layout`) whose average colour the light shows (default 1: the centre of the rectangle; at most 256 are used). **gigabyte-fusion2** D_LED zones: the number of LEDs on the strip (at most 1024; 256 on the 5711 and 8950). |
 | `razer_device` | string          | –            | **razer** (required): `keyboard`, `mouse`, `mousepad`, `headset`, `keypad` or `chromalink`. |
 | `x`, `y`       | float −1.0–2.0  | `0.0`        | Top-left corner of the device on the canvas. Not used with `position`. |
 | `width`        | float 0.0–4.0   | `1.0`        | Width on the canvas. Not used with `position`. |
@@ -376,6 +377,7 @@ One table per device. Keys that only apply to some backends are marked.
 | `size`         | `[width, height]`, 1–100000 | – | With `position`: the size of the rectangle in desktop pixels. |
 | `layout`       | string          | `"auto"`     | `auto`, `horizontal`, `vertical`, `ring`, `circle`, `custom`, `matrix` or `point` (see [Layouts](#layouts)). |
 | `columns`      | integer 1–10000 | –            | `layout = "matrix"`: LEDs per row (default: about square). |
+| `start_corner` | string          | `"top-left"` | `layout = "ring"`: the corner of the rectangle where the first LED sits, `top-left`, `top-right`, `bottom-right` or `bottom-left`; the LEDs run clockwise from it (with `reverse` counter-clockwise). |
 | `leds`         | list of `[x, y]`| `[]`         | `layout = "custom"` (required there): LED positions relative to the rectangle, each coordinate −1.0–2.0. |
 | `rotation`     | float −360–360  | `0`          | Clockwise rotation in degrees around the centre of the rectangle (for `circle` on the canvas: where the first LED sits; with `position` the whole device turns). |
 | `reverse`      | bool            | `false`      | Invert the LED order. |
@@ -391,7 +393,7 @@ these:
 | backend            | keys |
 |--------------------|------|
 | `openrgb`          | `host`, `port`, `match`, `zone` |
-| `wled`             | `host`, `port`, `led_count` |
+| `wled`             | `host`, `port`, `zone`, `led_count` |
 | `razer`            | `razer_device` |
 | `nanoleaf`         | `host`, `port`, `token` |
 | `govee`            | `host`, `port`, `led_count` |
@@ -403,7 +405,8 @@ these:
 
 A `gigabyte-fusion2` device uses `led_count` only with a `D_LED` zone (an LED strip header): the
 fixed zones `LED1`–`LED8`, and a device without `zone` (the board's fixed zones), have one colour
-each. `tesserac check` warns about it there, and the settings app does not show it.
+each. A `wled` device with a `zone` takes its LEDs from the segment, not from `led_count`.
+`tesserac check` warns about it there, and the settings app does not show it.
 
 Rules per backend:
 
@@ -430,8 +433,13 @@ Rules per backend:
   plugged in, or OpenRGB rescans), the devices are matched again without reconnecting. Every
   device (one controller, or one zone of it) is placed on its own, also on the desktop: the
   graphics card's zones, each RAM stick, a fan header.
-* **WLED.** Each controller (`host` and `port`) can be used by one device. Enable *Sync
-  interfaces → Realtime → Receive UDP realtime* in WLED (it is on by default).
+* **WLED.** A controller (`host` and `port`) is driven by one device as a whole, or split into
+  zones: several devices with the same `host` and a `zone` each, one per segment of the
+  controller (see [A WLED strip in zones](#a-wled-strip-in-zones)). Every device of a split
+  controller needs a zone, and no two may name the same segment or overlapping ones. A
+  controller is known by its `host` as written: the same controller under its name and its
+  address would be two, both sending the whole strip. Enable *Sync interfaces → Realtime →
+  Receive UDP realtime* in WLED (it is on by default).
 * **Razer.** All Razer devices share one Chroma SDK session; each `razer_device` type can be
   configured once. The LED grids are fixed by the Chroma SDK: keyboard 6 × 22, mouse 9 × 7,
   keypad 4 × 5, mousepad 15, headset 5, Chroma Link 5.
@@ -573,8 +581,64 @@ height = 1.0
 layout = "ring"
 ```
 
-If the strip runs counter-clockwise, add `reverse = true`. If it starts at another corner,
-remap it in WLED with an LED map (`ledmap.json`), or start the strip at the top-left corner.
+If the strip starts at another corner, set `start_corner` (`"top-right"`, `"bottom-right"` or
+`"bottom-left"`); if it runs counter-clockwise, add `reverse = true`.
+
+### A WLED strip in zones
+
+One strip that runs around two panels, a pegboard above a desk for example: first around the
+lower panel, then up and around the upper one. In WLED the strip is split into two segments,
+*Zone 1* for the LEDs of the lower panel and *Zone 2* for the upper one. Each becomes a device
+of its own with a `zone`, and each is placed where its panel hangs, here on the desktop beside
+the monitor. Tessera reads where the segments start and stop from the controller
+(`GET /json/si`), so the configuration needs no LED numbers, and it follows when the segments
+are changed in WLED.
+
+```toml
+# The lower panel: the strip starts at its top-right corner and runs clockwise
+# (down the right edge, left along the bottom, up, right along the top).
+[[rgb.devices]]
+name = "Pegboard bottom"
+backend = "wled"
+host = "pegboard.example.internal"
+zone = "Zone 1"            # the segment's name, or its number: "0"
+position = [-1500, 700]
+size = [760, 560]
+layout = "ring"
+start_corner = "top-right"
+
+# The upper panel: the strip comes up on the right and starts at the bottom-right corner,
+# again clockwise (left along the bottom, up, right along the top, down the right edge).
+[[rgb.devices]]
+name = "Pegboard top"
+backend = "wled"
+host = "pegboard.example.internal"
+zone = "Zone 2"
+position = [-1500, 100]
+size = [760, 560]
+layout = "ring"
+start_corner = "bottom-right"
+```
+
+A zone names a segment by its name (case-insensitive) or by its number; a name wins over a
+number, and `Segment 1`, as WLED shows a segment without a name, means number 1. In the
+settings app's device layout, **Duplicate for another zone** (⋯ menu) copies a WLED device for
+the next segment. LEDs that lie in no zone (a piece of strip between the panels) stay dark. If
+the controller loses every zone at runtime (the segments renamed or deleted, or a preset with
+other segments loaded), Tessera hands the strip back to WLED's own effects and takes it again
+as soon as a zone is found; "all off" still darkens it. A strip whose zones are all missing
+from the start is left to WLED, also during "all off".
+
+The realtime packets address the strip's LEDs directly, so WLED's own options of a segment
+(reverse, mirror, grouping, spacing) do not apply to them; set the direction in Tessera instead.
+That holds with WLED's default settings. Zones do not fit with:
+
+* *Sync interfaces → Realtime → Use main segment only*: WLED then puts the realtime data into its
+  main segment and keeps its effects on the others. Leave it off.
+* an LED map (`ledmap.json`) together with *Respect LED maps* in the realtime settings: the
+  segments then name mapped LEDs, not positions on the strip.
+* a 2D setup (*2D Configuration*, an LED matrix): its segments are areas. Tessera refuses zones
+  there; drive such a controller without one.
 
 ### A QMK keyboard
 
@@ -1220,6 +1284,11 @@ Run `tesserac fx devices` first: the error of a device says what went wrong. Com
 | `zone "…" of "…" has no LEDs (resize it in OpenRGB)` | Addressable headers start with size 0 in OpenRGB: set the zone size in OpenRGB first. |
 | `every controller matching "…" is already used by another device` | Two devices match the same single controller: make `match` more specific. |
 | `cannot read the LED count from WLED: …` | Set `led_count` (then Tessera does not need to ask), or check that the WLED web interface is reachable on port 80. |
+| `cannot read the segments from WLED: …` | Zones need WLED's JSON API: check that the WLED web interface is reachable on port 80. |
+| `WLED has no segment '…' (segments: …)` | Use one of the listed segment names or numbers, or create the segment in WLED. |
+| `segment '…' (LEDs …) overlaps the zone of device '…'` | Two zones name the same segment (by name and by number) or segments that overlap in WLED. |
+| `WLED runs its LEDs as a two-dimensional matrix …` | WLED is set up in 2D: drive the controller as a whole, without `zone`. |
+| `WLED … is already driven as a whole by device '…': to split the strip, give both devices a zone …` | Two devices drive the same controller without a zone (a copy of the device, say): give each a `zone`, a segment of the controller. |
 | `WLED … does not accept realtime UDP packets` | Enable *Receive UDP realtime* in WLED and check the `port`. |
 | `connection refused by localhost:54235 – is Razer Synapse with Chroma Connect (the Chroma SDK) running?` | Install/start Synapse with the Chroma Connect module. |
 | `Chroma SDK error 1167 (device not connected)` | Synapse knows no device of this `razer_device` type. |
@@ -1282,8 +1351,10 @@ More tips:
   to 489 LEDs for longer strips (up to 10 000 LEDs), with a 2 s realtime timeout refreshed at
   least every second while colours are shown, black with the timeout 255 (no timeout) while
   the LEDs are off, and a final black frame with a 1 s timeout on exit. The LED count is read
-  from the JSON API (`GET /json/info`, port 80). Strips longer than 490 LEDs need a WLED
-  release that supports DNRGB.
+  from the JSON API (`GET /json/info`, port 80), with zones the count and the segments
+  (`state.seg`: `id`, `n`, `start`, `stop`) from `GET /json/si`. Strips longer than 490 LEDs
+  need a WLED release that supports DNRGB. The `/json/si` answer was checked against WLED 0.15
+  and 16.
 * **Razer Chroma SDK REST API** (Razer Synapse with Chroma Connect). Sessions are
   created with `POST http://localhost:54235/razer/chromasdk` (Razer's documented path; if it
   answers 404, `/razer/chromasdkapp` is tried), kept alive with a heartbeat every 5 s and

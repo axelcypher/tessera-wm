@@ -182,3 +182,161 @@ fn review_all_off_keeps_wled_dark_without_keepalives() {
     let black = wait_for("black", T, || udp.recv(Duration::from_millis(5)).filter(|p| p[2..] == [0; 6]));
     assert_eq!(black[1], 255, "black is only held for {} s after the last packet", black[1]);
 }
+
+/// A controller whose strip of 12 LEDs has the segments `segments` (shared, so a test can change
+/// them), answering `/json/si`.
+fn segmented(segments: Arc<std::sync::Mutex<serde_json::Value>>) -> HttpMock {
+    HttpMock::start(move |r| match r.path.as_str() {
+        "/json/si" => {
+            let seg = lock(&segments).clone();
+            (200, json!({ "state": { "seg": seg }, "info": { "leds": { "count": 12 }, "live": true } }).to_string())
+        }
+        _ => (404, String::new()),
+    })
+}
+
+/// Two devices on one controller, each a zone (segment): one frame of the whole strip, each
+/// zone's colours at its segment, black between them; the zones are placed on their own.
+#[test]
+fn zones_fill_their_segments_of_one_strip() {
+    let udp = UdpMock::new();
+    let segments = Arc::new(std::sync::Mutex::new(json!([
+        { "id": 0, "start": 2, "stop": 6, "n": "Left" },
+        { "id": 1, "start": 8, "stop": 12, "n": "Right" }
+    ])));
+    let http = segmented(segments.clone());
+    let zone = |name: &str, zone: &str, x: f32, reverse: bool| {
+        json!({
+            "name": name, "backend": "wled", "host": "127.0.0.1", "port": udp.port(), "zone": zone,
+            "x": x, "y": 0.0, "width": 0.5, "height": 1.0, "layout": "horizontal", "reverse": reverse
+        })
+    };
+    let devices = json!([zone("Right half", "Right", 0.5, true), zone("Left half", "0", 0.0, false)]);
+    let config = config(json!({ "enabled": true, "fps": 120, "openrgb": { "enabled": false }, "devices": devices }));
+    let mut timing = fast_timing();
+    timing.wled_http_port = http.port();
+    let mut m = DeviceManager::with_timing(&config, timing);
+    let packet = wait_for("a frame of the whole strip", T, || {
+        m.render(&gradient, 1.0);
+        udp.recv(Duration::from_millis(5))
+    });
+    let mut expected = vec![2u8, 2];
+    let led = |x: f32| [byte(x), byte(0.5), byte(0.4)];
+    expected.extend([[0; 3]; 2].concat());
+    for x in [0.0625, 0.1875, 0.3125, 0.4375] {
+        expected.extend(led(x)); // LEDs 2–5: the left half, left to right
+    }
+    expected.extend([[0; 3]; 2].concat());
+    for x in [0.9375, 0.8125, 0.6875, 0.5625] {
+        expected.extend(led(x)); // LEDs 8–11: the right half, reversed
+    }
+    assert_eq!(packet, expected);
+    for name in ["Left half", "Right half"] {
+        let s = status(&m, name);
+        assert_eq!((s.state, s.led_count, s.error), (ConnectionState::Connected, Some(4), None), "{name}");
+    }
+    assert_eq!(http.find("GET", "/json/si").len(), 1);
+    assert!(http.find("GET", "/json/info").is_empty());
+    let positions = m.led_positions();
+    assert_eq!(
+        positions.iter().map(|d| (d.name.as_str(), d.positions.len())).collect::<Vec<_>>(),
+        [("Right half", 4), ("Left half", 4)]
+    );
+}
+
+/// A zone whose segment the controller does not have fails on its own; the reachability check
+/// follows segments changed in WLED.
+#[test]
+fn zones_follow_the_segments_of_the_controller() {
+    let udp = UdpMock::new();
+    let segments = Arc::new(std::sync::Mutex::new(json!([{ "id": 0, "start": 0, "stop": 6, "n": "A" }])));
+    let http = segmented(segments.clone());
+    let zone = |name: &str, zone: &str| {
+        json!({ "name": name, "backend": "wled", "host": "127.0.0.1", "port": udp.port(), "zone": zone,
+                "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0 })
+    };
+    let devices = json!([zone("A", "a"), zone("B", "B")]);
+    let config = config(json!({ "enabled": true, "fps": 120, "openrgb": { "enabled": false }, "devices": devices }));
+    let mut timing = fast_timing();
+    timing.wled_http_port = http.port();
+    timing.wled_probe = Some(crate::worker::ProbeTiming {
+        first: Duration::from_millis(30),
+        interval: Duration::from_millis(60),
+        retry_min: Duration::from_millis(30),
+        retry_max: Duration::from_millis(120),
+        grace: Duration::from_secs(60),
+    });
+    let mut m = DeviceManager::with_timing(&config, timing);
+    let packet = wait_for("a frame", T, || {
+        m.render(&|_, _| [1.0, 0.0, 0.0], 1.0);
+        udp.recv(Duration::from_millis(5))
+    });
+    assert_eq!(packet, [vec![2, 2], [[255, 0, 0]; 6].concat(), vec![0; 18]].concat());
+    let b = status(&m, "B");
+    assert_eq!(b.state, ConnectionState::Failed);
+    assert_eq!(b.error.as_deref(), Some(r#"WLED has no segment 'B' (segments: 0 "A")"#));
+    // Segment B is added in WLED: the next check picks it up.
+    *lock(&segments) =
+        json!([{ "id": 0, "start": 0, "stop": 6, "n": "A" }, { "id": 1, "start": 6, "stop": 12, "n": "B" }]);
+    wait_for("zone B", T, || {
+        m.render(&|_, _| [0.0, 1.0, 0.0], 1.0);
+        Some(status(&m, "B")).filter(|s| s.state == ConnectionState::Connected && s.led_count == Some(6))
+    });
+    wait_for("a frame with both zones", T, || {
+        m.render(&|_, _| [0.0, 1.0, 0.0], 1.0);
+        udp.recv(Duration::from_millis(5)).filter(|p| p[2..] == [[0, 255, 0]; 12].concat())
+    });
+    assert!(http.find("GET", "/json/info").is_empty(), "zones ask /json/si only");
+}
+
+/// Every zone of a controller lost at runtime: the strip goes back to WLED (black with the 1 s
+/// timeout, then nothing), "all off" darkens it, the end of "all off" hands it back again without
+/// a frame, and a zone that returns takes it again.
+#[test]
+fn a_strip_without_zones_goes_back_to_wled_until_a_zone_returns() {
+    let udp = UdpMock::new();
+    let segments = Arc::new(std::sync::Mutex::new(json!([{ "id": 0, "start": 0, "stop": 12, "n": "A" }])));
+    let http = segmented(segments.clone());
+    let devices = json!([{ "name": "A", "backend": "wled", "host": "127.0.0.1", "port": udp.port(), "zone": "A",
+                           "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0 }]);
+    let config = config(json!({ "enabled": true, "fps": 120, "openrgb": { "enabled": false }, "devices": devices }));
+    let mut timing = fast_timing();
+    timing.wled_http_port = http.port();
+    timing.wled_probe = Some(crate::worker::ProbeTiming {
+        first: Duration::from_millis(30),
+        interval: Duration::from_millis(60),
+        retry_min: Duration::from_millis(30),
+        retry_max: Duration::from_millis(120),
+        grace: Duration::from_secs(60),
+    });
+    let mut m = DeviceManager::with_timing(&config, timing);
+    let red = |_: f32, _: f32| [1.0, 0.0, 0.0];
+    wait_for("a red frame", T, || {
+        m.render(&red, 1.0);
+        udp.recv(Duration::from_millis(5)).filter(|p| p[2..] == [[255, 0, 0]; 12].concat())
+    });
+    let released = |p: &Vec<u8>| p[..2] == [2, 1] && p[2..].iter().all(|&b| b == 0);
+    // The segment is renamed in WLED: the strip is handed back.
+    *lock(&segments) = json!([{ "id": 0, "start": 0, "stop": 12, "n": "Other" }]);
+    wait_for("the hand-back", T, || {
+        m.render(&red, 1.0);
+        udp.recv(Duration::from_millis(5)).filter(released)
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    udp.drain();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(udp.recv(Duration::from_millis(5)).is_none(), "nothing is sent after the hand-back");
+    // "All off" darkens the strip; its end hands it back again although no frame comes.
+    m.all_off();
+    wait_for("black with no timeout", T, || udp.recv(Duration::from_millis(5)).filter(|p| p[1] == 255));
+    std::thread::sleep(Duration::from_millis(400));
+    udp.drain();
+    m.render(&red, 1.0);
+    wait_for("the hand-back after all off", T, || udp.recv(Duration::from_millis(5)).filter(released));
+    // The segment returns: the check finds it and the frames come back.
+    *lock(&segments) = json!([{ "id": 0, "start": 0, "stop": 12, "n": "A" }]);
+    wait_for("red again", T, || {
+        m.render(&red, 1.0);
+        udp.recv(Duration::from_millis(5)).filter(|p| p[..2] == [2, 2] && p[2..] == [[255, 0, 0]; 12].concat())
+    });
+}

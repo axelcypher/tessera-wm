@@ -1145,6 +1145,31 @@
         }
       ]
     },
+    "Corner": {
+      "description": "A corner of a device rectangle: where a `ring` starts.",
+      "oneOf": [
+        {
+          "description": "The top-left corner.",
+          "type": "string",
+          "const": "top-left"
+        },
+        {
+          "description": "The top-right corner.",
+          "type": "string",
+          "const": "top-right"
+        },
+        {
+          "description": "The bottom-right corner.",
+          "type": "string",
+          "const": "bottom-right"
+        },
+        {
+          "description": "The bottom-left corner.",
+          "type": "string",
+          "const": "bottom-left"
+        }
+      ]
+    },
     "CrossMonitorMove": {
       "description": "What happens when a container is moved past the edge of a monitor.",
       "oneOf": [
@@ -1845,7 +1870,7 @@
           "const": "vertical"
         },
         {
-          "description": "Around the edge of the rectangle (e.g. a monitor backlight), clockwise from top-left.",
+          "description": "Around the edge of the rectangle (e.g. a monitor backlight), clockwise from the corner\n`start_corner` (default: top-left).",
           "type": "string",
           "const": "ring"
         },
@@ -2654,7 +2679,7 @@
           ]
         },
         "led_count": {
-          "description": "WLED: number of LEDs (queried from the controller when omitted). Govee: number of\npoints sampled and averaged into the light's single colour (default 1, the centre).\nGigabyte Fusion 2 D_LED zones: the number of LEDs on the strip (at most 1024 on the ITE\n8297, 256 on the 5702, 5711 and 8950).",
+          "description": "WLED: number of LEDs (queried from the controller when omitted; not used with `zone`,\nwhose LEDs come from the segment). Govee: number of\npoints sampled and averaged into the light's single colour (default 1, the centre).\nGigabyte Fusion 2 D_LED zones: the number of LEDs on the strip (at most 1024 on the ITE\n8297, 256 on the 5702, 5711 and 8950).",
           "type": [
             "integer",
             "null"
@@ -2746,6 +2771,10 @@
           "maxItems": 2,
           "minItems": 2
         },
+        "start_corner": {
+          "description": "`layout = \"ring\"`: the corner of the rectangle where the first LED sits; the LEDs run\nclockwise from it (`reverse` makes them run counter-clockwise).",
+          "$ref": "#/$defs/Corner"
+        },
         "token": {
           "description": "Nanoleaf: the auth token of the local OpenAPI (see docs/rgb.md for pairing).",
           "type": [
@@ -2783,7 +2812,7 @@
           "minimum": -1.0
         },
         "zone": {
-          "description": "OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device\ndrives, `D_LED1`–`D_LED4` (an addressable header) or `LED1`–`LED8` (a fixed zone of the\nboard, one colour); without it the board's fixed zones.",
+          "description": "OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device\ndrives, `D_LED1`–`D_LED4` (an addressable header) or `LED1`–`LED8` (a fixed zone of the\nboard, one colour); without it the board's fixed zones. WLED: one segment of the\ncontroller, by its name or its number (`0`, `1`, …); its LEDs are read from the\ncontroller. Several devices with the same `host` and a zone each split one strip, and each\nis placed on its own.",
           "type": [
             "string",
             "null"

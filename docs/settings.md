@@ -478,18 +478,19 @@ the first LED of a device is ringed, so its direction shows.
   move the selected device by a pixel (with Shift by the grid step) while the pointer is over
   the canvas.
 * **Inspector** (below): the exact position and size in desktop pixels, the rotation, mirroring
-  (left ↔ right, top ↕ bottom), the LED shape (as on the device, line, ring, circle, matrix with
-  its columns, one point, custom), the LED order, and which monitor the device is near. Below,
-  for every device (also one not placed yet), the fields of its backend and no others, as on the
-  device's subpage on the Devices page and with the same choices: the controller of an OpenRGB device, the USB device of
-  a QMK, Roccat, Corsair, HyperX or Fusion 2 device (the devices recognised on this PC), the zone
-  (OpenRGB; the headers and fixed zones of a Gigabyte board, also before one is set), the LED
-  count (not for a fixed zone of a board), the address of a network device, the layout file of a
-  QMK keyboard (with **Browse…**); keys of another backend that are set are listed as not used,
-  with **Remove**. **Duplicate for another zone** (⋯ menu, OpenRGB and Fusion 2) copies the device
-  with its own name for the same controller, so the zones of a graphics card or a mainboard and
-  two identical RAM sticks are placed one by one. **Remove from the canvas** returns a device to
-  canvas coordinates.
+  (left ↔ right, top ↕ bottom), the LED shape (as on the device, line, ring with its start
+  corner, circle, matrix with its columns, one point, custom), the LED order, and which monitor
+  the device is near. Below, for every device (also one not placed yet), the fields of its
+  backend and no others, as on the device's subpage on the Devices page and with the same
+  choices: the controller of an OpenRGB device, the USB device of a QMK, Roccat, Corsair, HyperX
+  or Fusion 2 device (the devices recognised on this PC), the zone (OpenRGB; the headers and
+  fixed zones of a Gigabyte board, also before one is set; a segment of a WLED controller), the
+  LED count (not for a fixed zone of a board or a WLED zone), the address of a network device,
+  the layout file of a QMK keyboard (with **Browse…**); keys of another backend that are set are
+  listed as not used, with **Remove**. **Duplicate for another zone** (⋯ menu, OpenRGB, Fusion 2
+  and WLED) copies the device with its own name for the same controller, so the zones of a
+  graphics card or a mainboard, two identical RAM sticks and the segments of one WLED strip are
+  placed one by one. **Remove from the canvas** returns a device to canvas coordinates.
 * **Live colours**: while the FX service runs with RGB on, every LED shows the colour the service
   gives it, from its current canvas image, sampled exactly like the devices are, and the canvas
   image is shown faintly where it lies on the desktop. A device moved but not saved yet shows the
