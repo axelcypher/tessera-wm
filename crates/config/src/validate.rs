@@ -1245,6 +1245,18 @@ fn fx(c: &mut Checker, cfg: &Config) {
         if d.backend == RgbBackend::GigabyteFusion2 {
             fusion2_device(c, &base, d);
         }
+        if d.backend == RgbBackend::Wled
+            && d.led_count.is_some()
+            && d.zone.as_deref().is_some_and(|z| !z.trim().is_empty())
+        {
+            c.warn(
+                format!("{base}.led_count"),
+                "led_count has no effect with zone: the LEDs of a WLED segment are read from the controller",
+            );
+        }
+        if d.start_corner != crate::fx::Corner::TopLeft && d.layout != crate::fx::LedLayout::Ring {
+            c.warn(format!("{base}.start_corner"), "start_corner is only used with layout = \"ring\"");
+        }
         if d.layout == crate::fx::LedLayout::Custom && d.leds.is_empty() {
             c.error(format!("{base}.leds"), "layout = \"custom\" needs the LED positions in leds = [[x, y], ...]");
         }
@@ -2264,6 +2276,33 @@ icon_size = 64"
         );
         let e = errors("[[rgb.devices]]\nname = \"g\"\nbackend = \"govee\"");
         assert!(e[0].contains("Govee devices need a host"), "{e:?}");
+    }
+
+    /// A WLED strip split into zones (segments of the controller), and the start corner of a ring.
+    #[test]
+    fn wled_zones_and_ring_start_corner() {
+        let zone = |name: &str, zone: &str, extra: &str| {
+            format!(
+                "[[rgb.devices]]\nname = \"{name}\"\nbackend = \"wled\"\nhost = \"wall.example.internal\"\n\
+                 zone = \"{zone}\"\nlayout = \"ring\"\n{extra}"
+            )
+        };
+        let wall = format!(
+            "{}{}",
+            zone("Wall bottom", "Zone 1", "start_corner = \"top-right\"\n"),
+            zone("Wall top", "1", "start_corner = \"bottom-right\"\n")
+        );
+        assert!(errors(&wall).is_empty() && warnings(&wall).is_empty(), "{:?}", warnings(&wall));
+        // The LEDs of a zone come from its segment.
+        let w = warnings(&zone("Wall", "Zone 1", "led_count = 82\n"));
+        assert!(w.len() == 1 && w[0].contains(".led_count") && w[0].contains("no effect with zone"), "{w:?}");
+        // A whole strip keeps its led_count.
+        let strip = "[[rgb.devices]]\nname = \"s\"\nbackend = \"wled\"\nhost = \"s.example.internal\"\nled_count = 9\n";
+        assert!(warnings(strip).is_empty());
+        // start_corner only moves a ring.
+        let w = warnings(&format!("{strip}start_corner = \"bottom-left\"\n"));
+        assert!(w.len() == 1 && w[0].contains(".start_corner") && w[0].contains("only used with"), "{w:?}");
+        assert!(parse_str(&format!("{strip}start_corner = \"middle\"\n"), "test").is_err());
     }
 
     #[test]

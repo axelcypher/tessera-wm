@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
 use tessera_config::desktop_space::DesktopRect;
-use tessera_config::fx::{LedLayout, RgbBackend};
+use tessera_config::fx::{Corner, LedLayout, RgbBackend};
 use toml::{Table, Value};
 
 use crate::device_layout::{
@@ -1011,7 +1011,11 @@ const SHAPES: [(LedLayout, &str, &str); 8] = [
     ),
     (LedLayout::Horizontal, "Line, left to right", "A strip through the middle of the rectangle"),
     (LedLayout::Vertical, "Line, top to bottom", "A strip through the middle of the rectangle"),
-    (LedLayout::Ring, "Around the edge", "Clockwise from the top-left corner, e.g. a monitor backlight"),
+    (
+        LedLayout::Ring,
+        "Around the edge",
+        "Clockwise from a corner (the top-left one unless another is set), e.g. a monitor backlight",
+    ),
     (LedLayout::Circle, "Circle", "Clockwise from the top, e.g. a fan"),
     (LedLayout::Matrix, "Matrix", "Rows of LEDs (set the columns)"),
     (LedLayout::Point, "One point", "Every LED at the centre: one colour, e.g. a lamp or a microphone"),
@@ -1021,6 +1025,16 @@ const SHAPES: [(LedLayout, &str, &str); 8] = [
         "The positions listed in leds = [[x, y], …] (edit them on the device's page under Devices)",
     ),
 ];
+
+/// The name of a ring's start corner in the editor.
+const fn corner_name(corner: Corner) -> &'static str {
+    match corner {
+        Corner::TopLeft => "Top left",
+        Corner::TopRight => "Top right",
+        Corner::BottomRight => "Bottom right",
+        Corner::BottomLeft => "Bottom left",
+    }
+}
 
 fn layout_name(layout: LedLayout) -> &'static str {
     SHAPES.iter().find(|(l, _, _)| *l == layout).map_or("", |(_, name, _)| *name)
@@ -1199,6 +1213,34 @@ fn geometry_rows(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, item: &Item, re
             }
         });
     });
+    if item.device.layout == LedLayout::Ring {
+        let p = path.key("start_corner");
+        row(
+            ui,
+            ctx,
+            &p,
+            "Start corner",
+            "The corner where the first LED sits; the LEDs run clockwise from it (Reverse order: counter-clockwise).",
+            |ui, ctx| {
+                let current = item.device.start_corner;
+                let shown = widgets::value_text(corner_name(current), widgets::is_unset(ctx, &p));
+                widgets::combo(&p).width(200.0).selected_text(shown).show_ui(ui, |ui| {
+                    for corner in Corner::ALL {
+                        if ui.add(egui::Button::selectable(current == corner, corner_name(corner))).clicked()
+                            && current != corner
+                        {
+                            // The default (top-left) is not written.
+                            if corner == Corner::TopLeft {
+                                ctx.reset(&p);
+                            } else {
+                                ctx.set(&p, Value::String(corner.name().to_owned()));
+                            }
+                        }
+                    }
+                });
+            },
+        );
+    }
     if item.device.layout == LedLayout::Matrix {
         let p = path.key("columns");
         row(ui, ctx, &p, "Columns", "LEDs per row of the matrix.", |ui, ctx| {
@@ -1242,6 +1284,11 @@ fn field_text(backend: RgbBackend, key: &str) -> (&'static str, &'static str) {
         ("zone", RgbBackend::Openrgb) => {
             ("Zone", "One zone of the controller as OpenRGB names it, e.g. Logo (not set: the whole controller).")
         }
+        ("zone", RgbBackend::Wled) => (
+            "Zone",
+            "A segment of the WLED controller, by its name or number (not set: the whole strip). Duplicate the device \
+             for the other segments and place each on its own.",
+        ),
         ("zone", _) => (
             "Zone",
             "An addressable header D_LED1–D_LED4 (an LED strip) or a fixed zone LED1–LED8 of the board (not set: \
@@ -1251,6 +1298,9 @@ fn field_text(backend: RgbBackend, key: &str) -> (&'static str, &'static str) {
             ("Sampled points", "Points averaged into the light's one colour (default 1).")
         }
         ("led_count", RgbBackend::GigabyteFusion2) => ("LED count", "The number of LEDs on the strip of this header."),
+        ("led_count", RgbBackend::Wled) => {
+            ("LED count", "The number of LEDs of the whole strip (not set: asked from the controller).")
+        }
         ("led_count", _) => ("LED count", "The number of LEDs (not set: asked from the controller)."),
         ("host", RgbBackend::Openrgb) => ("Server", "The OpenRGB server of this device (not set: [rgb.openrgb])."),
         ("host", _) => ("Address", "The device's host name or IP address in the network."),
@@ -1599,6 +1649,31 @@ mod tests {
         let (texts, _) = inspect("[[rgb.devices]]\nname = \"kbd\"\nbackend = \"qmk\"\n", 0, &live);
         assert!(shows(&texts, "Place on the desktop") && shows(&texts, "Layout file"), "{texts:?}");
         assert!(shows(&texts, "Browse…"));
+    }
+
+    /// A WLED device can be one zone (segment) of its controller, without an LED count then; a
+    /// ring shows its start corner, other shapes do not.
+    #[test]
+    fn a_wled_zone_and_the_start_corner_of_a_ring() {
+        let wall = placed(
+            "Wall",
+            RgbBackend::Wled,
+            "host = \"wall.example.internal\"\nzone = \"Zone 1\"\nlayout = \"ring\"\nstart_corner = \"top-right\"\n",
+        );
+        let item = Item::new(0, &toml::from_str::<Table>(&wall).unwrap()["rgb"]["devices"][0]).unwrap();
+        assert_eq!(device_fields(&item), ["host", "port", "zone"]);
+        assert!(zoned(&item), "it can be duplicated for another zone");
+        let (texts, d) = inspect(&wall, 0, &Live::default());
+        assert!(shows(&texts, "Zone") && shows(&texts, "Zone 1") && !shows(&texts, "LED count"), "{texts:?}");
+        assert!(shows(&texts, "Start corner") && shows(&texts, "Top right"), "{texts:?}");
+        assert!(!d.is_dirty());
+        let strip = placed("Strip", RgbBackend::Wled, "host = \"strip.example.internal\"\nlayout = \"vertical\"\n");
+        let (texts, _) = inspect(&strip, 0, &Live::default());
+        assert!(!shows(&texts, "Start corner") && shows(&texts, "LED count"), "{texts:?}");
+        // A ring without a start corner starts at the top-left one.
+        let ring = placed("Ring", RgbBackend::Wled, "host = \"ring.example.internal\"\nlayout = \"ring\"\n");
+        let (texts, _) = inspect(&ring, 0, &Live::default());
+        assert!(shows(&texts, "Start corner") && shows(&texts, "Top left"), "{texts:?}");
     }
 
     /// C6: a position, size or rotation outside the range of its field stays as it is.

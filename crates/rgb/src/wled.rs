@@ -26,6 +26,15 @@
 //! The count is kept across reconnects, so a controller that answers HTTP only now and then is
 //! asked once.
 //!
+//! **Zones.** Several devices with the same controller and a `zone` each split one strip: a zone
+//! names a segment of the controller (its name or its number), and `GET /json/si` (state and
+//! info in one answer) gives the LED count of the strip and where each segment starts and stops.
+//! Every zone is a render target of its own, placed on its own; the worker puts their colours
+//! together into one frame of the whole strip (LEDs outside every zone stay black). The
+//! realtime packets address the strip's LEDs directly, so WLED's own settings of a segment
+//! (reverse, mirror, grouping) do not apply to them. The reachability check then asks
+//! `/json/si` as well and follows changed segments.
+//!
 //! UDP gives no answer, so while connected a reachability check asks for `/json/info` now and
 //! then on a thread of its own (see `Probe`). A controller that does not answer is reported as a
 //! problem of the network or the device (Tessera keeps sending); one that answers but is not in
@@ -110,22 +119,151 @@ pub(crate) fn parse_info(body: &[u8]) -> Result<u32, String> {
         count: u32,
     }
     let info: Info = serde_json::from_slice(body).map_err(|e| format!("no LED count in the answer ({e})"))?;
-    match info.leds.count {
+    checked_count(info.leds.count)
+}
+
+/// The LED count of a strip, if Tessera can drive it.
+fn checked_count(count: u32) -> Result<u32, String> {
+    match count {
         0 => Err("WLED reports 0 LEDs".into()),
         n if n > MAX_WLED_LEDS => Err(format!("WLED reports {n} LEDs, more than the supported {MAX_WLED_LEDS}")),
         n => Ok(n),
     }
 }
 
-/// Derives the target and status of a WLED device.
+/// A segment of a WLED controller, as `/json/state` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Segment {
+    /// The segment's number (`id`).
+    pub id: u32,
+    /// Its name (`n`), if it has one.
+    pub name: Option<String>,
+    /// The first LED of the segment on the strip.
+    pub start: u32,
+    /// One past its last LED.
+    pub stop: u32,
+    /// A two-dimensional segment (of an LED matrix): its LEDs are no range of the strip.
+    pub matrix: bool,
+}
+
+/// What a controller reported about its LEDs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Strip {
+    /// The LED count of the whole strip.
+    pub count: u32,
+    /// The segments (`None`: not asked, as no device of the controller has a zone).
+    pub segments: Option<Arc<[Segment]>>,
+}
+
+/// One entry of `state.seg`.
+#[derive(Deserialize)]
+struct SegmentJson {
+    #[serde(default)]
+    id: Option<u32>,
+    #[serde(default)]
+    start: Option<u32>,
+    #[serde(default)]
+    stop: Option<u32>,
+    #[serde(default)]
+    n: Option<String>,
+    #[serde(default, rename = "startY")]
+    start_y: Option<u32>,
+    #[serde(default, rename = "stopY")]
+    stop_y: Option<u32>,
+}
+
+/// The segments of a `state.seg` list: those with LEDs, numbered by their position where the
+/// answer has no `id`.
+fn segments(list: Vec<SegmentJson>) -> Vec<Segment> {
+    list.into_iter()
+        .zip(0u32..)
+        .filter_map(|(s, index)| {
+            let (start, stop) = (s.start?, s.stop?);
+            (stop > start).then(|| Segment {
+                id: s.id.unwrap_or(index),
+                name: s.n.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()),
+                start,
+                stop,
+                matrix: s.stop_y.unwrap_or(0).saturating_sub(s.start_y.unwrap_or(0)) > 1,
+            })
+        })
+        .collect()
+}
+
+/// Reads the LED count and the segments from a `/json/si` response (state and info).
+pub(crate) fn parse_si(body: &[u8]) -> Result<Strip, String> {
+    #[derive(Deserialize)]
+    struct Si {
+        info: Info,
+        state: StateJson,
+    }
+    #[derive(Deserialize)]
+    struct Info {
+        leds: Leds,
+    }
+    #[derive(Deserialize)]
+    struct Leds {
+        count: u32,
+    }
+    #[derive(Deserialize)]
+    struct StateJson {
+        seg: Vec<SegmentJson>,
+    }
+    let si: Si = serde_json::from_slice(body).map_err(|e| format!("no LED count and segments in the answer ({e})"))?;
+    Ok(Strip { count: checked_count(si.info.leds.count)?, segments: Some(segments(si.state.seg).into()) })
+}
+
+/// The segment a zone names: a segment called `zone` (case-insensitive), or else the segment
+/// numbered `zone`. Returns its LEDs on the strip, `start..stop`.
+pub(crate) fn zone_leds(zone: &str, strip: &Strip) -> Result<std::ops::Range<usize>, String> {
+    let list = strip.segments.as_deref().unwrap_or_default();
+    let wanted = zone.trim();
+    let segment = list
+        .iter()
+        .find(|s| s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(wanted)))
+        .or_else(|| wanted.parse::<u32>().ok().and_then(|id| list.iter().find(|s| s.id == id)))
+        .ok_or_else(|| {
+            let known: Vec<String> = list
+                .iter()
+                .map(|s| match &s.name {
+                    Some(name) => format!("{} \"{name}\"", s.id),
+                    None => s.id.to_string(),
+                })
+                .collect();
+            let known = if known.is_empty() { "none".to_owned() } else { known.join(", ") };
+            format!("WLED has no segment '{wanted}' (segments: {known})")
+        })?;
+    if segment.matrix {
+        return Err(format!(
+            "segment '{wanted}' is two-dimensional (an LED matrix): zones are ranges of a strip; drive the \
+             controller without a zone instead"
+        ));
+    }
+    let (start, stop) = (segment.start as usize, (segment.stop.min(strip.count)) as usize);
+    if start >= stop {
+        return Err(format!(
+            "segment '{wanted}' (LEDs {}–{}) lies beyond the strip of {} LEDs",
+            segment.start,
+            segment.stop.saturating_sub(1),
+            strip.count
+        ));
+    }
+    Ok(start..stop)
+}
+
+/// Derives the targets and statuses of the devices of a WLED controller: the whole strip, or
+/// one zone (segment) per device.
 pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered) -> Derived {
-    let mut out = Derived::default();
-    let Some(spec) = specs.first() else { return out };
-    let queried = match discovered {
-        Discovered::Wled(n) => Some(*n),
+    let strip = match discovered {
+        Discovered::Wled(strip) => Some(strip),
         _ => None,
     };
-    let leds = spec.led_count.or(queried).filter(|n| (1..=MAX_WLED_LEDS).contains(n));
+    if specs.iter().any(|s| s.zone.is_some()) {
+        return derive_zones(specs, link, strip);
+    }
+    let mut out = Derived::default();
+    let Some(spec) = specs.first() else { return out };
+    let leds = spec.led_count.or(strip.map(|s| s.count)).filter(|n| (1..=MAX_WLED_LEDS).contains(n));
     if let Some(n) = leds {
         out.targets.push(Target {
             name: spec.name.clone(),
@@ -133,27 +271,82 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
             calibration: spec.calibration,
             led_count: n as usize,
             geometry: Arc::new(AutoGeometry::Line),
-            sink: Sink::Wled,
+            sink: Sink::Wled { start: 0, strip: n as usize },
         });
     }
-    out.statuses.push(Entry {
-        key: StatusKey::Configured(spec.index),
-        status: DeviceStatus {
-            name: spec.name.clone(),
-            backend: RgbBackend::Wled,
-            state: link.state,
-            led_count: leds,
-            error: link.error.clone(),
-            controller: None,
-            problem: link.problem,
-            activity: crate::Activity::default(),
-        },
-    });
+    let mut status = status_of(spec, link);
+    status.led_count = leds;
+    out.statuses.push(Entry { key: StatusKey::Configured(spec.index), status });
     out
 }
 
-/// What the reachability check learned from `/json/info` (every field is optional: an answer
-/// of any kind proves that the controller is there).
+/// The status of a device of the controller before its LEDs are known.
+fn status_of(spec: &DeviceSpec, link: &Link) -> DeviceStatus {
+    DeviceStatus {
+        name: spec.name.clone(),
+        backend: RgbBackend::Wled,
+        state: link.state,
+        led_count: None,
+        error: link.error.clone(),
+        controller: None,
+        problem: link.problem,
+        activity: crate::Activity::default(),
+    }
+}
+
+/// The devices of a controller split into zones: each drives the LEDs of one segment. A zone
+/// whose segment is missing, or overlaps the zone of an earlier device, fails on its own.
+fn derive_zones(specs: &[DeviceSpec], link: &Link, strip: Option<&Strip>) -> Derived {
+    let mut out = Derived::default();
+    let connected = link.state == ConnectionState::Connected;
+    // The LEDs taken so far, with the device that took them.
+    let mut taken: Vec<(std::ops::Range<usize>, &str)> = Vec::new();
+    for spec in specs {
+        let mut status = status_of(spec, link);
+        let leds = match (spec.zone.as_deref(), strip.filter(|s| s.segments.is_some())) {
+            (None, _) => Some(Err("give it a zone as well: the other devices of this WLED controller each drive one \
+                                   segment"
+                .to_owned())),
+            (Some(_), None) => None,
+            (Some(zone), Some(strip)) => Some(zone_leds(zone, strip).and_then(|range| {
+                match taken.iter().find(|(other, _)| other.start < range.end && range.start < other.end) {
+                    Some((_, other)) => Err(format!(
+                        "segment '{}' (LEDs {}–{}) overlaps the zone of device '{other}'",
+                        zone.trim(),
+                        range.start,
+                        range.end - 1
+                    )),
+                    None => Ok((range, strip.count as usize)),
+                }
+            })),
+        };
+        match leds {
+            Some(Ok((range, count))) => {
+                taken.push((range.clone(), &spec.name));
+                out.targets.push(Target {
+                    name: spec.name.clone(),
+                    placement: spec.placement.clone(),
+                    calibration: spec.calibration,
+                    led_count: range.len(),
+                    geometry: Arc::new(AutoGeometry::Line),
+                    sink: Sink::Wled { start: range.start, strip: count },
+                });
+                status.led_count = u32::try_from(range.len()).ok();
+            }
+            Some(Err(e)) if connected => {
+                status.state = ConnectionState::Failed;
+                status.error = Some(e);
+                status.problem = Some(Problem::Config);
+            }
+            _ => {}
+        }
+        out.statuses.push(Entry { key: StatusKey::Configured(spec.index), status });
+    }
+    out
+}
+
+/// What the reachability check learned from `/json/info` or `/json/si` (every field is
+/// optional: an answer of any kind proves that the controller is there).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct State {
     /// `leds.count`.
@@ -162,9 +355,12 @@ pub(crate) struct State {
     pub live: Option<bool>,
     /// `lip`: the address the realtime data comes from.
     pub source: Option<IpAddr>,
+    /// The segments (`/json/si` only).
+    pub segments: Option<Vec<Segment>>,
 }
 
-/// Reads what the reachability check needs from a `/json/info` response; anything missing or
+/// Reads what the reachability check needs from a `/json/info` response, or from a `/json/si`
+/// response (the info under `info`, the segments under `state.seg`); anything missing or
 /// malformed is left out.
 pub(crate) fn parse_state(body: &[u8]) -> State {
     #[derive(Deserialize)]
@@ -181,11 +377,26 @@ pub(crate) fn parse_state(body: &[u8]) -> State {
         #[serde(default)]
         count: Option<u32>,
     }
-    let Ok(info) = serde_json::from_slice::<Info>(body) else { return State::default() };
+    #[derive(Deserialize)]
+    struct StateJson {
+        seg: Vec<SegmentJson>,
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else { return State::default() };
+    let (info, segments) = match value {
+        serde_json::Value::Object(mut root) if root.contains_key("info") => {
+            let state = root.remove("state").and_then(|s| serde_json::from_value::<StateJson>(s).ok());
+            (root.remove("info"), state.map(|s| segments(s.seg)))
+        }
+        other => (Some(other), None),
+    };
+    let Some(info) = info.and_then(|i| serde_json::from_value::<Info>(i).ok()) else {
+        return State { segments, ..State::default() };
+    };
     State {
         count: info.leds.and_then(|l| l.count).filter(|n| (1..=MAX_WLED_LEDS).contains(n)),
         live: info.live,
         source: info.lip.and_then(|ip| ip.trim().parse().ok()),
+        segments,
     }
 }
 
@@ -205,9 +416,10 @@ pub(crate) const RELEASE_REPEAT_INTERVAL: Duration = Duration::from_millis(40);
 /// What a reachability check found.
 type ProbeResult = Result<State, Failure>;
 
-/// Asks the controller for `/json/info` (on the check's own thread).
-fn fetch_state(host: &str, port: u16, timeout: Duration, cancel: &AtomicBool) -> ProbeResult {
-    let url = Url::new(host, port, "/json/info");
+/// Asks the controller for `path` (`/json/info`, or `/json/si` when zones need the segments; on
+/// the check's own thread).
+fn fetch_state(host: &str, port: u16, path: &str, timeout: Duration, cancel: &AtomicBool) -> ProbeResult {
+    let url = Url::new(host, port, path);
     let mut client = HttpClient::new(timeout, timeout, Service::Wled);
     match client.request(Method::Get, &url, None, cancel) {
         Ok(r) if r.status == 200 => Ok(parse_state(&r.body)),
@@ -305,27 +517,82 @@ impl Wled {
         Self { host, port, peer, verdict: None }
     }
 
-    /// Whether the configuration leaves the LED count to the controller.
-    fn led_count_unknown(ctx: &Ctx) -> bool {
-        ctx.specs().first().is_some_and(|s| s.led_count.is_none())
+    /// Whether the devices of the controller are zones (segments).
+    fn zoned(ctx: &Ctx) -> bool {
+        ctx.specs().iter().any(|s| s.zone.is_some())
     }
 
-    /// Reads the LED count from `/json/info` and publishes it.
-    fn query_led_count(&self, ctx: &Ctx) -> Result<(), WorkerError> {
-        let url = Url::new(&self.host, ctx.timing.wled_http_port, "/json/info");
+    /// Whether the controller's answers tell something the configuration does not: the LED
+    /// count (when `led_count` is not set) or the segments (when there are zones).
+    fn reads_strip(ctx: &Ctx) -> bool {
+        Self::zoned(ctx) || ctx.specs().first().is_some_and(|s| s.led_count.is_none())
+    }
+
+    /// Whether the controller has to be asked before frames can be sent: what it reports is
+    /// needed and not known yet.
+    fn needs_query(ctx: &Ctx) -> bool {
+        match ctx.discovered() {
+            Discovered::Wled(strip) => Self::zoned(ctx) && strip.segments.is_none(),
+            _ => Self::reads_strip(ctx),
+        }
+    }
+
+    /// Reads the LED count (`/json/info`), with zones also the segments (`/json/si`), and
+    /// publishes them.
+    fn query_strip(&self, ctx: &Ctx) -> Result<(), WorkerError> {
+        let zoned = Self::zoned(ctx);
+        let url = Url::new(&self.host, ctx.timing.wled_http_port, if zoned { "/json/si" } else { "/json/info" });
         let mut client = HttpClient::new(ctx.timing.wled_http, ctx.timing.wled_http, Service::Wled);
         let response = client.request(Method::Get, &url, None, ctx.stop_flag()).map_err(|e| {
             WorkerError::from(e).map_message(|m| {
-                format!("cannot read the LED count from WLED: {m} (with led_count set, Tessera does not need to ask)")
+                if zoned {
+                    format!("cannot read the segments from WLED: {m} (zones need WLED's JSON API)")
+                } else {
+                    format!(
+                        "cannot read the LED count from WLED: {m} (with led_count set, Tessera does not need to ask)"
+                    )
+                }
             })
         })?;
         if response.status != 200 {
             return Err(WorkerError::failed(format!("{url} answered with HTTP status {}", response.status)));
         }
-        let count = parse_info(&response.body).map_err(|e| format!("unexpected answer from {url}: {e}"))?;
-        debug!("WLED {}: {count} LEDs", self.peer);
-        ctx.set_discovered(Discovered::Wled(count));
+        let strip = if zoned {
+            parse_si(&response.body)
+        } else {
+            parse_info(&response.body).map(|count| Strip { count, segments: None })
+        }
+        .map_err(|e| format!("unexpected answer from {url}: {e}"))?;
+        debug!(
+            "WLED {}: {} LEDs, {} segment(s)",
+            self.peer,
+            strip.count,
+            strip.segments.as_ref().map_or_else(|| "no".to_owned(), |s| s.len().to_string())
+        );
+        ctx.set_discovered(Discovered::Wled(strip));
         Ok(())
+    }
+
+    /// Takes what a reachability check read into account: a changed LED count, and with zones
+    /// changed segments (an answer without them keeps the known ones).
+    fn learned(&self, ctx: &Ctx, count: u32, segments: Option<Vec<Segment>>) {
+        if !Self::reads_strip(ctx) {
+            return;
+        }
+        let known = match ctx.discovered() {
+            Discovered::Wled(strip) => Some(strip),
+            _ => None,
+        };
+        let segments = if Self::zoned(ctx) {
+            segments.map(Arc::from).or_else(|| known.as_ref().and_then(|k| k.segments.clone()))
+        } else {
+            None
+        };
+        let strip = Strip { count, segments };
+        if known.as_ref() != Some(&strip) {
+            debug!("WLED {}: now {count} LEDs", self.peer);
+            ctx.set_discovered(Discovered::Wled(strip));
+        }
     }
 
     fn send_error(&self, e: &io::Error) -> WorkerError {
@@ -369,10 +636,11 @@ impl Wled {
         if session.probe.running.is_none() && due && !session.off {
             session.probe.next = None;
             let (host, port, timeout) = (self.host.clone(), ctx.timing.wled_http_port, ctx.timing.wled_http);
+            let path = if Self::zoned(ctx) { "/json/si" } else { "/json/info" };
             let cancel = session.probe.cancel.clone();
             match std::thread::Builder::new()
                 .name("rgb-wled-check".into())
-                .spawn(move || fetch_state(&host, port, timeout, &cancel))
+                .spawn(move || fetch_state(&host, port, path, timeout, &cancel))
             {
                 Ok(handle) => session.probe.running = Some(handle),
                 Err(e) => {
@@ -392,11 +660,8 @@ impl Wled {
                 ctx.set_answered(crate::now_ms());
                 session.probe.retry = timing.retry_min;
                 session.probe.next = Some(now + timing.interval);
-                if let (Some(n), true) = (state.count, Self::led_count_unknown(ctx))
-                    && !matches!(ctx.discovered(), Discovered::Wled(known) if known == n)
-                {
-                    debug!("WLED {}: now {n} LEDs", self.peer);
-                    ctx.set_discovered(Discovered::Wled(n));
+                if let Some(n) = state.count {
+                    self.learned(ctx, n, state.segments);
                 }
                 let streaming = session.active_since.is_some_and(|t| now.saturating_duration_since(t) >= timing.grace);
                 let odd = match (streaming, state.live, state.source) {
@@ -467,8 +732,8 @@ impl Backend for Wled {
     fn open(&mut self, ctx: &mut Ctx) -> Result<Session, WorkerError> {
         // A count learned before (on an earlier connection) is kept: a controller with a weak
         // link need not answer HTTP before every reconnect. The reachability check updates it.
-        if Self::led_count_unknown(ctx) && !matches!(ctx.discovered(), Discovered::Wled(_)) {
-            self.query_led_count(ctx)?;
+        if Self::needs_query(ctx) {
+            self.query_strip(ctx)?;
         }
         let addr = net::resolve(&self.host, self.port)?.into_iter().next().ok_or_else(|| {
             WorkerError::problem(Problem::NameNotResolved, format!("'{}' did not resolve", self.host))
@@ -500,14 +765,26 @@ impl Backend for Wled {
 
     fn send(&mut self, session: &mut Session, ctx: &mut Ctx, frame: Option<&Frame>) -> Result<(), WorkerError> {
         let (targets, generation) = ctx.targets();
-        let Some(target) = targets.first() else { return Ok(()) };
+        let Some(&Sink::Wled { strip, .. }) = targets.first().map(|t| &t.sink) else { return Ok(()) };
+        let total: usize = targets.iter().map(|t| t.led_count).sum();
         session.next.clear();
+        session.next.resize(strip, BLACK);
         match frame {
-            Some(f) if f.topo_gen == generation && f.colors.len() == target.led_count => {
-                session.next.extend_from_slice(&f.colors);
+            Some(f) if f.topo_gen == generation && f.colors.len() == total => {
+                // The zones' colours (in target order) at their places on the strip.
+                let mut at = 0;
+                for target in targets.iter() {
+                    let part = f.colors.get(at..at + target.led_count).unwrap_or_default();
+                    at += target.led_count;
+                    if let Sink::Wled { start, .. } = target.sink
+                        && let Some(leds) = session.next.get_mut(start..start + part.len())
+                    {
+                        leds.copy_from_slice(part);
+                    }
+                }
             }
             Some(_) => return Ok(()), // rendered for an outdated LED count
-            None => session.next.resize(target.led_count, BLACK),
+            None => {}
         }
         let off = frame.is_none();
         // The timeout byte changes with the mode, so a mode change is always sent.
@@ -540,8 +817,8 @@ impl Backend for Wled {
     }
 
     fn tick(&mut self, session: &mut Session, ctx: &mut Ctx, specs_changed: bool) -> Result<(), WorkerError> {
-        if specs_changed && Self::led_count_unknown(ctx) && !matches!(ctx.discovered(), Discovered::Wled(_)) {
-            self.query_led_count(ctx)?;
+        if specs_changed && Self::needs_query(ctx) {
+            self.query_strip(ctx)?;
         }
         self.check(session, ctx);
         let keepalive_due = session.last_send.is_some_and(|last| {
@@ -673,14 +950,142 @@ mod tests {
             layout_file: None,
         };
         let link = Link::connected();
-        let d = derive(std::slice::from_ref(&spec), &link, &Discovered::Wled(60));
+        let sixty = Discovered::Wled(Strip { count: 60, segments: None });
+        let d = derive(std::slice::from_ref(&spec), &link, &sixty);
         assert_eq!(d.targets[0].led_count, 30);
+        assert_eq!(d.targets[0].sink, Sink::Wled { start: 0, strip: 30 });
         assert_eq!(d.statuses[0].key, StatusKey::Configured(3));
         spec.led_count = None;
-        let d = derive(std::slice::from_ref(&spec), &link, &Discovered::Wled(60));
+        let d = derive(std::slice::from_ref(&spec), &link, &sixty);
         assert_eq!(d.statuses[0].status.led_count, Some(60));
+        assert_eq!(d.targets[0].sink, Sink::Wled { start: 0, strip: 60 });
         let d = derive(std::slice::from_ref(&spec), &link, &Discovered::Nothing);
         assert!(d.targets.is_empty());
         assert_eq!(d.statuses[0].status.led_count, None);
+    }
+
+    /// The answer of a controller with two named segments, as WLED 0.15 and 16 give it.
+    const TWO_ZONES: &[u8] = br#"{"state":{"on":true,"bri":60,"mainseg":0,"seg":[
+        {"id":0,"start":0,"stop":82,"len":82,"grp":1,"spc":0,"of":0,"n":"Zone 1","rev":false},
+        {"id":1,"start":82,"stop":164,"len":82,"grp":1,"spc":0,"of":0,"n":"Zone 2","rev":false}]},
+        "info":{"ver":"16.0.1","leds":{"count":164,"seglc":[1,1]},"live":true,"lip":"10.0.0.9","name":"WLED"}}"#;
+
+    fn segment(id: u32, name: Option<&str>, start: u32, stop: u32) -> Segment {
+        Segment { id, name: name.map(str::to_owned), start, stop, matrix: false }
+    }
+
+    #[test]
+    fn segments_are_read_from_json_si() {
+        let strip = parse_si(TWO_ZONES).unwrap();
+        assert_eq!(strip.count, 164);
+        assert_eq!(
+            strip.segments.as_deref().unwrap(),
+            [segment(0, Some("Zone 1"), 0, 82), segment(1, Some("Zone 2"), 82, 164)]
+        );
+        // Unnamed segments, segments without LEDs, a missing id (numbered by position) and a
+        // two-dimensional segment.
+        let body = br#"{"info":{"leds":{"count":20}},"state":{"seg":[
+            {"id":0,"start":0,"stop":10,"n":" "},{"start":10,"stop":20},{"id":4,"start":5,"stop":5},
+            {"id":5,"start":0,"stop":4,"startY":0,"stopY":4},{"id":6,"start":0,"stop":4,"startY":0,"stopY":1}]}}"#;
+        let strip = parse_si(body).unwrap();
+        let mut matrix = segment(5, None, 0, 4);
+        matrix.matrix = true;
+        assert_eq!(
+            strip.segments.as_deref().unwrap(),
+            [segment(0, None, 0, 10), segment(1, None, 10, 20), matrix, segment(6, None, 0, 4)]
+        );
+        assert!(parse_si(br#"{"info":{"leds":{"count":0}},"state":{"seg":[]}}"#).unwrap_err().contains("0 LEDs"));
+        assert!(parse_si(br#"{"leds":{"count":5}}"#).unwrap_err().contains("segments"));
+        // The reachability check reads both answers.
+        let state = parse_state(TWO_ZONES);
+        assert_eq!((state.count, state.live), (Some(164), Some(true)));
+        assert_eq!(state.source, Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9))));
+        assert_eq!(state.segments.map(|s| s.len()), Some(2));
+        let state = parse_state(br#"{"leds":{"count":7},"live":false}"#);
+        assert_eq!((state.count, state.live, state.segments), (Some(7), Some(false), None));
+        assert_eq!(parse_state(b"<html>"), State::default());
+    }
+
+    #[test]
+    fn zones_name_segments_by_name_or_number() {
+        let strip = parse_si(TWO_ZONES).unwrap();
+        assert_eq!(zone_leds("Zone 2", &strip), Ok(82..164));
+        assert_eq!(zone_leds(" zone 1 ", &strip), Ok(0..82));
+        assert_eq!(zone_leds("1", &strip), Ok(82..164));
+        let e = zone_leds("Zone 3", &strip).unwrap_err();
+        assert_eq!(e, r#"WLED has no segment 'Zone 3' (segments: 0 "Zone 1", 1 "Zone 2")"#);
+        // A name wins over a number.
+        let odd =
+            Strip { count: 10, segments: Some(vec![segment(0, Some("1"), 0, 4), segment(1, None, 4, 10)].into()) };
+        assert_eq!(zone_leds("1", &odd), Ok(0..4));
+        assert_eq!(zone_leds("0", &odd), Ok(0..4));
+        // A segment beyond the strip is cut at its end, or refused when nothing is left.
+        let short = Strip { count: 6, segments: Some(vec![segment(0, None, 4, 10), segment(1, None, 8, 10)].into()) };
+        assert_eq!(zone_leds("0", &short), Ok(4..6));
+        assert!(zone_leds("1", &short).unwrap_err().contains("(LEDs 8–9) lies beyond the strip of 6 LEDs"));
+        let mut matrix = segment(0, Some("Panel"), 0, 64);
+        matrix.matrix = true;
+        let panel = Strip { count: 64, segments: Some(vec![matrix].into()) };
+        assert!(zone_leds("Panel", &panel).unwrap_err().contains("two-dimensional"));
+        let none = Strip { count: 6, segments: Some(Vec::new().into()) };
+        assert!(zone_leds("0", &none).unwrap_err().contains("(segments: none)"));
+    }
+
+    fn zone_spec(index: usize, name: &str, zone: Option<&str>) -> DeviceSpec {
+        DeviceSpec {
+            index,
+            name: name.into(),
+            placement: Placement::new(Rect::new(0.0, 0.0, 1.0, 1.0), Default::default(), false),
+            calibration: Calibration::NEUTRAL,
+            matcher: String::new(),
+            zone: zone.map(str::to_owned),
+            led_count: Some(5),
+            razer: None,
+            token: None,
+            hid_match: None,
+            layout_file: None,
+        }
+    }
+
+    #[test]
+    fn zones_become_targets_of_their_segments() {
+        let specs = [
+            zone_spec(0, "Top", Some("Zone 2")),
+            zone_spec(1, "Bottom", Some("0")),
+            zone_spec(2, "Again", Some("Zone 1")),
+            zone_spec(3, "Gone", Some("Zone 9")),
+        ];
+        let link = Link::connected();
+        let strip = Discovered::Wled(parse_si(TWO_ZONES).unwrap());
+        let d = derive(&specs, &link, &strip);
+        let targets: Vec<(&str, usize, Sink)> =
+            d.targets.iter().map(|t| (t.name.as_str(), t.led_count, t.sink)).collect();
+        assert_eq!(
+            targets,
+            [("Top", 82, Sink::Wled { start: 82, strip: 164 }), ("Bottom", 82, Sink::Wled { start: 0, strip: 164 })]
+        );
+        let statuses: Vec<_> = d.statuses.iter().map(|e| (e.key, e.status.state, e.status.led_count)).collect();
+        assert_eq!(
+            statuses,
+            [
+                (StatusKey::Configured(0), ConnectionState::Connected, Some(82)),
+                (StatusKey::Configured(1), ConnectionState::Connected, Some(82)),
+                (StatusKey::Configured(2), ConnectionState::Failed, None),
+                (StatusKey::Configured(3), ConnectionState::Failed, None),
+            ]
+        );
+        let error = |i: usize| d.statuses[i].status.error.clone().unwrap_or_default();
+        assert_eq!(error(2), "segment 'Zone 1' (LEDs 0–81) overlaps the zone of device 'Bottom'");
+        assert!(error(3).contains("no segment 'Zone 9'"));
+        assert_eq!(d.statuses[3].status.problem, Some(Problem::Config));
+        // Before the segments are known: no targets and no errors.
+        let d = derive(&specs, &link, &Discovered::Wled(Strip { count: 164, segments: None }));
+        assert!(d.targets.is_empty());
+        assert!(d.statuses.iter().all(|e| e.status.state == ConnectionState::Connected && e.status.error.is_none()));
+        // A device without a zone among zones (the plan does not let it in; defensive).
+        let mixed = [zone_spec(0, "Top", Some("Zone 2")), zone_spec(1, "Whole", None)];
+        let d = derive(&mixed, &link, &strip);
+        assert_eq!(d.targets.len(), 1);
+        assert!(d.statuses[1].status.error.as_deref().unwrap_or_default().contains("give it a zone as well"));
     }
 }

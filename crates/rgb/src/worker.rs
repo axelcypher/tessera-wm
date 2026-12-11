@@ -277,8 +277,9 @@ pub(crate) enum Sink {
     /// `zone` is set when the device is restricted to that zone (index in the controller); such
     /// devices are updated with `UPDATEZONELEDS`, leaving the controller's other zones alone.
     OpenRgb { controller: usize, offset: usize, zone: Option<u32> },
-    /// The whole WLED strip.
-    Wled,
+    /// LEDs `start..start + led_count` of a WLED strip of `strip` LEDs: the whole strip, or one
+    /// zone (segment) of it.
+    Wled { start: usize, strip: usize },
     /// One Razer device category.
     Razer(RazerDevice),
     /// All panels of a Nanoleaf controller.
@@ -354,8 +355,8 @@ pub(crate) enum Discovered {
     Nothing,
     /// The controllers of the last OpenRGB enumeration (kept while reconnecting).
     OpenRgb(Arc<[Controller]>),
-    /// LED count reported by WLED's `/json/info`.
-    Wled(u32),
+    /// The LED count WLED reported (`/json/info`), with zones also its segments (`/json/si`).
+    Wled(crate::wled::Strip),
     /// Razer devices whose last update failed, with the reason.
     Razer(Vec<(RazerDevice, String)>),
     /// The panels of a Nanoleaf controller (in LED order).

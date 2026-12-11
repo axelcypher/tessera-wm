@@ -784,6 +784,14 @@ pub fn rgb_device_fields(device: &Table) -> Vec<Unused> {
                 reason: "Only used by the D_LED zones (LED strips); the fixed zones have one colour each".into(),
             });
         }
+        // A WLED zone is a segment of the controller: its LEDs come from there.
+        let zoned = device.get("zone").and_then(Value::as_str).is_some_and(|z| !z.trim().is_empty());
+        if backend == RgbBackend::Wled && zoned {
+            out.push(Unused {
+                key: "led_count",
+                reason: "Not used with a zone: the LEDs of a WLED segment are read from the controller".into(),
+            });
+        }
     }
     let layout = device.get("layout").and_then(|v| v.clone().try_into::<LedLayout>().ok()).unwrap_or_default();
     if layout != LedLayout::Matrix {
@@ -791,6 +799,9 @@ pub fn rgb_device_fields(device: &Table) -> Vec<Unused> {
     }
     if layout != LedLayout::Custom {
         out.push(Unused { key: "leds", reason: "Only used with the LED layout \"custom\"".into() });
+    }
+    if layout != LedLayout::Ring {
+        out.push(Unused { key: "start_corner", reason: "Only used with the LED layout \"ring\"".into() });
     }
     if device.contains_key("position") {
         for key in ["x", "y", "width", "height"] {
@@ -1103,7 +1114,9 @@ mod tests {
             // A Fusion 2 device without a zone drives the fixed zones (no led_count, see below).
             let keys = unused(&format!("name = \"d\"\nbackend = \"{}\"\nzone = \"D_LED1\"\n", backend.name()));
             for key in RGB_BACKEND_KEYS {
-                assert_eq!(keys.contains(&key), !backend.uses(key), "{backend:?} {key}");
+                // A WLED device with a zone takes its LEDs from the segment (see below).
+                let zone_leds = backend == RgbBackend::Wled && key == "led_count";
+                assert_eq!(keys.contains(&key), zone_leds || !backend.uses(key), "{backend:?} {key}");
             }
         }
         let board = |zone: &str| unused(&format!("name = \"b\"\nbackend = \"gigabyte-fusion2\"\n{zone}"));
@@ -1112,6 +1125,14 @@ mod tests {
         assert!(!board("zone = \"d_led2\"\n").contains(&"led_count"), "an LED strip");
         assert!(!board("zone = \"ARGB\"\n").contains(&"led_count"), "unknown: the problems list reports it");
         assert!(!board("").contains(&"zone"));
+        // WLED: the whole strip has an LED count, a zone (segment) does not.
+        let strip = |extra: &str| unused(&format!("name = \"s\"\nbackend = \"wled\"\n{extra}"));
+        assert!(!strip("").contains(&"led_count") && !strip("").contains(&"zone"));
+        assert!(strip("zone = \"Zone 1\"\n").contains(&"led_count"));
+        assert!(!strip("zone = \" \"\n").contains(&"led_count"), "an empty zone is the whole strip");
+        // The start corner belongs to a ring.
+        assert!(strip("").contains(&"start_corner"));
+        assert!(!strip("layout = \"ring\"\n").contains(&"start_corner"));
         let reason = rgb_device_fields(&table("name = \"m\"\nbackend = \"hyperx-mic\"\n"));
         assert_eq!(reason[0].reason, "Not used by HyperX microphone devices");
         assert!(unused("name = \"d\"\nbackend = \"nope\"\n").iter().all(|k| !RGB_BACKEND_KEYS.contains(k)));

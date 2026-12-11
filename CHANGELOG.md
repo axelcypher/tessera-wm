@@ -43,8 +43,21 @@ such as `-rc.1`.
   before), `always_on_top` (default `false`) and `hide_on_focus_loss` (default `false`). Going
   back to 0.5.0 with one of them in the user file: 0.5.0 does not know the key and runs without
   the user file.
+* `[[rgb.devices]]`: new key `start_corner` (`layout = "ring"`; `"top-left"`, the default and the
+  behaviour so far, `"top-right"`, `"bottom-right"` or `"bottom-left"`); `zone` now also applies
+  to `wled` devices (a segment of the controller). Going back to 0.5.0 with `start_corner` in the
+  user file: 0.5.0 does not know the key and runs without the user file; a `wled` device with a
+  `zone` drives the whole strip there, and a second one on the same controller fails.
 
 ### Added
+
+* WLED zones: one strip split into segments in WLED is driven by one device per segment
+  (`zone`, by the segment's name or number), each placed on its own, for example a strip that
+  runs around two panels of a pegboard. Tessera reads the segments from the controller
+  (`/json/si`) and follows when they change; LEDs outside every zone stay dark. The device
+  layout offers **Duplicate for another zone** for WLED devices.
+* `ring` layouts start at any corner (`start_corner`; settings app: **Start corner** in the
+  device layout's inspector), instead of only at the top-left one.
 
 * Credentials from standard names, the same for all Latinum applications (Scry, Cavea,
   Castellan): the Vault field `<mount>/<path>#<FIELD>` is the generic credential

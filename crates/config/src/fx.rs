@@ -855,7 +855,9 @@ impl RgbBackend {
     /// * OpenRGB: the server (`host`, `port`, falling back to `[rgb.openrgb]`), the controller
     ///   (`match`, falling back to `name`) and one of its zones (`zone`); the LED count comes from
     ///   the controller.
-    /// * WLED: `host`, `port` and `led_count` (queried from the controller when omitted).
+    /// * WLED: `host`, `port`, `zone` (a segment of the controller: several devices then drive one
+    ///   segment each of the same strip) and `led_count` (of the whole strip, queried from the
+    ///   controller when omitted; a zone's LED count comes from its segment).
     /// * Razer: `razer_device` (the Chroma SDK runs on this PC).
     /// * Nanoleaf: `host`, `port` and the API `token`.
     /// * Govee: `host`, `port` and `led_count` (the sampled points).
@@ -866,7 +868,8 @@ impl RgbBackend {
     pub const fn fields(self) -> &'static [&'static str] {
         match self {
             Self::Openrgb => &["host", "port", "match", "zone"],
-            Self::Wled | Self::Govee => &["host", "port", "led_count"],
+            Self::Wled => &["host", "port", "zone", "led_count"],
+            Self::Govee => &["host", "port", "led_count"],
             Self::Razer => &["razer_device"],
             Self::Nanoleaf => &["host", "port", "token"],
             Self::Qmk => &["match", "layout_file"],
@@ -918,7 +921,8 @@ pub enum LedLayout {
     Horizontal,
     /// LEDs in a vertical line.
     Vertical,
-    /// Around the edge of the rectangle (e.g. a monitor backlight), clockwise from top-left.
+    /// Around the edge of the rectangle (e.g. a monitor backlight), clockwise from the corner
+    /// `start_corner` (default: top-left).
     Ring,
     /// On the ellipse inscribed in the rectangle (fans, round lamps), clockwise from the top;
     /// `rotation` moves the first LED.
@@ -929,6 +933,49 @@ pub enum LedLayout {
     Matrix,
     /// Every LED at the centre of the rectangle (a lamp or a single LED that shows one colour).
     Point,
+}
+
+/// A corner of a device rectangle: where a `ring` starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Corner {
+    /// The top-left corner.
+    #[default]
+    TopLeft,
+    /// The top-right corner.
+    TopRight,
+    /// The bottom-right corner.
+    BottomRight,
+    /// The bottom-left corner.
+    BottomLeft,
+}
+
+impl Corner {
+    /// Every corner, clockwise from the top-left one.
+    pub const ALL: [Self; 4] = [Self::TopLeft, Self::TopRight, Self::BottomRight, Self::BottomLeft];
+
+    /// The corner as written in the file (`"top-right"`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::TopLeft => "top-left",
+            Self::TopRight => "top-right",
+            Self::BottomRight => "bottom-right",
+            Self::BottomLeft => "bottom-left",
+        }
+    }
+
+    /// How many edges of the rectangle lie between the top-left corner and this one, going
+    /// clockwise.
+    #[must_use]
+    pub const fn clockwise_edges(self) -> u8 {
+        match self {
+            Self::TopLeft => 0,
+            Self::TopRight => 1,
+            Self::BottomRight => 2,
+            Self::BottomLeft => 3,
+        }
+    }
 }
 
 /// One RGB device placed on the effect canvas.
@@ -966,10 +1013,14 @@ pub struct RgbDevice {
     pub matcher: Option<String>,
     /// OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device
     /// drives, `D_LED1`–`D_LED4` (an addressable header) or `LED1`–`LED8` (a fixed zone of the
-    /// board, one colour); without it the board's fixed zones.
+    /// board, one colour); without it the board's fixed zones. WLED: one segment of the
+    /// controller, by its name or its number (`0`, `1`, …); its LEDs are read from the
+    /// controller. Several devices with the same `host` and a zone each split one strip, and each
+    /// is placed on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
-    /// WLED: number of LEDs (queried from the controller when omitted). Govee: number of
+    /// WLED: number of LEDs (queried from the controller when omitted; not used with `zone`,
+    /// whose LEDs come from the segment). Govee: number of
     /// points sampled and averaged into the light's single colour (default 1, the centre).
     /// Gigabyte Fusion 2 D_LED zones: the number of LEDs on the strip (at most 1024 on the ITE
     /// 8297, 256 on the 5702, 5711 and 8950).
@@ -1009,6 +1060,10 @@ pub struct RgbDevice {
     /// How the LEDs are laid out within the rectangle.
     #[serde(default)]
     pub layout: LedLayout,
+    /// `layout = "ring"`: the corner of the rectangle where the first LED sits; the LEDs run
+    /// clockwise from it (`reverse` makes them run counter-clockwise).
+    #[serde(default, skip_serializing_if = "is_top_left")]
+    pub start_corner: Corner,
     /// `layout = "matrix"`: LEDs per row (default: as many as make the matrix about square).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 10_000))]
@@ -1064,6 +1119,10 @@ const fn white() -> Color {
 }
 const fn black() -> Color {
     Color::BLACK
+}
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "signature required by skip_serializing_if")]
+fn is_top_left(c: &Corner) -> bool {
+    *c == Corner::TopLeft
 }
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "signature required by skip_serializing_if")]
 fn is_zero(v: &f32) -> bool {
