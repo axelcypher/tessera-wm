@@ -142,6 +142,7 @@ abgelegt und begründet die vergebene Note.
 | 12 – RGB-Canvas (Nachtrag: P12v2-N1..N3) | 3 | 9.1 | **bestanden** | [phase-12-attempt-3.md](phase-12-attempt-3.md) |
 | 12 – RGB-Canvas (Nachprüfung: P12v3-N1/N2) | 4 | 9.1 | **bestanden** | [phase-12-attempt-4.md](phase-12-attempt-4.md) |
 | 12 – RGB-Canvas (Nachprüfung: P12v4-N1) | 5 | 9.1 | **bestanden** | [phase-12-attempt-5.md](phase-12-attempt-5.md) |
+| 12 – RGB-Canvas (Nachtrag: WLED-Zonen aus Segmenten, Startecke für `ring`) | 6 | 8.7 | **bestanden** | [phase-12-attempt-6.md](phase-12-attempt-6.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (`stack`) | 1 | 8.7 | **bestanden** | [phase-13-attempt-1.md](phase-13-attempt-1.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13-M1, N1–N4) | 2 | 9.0 | **bestanden** | [phase-13-attempt-2.md](phase-13-attempt-2.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13v2-N1 bis N3) | 3 | 9.1 | **bestanden** | [phase-13-attempt-3.md](phase-13-attempt-3.md) |
@@ -163,7 +164,24 @@ abgelegt und begründet die vergebene Note.
 | 17 – Stream-Deck-Plugin (Nachtrag: eigenständige Tasten) | 3 | 7.98 | nicht bestanden | [phase-17-attempt-3.md](phase-17-attempt-3.md) |
 | 17 – Stream-Deck-Plugin (Nachprüfung: P17v3-H1, N1 bis N5) | 4 | 8.90 | **bestanden** | [phase-17-attempt-4.md](phase-17-attempt-4.md) |
 
-## Offene Punkte (Stand 02.12.2026)
+## Offene Punkte (Stand 11.12.2026)
+
+- **Phase 12, Nachtrag WLED-Zonen und Ring-Startecke (Versuch 6, 8.7, bestanden):** Mehrere
+  Geräte mit demselben WLED-`host` und je einer `zone` (Segment des Controllers, aus
+  `/json/si`) teilen sich einen Streifen; `start_corner` für `ring`. Die Befunde danach behoben,
+  nicht nachgeprüft: P12v6-M1 (Mittel; verliert ein Controller zur Laufzeit alle Zonen, geht der
+  Streifen jetzt mit Schwarz und Timeout 1 s an WLED zurück, statt das letzte Bild zu
+  wiederholen; „alles aus“ erreicht ihn weiter, eine zurückkehrende Zone holt ihn wieder),
+  P12v6-N1 (2D-Betrieb über `info.leds.matrix` erkannt und für Zonen abgelehnt; „Use main
+  segment only“ und LED-Maps in `rgb.md` genannt), P12v6-N2 (eigener WLED-Text am Zonenfeld,
+  Doc-Kommentar von `zoned`), P12v6-N3 (`Segment 1` gilt als Nummer, Namen ohne Rücksicht auf
+  Groß- und Kleinschreibung auch außerhalb von ASCII, Vorrang des Namens dokumentiert),
+  P12v6-N4 (Meldung beim Kopieren eines ganzen Streifens sagt, dass beide Geräte eine Zone
+  brauchen). Die Hinweise ohne Abzug (zwei Schreibweisen eines Hosts, Startecke mit `flip_x`)
+  stehen in `rgb.md`. Die Tests des Reviewers sind als `crates/rgb/src/tests/review_p12a6.rs`,
+  `crates/config/tests/review_p12a6.rs` und `crates/settings/tests/review_p12a6.rs` übernommen.
+  Am echten Gerät zu prüfen: Laufrichtung und erste LED an der Lochwand, Verhalten beim Laden
+  eines WLED-Presets mit anderen Segmenten.
 
 - **Phase 7, Nachtrag Signieren mit dem Latinum-Zertifikat (Versuch 10, 8.8, bestanden):** Keine
   Befunde der Stufen Hoch oder Mittel. Danach behoben: P7v10-N2 (Modulkommentar des Updaters),

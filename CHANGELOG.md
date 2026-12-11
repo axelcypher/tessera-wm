@@ -52,13 +52,14 @@ such as `-rc.1`.
 ### Added
 
 * WLED zones: one strip split into segments in WLED is driven by one device per segment
-  (`zone`, by the segment's name or number), each placed on its own, for example a strip that
-  runs around two panels of a pegboard. Tessera reads the segments from the controller
-  (`/json/si`) and follows when they change; LEDs outside every zone stay dark. The device
-  layout offers **Duplicate for another zone** for WLED devices.
+  (`zone`, by the segment's name or number, also `Segment 1` as WLED shows an unnamed one), each
+  placed on its own, for example a strip that runs around two panels of a pegboard. Tessera
+  reads the segments from the controller (`/json/si`) and follows when they change; LEDs outside
+  every zone stay dark, and a strip that loses every zone goes back to WLED's own effects. A
+  controller in WLED's 2D mode is refused. The device layout offers **Duplicate for another
+  zone** for WLED devices.
 * `ring` layouts start at any corner (`start_corner`; settings app: **Start corner** in the
   device layout's inspector), instead of only at the top-left one.
-
 * Credentials from standard names, the same for all Latinum applications (Scry, Cavea,
   Castellan): the Vault field `<mount>/<path>#<FIELD>` is the generic credential
   `<mount>/<path>/<FIELD>` (user `latinum`). Status tiles read their standard entries

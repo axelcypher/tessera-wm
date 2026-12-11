@@ -997,7 +997,8 @@ fn pair(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: [f32; 2], label
 }
 
 /// Whether a device is (or can be) one zone of a controller, so that zones are placed one by one:
-/// the devices whose backend reads `zone` (OpenRGB, Gigabyte Fusion 2), also without a zone yet.
+/// the devices whose backend reads `zone` (OpenRGB, Gigabyte Fusion 2, WLED), also without a zone
+/// yet.
 fn zoned(item: &Item) -> bool {
     item.device.backend.uses("zone")
 }

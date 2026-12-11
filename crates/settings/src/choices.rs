@@ -688,6 +688,10 @@ fn rgb_zone(path: &KeyPath, known: &Known<'_>) -> Choices {
             Choices { spelling: Spelling::Fusion2Zone, ..Choices::new(items, false) }
                 .with_note("Not set: the board's fixed zones LED1–LED8 together.")
         }
+        Some(RgbBackend::Wled) => Choices::missing(
+            "A segment of the controller: its name as WLED shows it (e.g. \"Zone 1\") or its number; WLED tells \
+             its LEDs. Empty: the whole strip.",
+        ),
         _ => Choices::missing("The zone's name as OpenRGB shows it (e.g. \"Logo\"); empty: the whole controller."),
     }
 }

@@ -32,11 +32,15 @@
 //! Every zone is a render target of its own, placed on its own; the worker puts their colours
 //! together into one frame of the whole strip (LEDs outside every zone stay black). The
 //! realtime packets address the strip's LEDs directly, so WLED's own settings of a segment
-//! (reverse, mirror, grouping) do not apply to them. The reachability check then asks
-//! `/json/si` as well and follows changed segments.
+//! (reverse, mirror, grouping) do not apply to them. That holds with WLED's default settings;
+//! "Use main segment only", an LED map with "Respect LED maps" and a 2D matrix break it. The last
+//! one is in the answer (`info.leds.matrix`) and refused; the others are documented. The
+//! reachability check then asks `/json/si` as well and follows changed segments. When every zone
+//! is lost at runtime (segments renamed, another preset), the strip is handed back to WLED like
+//! on shutdown, until a zone is found again.
 //!
-//! UDP gives no answer, so while connected a reachability check asks for `/json/info` now and
-//! then on a thread of its own (see `Probe`). A controller that does not answer is reported as a
+//! UDP gives no answer, so while connected a reachability check asks for `/json/info` (with
+//! zones `/json/si`) now and then on a thread of its own (see `Probe`). A controller that does not answer is reported as a
 //! problem of the network or the device (Tessera keeps sending); one that answers but is not in
 //! realtime mode while Tessera sends does not take the packets (a setting of WLED, or a
 //! firewall); one that shows the realtime data of another address is driven by someone else.
@@ -76,7 +80,7 @@ pub(crate) const TIMEOUT_ACTIVE: u8 = 2;
 pub(crate) const TIMEOUT_RELEASE: u8 = 1;
 /// Realtime "timeout" of black while off: 255 = no timeout (stay in realtime mode).
 pub(crate) const TIMEOUT_OFF: u8 = 255;
-/// Extra copies of the "off" packet (UDP may lose one).
+/// Extra copies of the "off" and the "handed back" packet (UDP may lose one).
 pub(crate) const OFF_REPEATS: u8 = 2;
 /// Gap between the copies of the "off" packet.
 pub(crate) const OFF_REPEAT_INTERVAL: Duration = Duration::from_millis(100);
@@ -153,6 +157,9 @@ pub(crate) struct Strip {
     pub count: u32,
     /// The segments (`None`: not asked, as no device of the controller has a zone).
     pub segments: Option<Arc<[Segment]>>,
+    /// WLED runs the LEDs as a two-dimensional matrix (`info.leds.matrix`): segments are areas,
+    /// no ranges of the strip.
+    pub matrix: bool,
 }
 
 /// One entry of `state.seg`.
@@ -204,24 +211,54 @@ pub(crate) fn parse_si(body: &[u8]) -> Result<Strip, String> {
     #[derive(Deserialize)]
     struct Leds {
         count: u32,
+        /// Present (`{"w": …, "h": …}`) only when WLED runs a 2D matrix.
+        #[serde(default)]
+        matrix: Option<serde::de::IgnoredAny>,
     }
     #[derive(Deserialize)]
     struct StateJson {
         seg: Vec<SegmentJson>,
     }
     let si: Si = serde_json::from_slice(body).map_err(|e| format!("no LED count and segments in the answer ({e})"))?;
-    Ok(Strip { count: checked_count(si.info.leds.count)?, segments: Some(segments(si.state.seg).into()) })
+    Ok(Strip {
+        count: checked_count(si.info.leds.count)?,
+        segments: Some(segments(si.state.seg).into()),
+        matrix: si.info.leds.matrix.is_some(),
+    })
+}
+
+/// Whether two zone names are the same, ignoring case (also beyond ASCII) and surrounding spaces.
+pub(crate) fn same_zone(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
+}
+
+/// The segment number a zone gives: `1`, or `Segment 1` as WLED shows a segment without a name.
+fn segment_number(zone: &str) -> Option<u32> {
+    let zone = zone.trim();
+    let number = match zone.get(..8) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("segment ") => &zone[8..],
+        _ => zone,
+    };
+    number.trim().parse().ok()
 }
 
 /// The segment a zone names: a segment called `zone` (case-insensitive), or else the segment
-/// numbered `zone`. Returns its LEDs on the strip, `start..stop`.
+/// numbered `zone` (`1` or `Segment 1`, as WLED shows a segment without a name). Returns its LEDs
+/// on the strip, `start..stop`.
 pub(crate) fn zone_leds(zone: &str, strip: &Strip) -> Result<std::ops::Range<usize>, String> {
     let list = strip.segments.as_deref().unwrap_or_default();
     let wanted = zone.trim();
+    if strip.matrix {
+        return Err(format!(
+            "WLED runs its LEDs as a two-dimensional matrix, so segment '{wanted}' is no range of the strip: \
+             drive the controller without a zone instead"
+        ));
+    }
     let segment = list
         .iter()
-        .find(|s| s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(wanted)))
-        .or_else(|| wanted.parse::<u32>().ok().and_then(|id| list.iter().find(|s| s.id == id)))
+        .find(|s| s.name.as_deref().is_some_and(|n| same_zone(n, wanted)))
+        .or_else(|| segment_number(wanted).and_then(|id| list.iter().find(|s| s.id == id)))
         .ok_or_else(|| {
             let known: Vec<String> = list
                 .iter()
@@ -357,6 +394,8 @@ pub(crate) struct State {
     pub source: Option<IpAddr>,
     /// The segments (`/json/si` only).
     pub segments: Option<Vec<Segment>>,
+    /// `leds.matrix` is there: WLED runs a 2D matrix.
+    pub matrix: bool,
 }
 
 /// Reads what the reachability check needs from a `/json/info` response, or from a `/json/si`
@@ -376,6 +415,8 @@ pub(crate) fn parse_state(body: &[u8]) -> State {
     struct Leds {
         #[serde(default)]
         count: Option<u32>,
+        #[serde(default)]
+        matrix: Option<serde::de::IgnoredAny>,
     }
     #[derive(Deserialize)]
     struct StateJson {
@@ -392,11 +433,13 @@ pub(crate) fn parse_state(body: &[u8]) -> State {
     let Some(info) = info.and_then(|i| serde_json::from_value::<Info>(i).ok()) else {
         return State { segments, ..State::default() };
     };
+    let (count, matrix) = info.leds.map_or((None, false), |l| (l.count, l.matrix.is_some()));
     State {
-        count: info.leds.and_then(|l| l.count).filter(|n| (1..=MAX_WLED_LEDS).contains(n)),
+        count: count.filter(|n| (1..=MAX_WLED_LEDS).contains(n)),
         live: info.live,
         source: info.lip.and_then(|ip| ip.trim().parse().ok()),
         segments,
+        matrix,
     }
 }
 
@@ -437,8 +480,8 @@ fn fetch_state(host: &str, port: u16, path: &str, timeout: Duration, cancel: &At
     }
 }
 
-/// The reachability check of a session: UDP gives no answer, so `GET /json/info` tells whether
-/// the controller is there and whether it shows Tessera's frames (`live`, `lip`). It runs on a
+/// The reachability check of a session: UDP gives no answer, so `GET /json/info` (with zones
+/// `/json/si`, which also brings the segments) tells whether the controller is there and whether it shows Tessera's frames (`live`, `lip`). It runs on a
 /// short-lived thread of its own, so a controller that does not answer never delays a frame:
 /// [`ProbeTiming::first`] after the session starts, then every [`ProbeTiming::interval`], or
 /// with a backoff from [`ProbeTiming::retry_min`] to [`ProbeTiming::retry_max`] while it fails.
@@ -476,6 +519,30 @@ impl Drop for Probe {
     }
 }
 
+/// What a WLED strip shows while the worker is connected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// Tessera's frames, repeated as a keepalive with [`TIMEOUT_ACTIVE`].
+    Active,
+    /// "All off": black with [`TIMEOUT_OFF`], the strip stays dark without keepalives.
+    Off,
+    /// Handed back to WLED: black with [`TIMEOUT_RELEASE`], after the controller lost every
+    /// zone (its segments renamed or removed in WLED, or a preset with other segments loaded).
+    /// WLED shows its own effects again; the reachability check goes on and takes a zone back.
+    Released,
+}
+
+impl Mode {
+    /// The realtime timeout byte of the mode's packets.
+    fn timeout(self) -> u8 {
+        match self {
+            Mode::Active => TIMEOUT_ACTIVE,
+            Mode::Off => TIMEOUT_OFF,
+            Mode::Released => TIMEOUT_RELEASE,
+        }
+    }
+}
+
 /// An open UDP "connection" to a WLED controller.
 #[derive(Debug)]
 pub(crate) struct Session {
@@ -488,10 +555,10 @@ pub(crate) struct Session {
     next: Vec<Rgb>,
     last_send: Option<Instant>,
     keepalive: Duration,
-    /// The strip shows "off" (black with [`TIMEOUT_OFF`]): no keepalive, only the remaining
-    /// redundant copies.
-    off: bool,
-    off_repeats: u8,
+    /// What the strip shows. Only [`Mode::Active`] is kept alive; "off" and "handed back" get
+    /// the remaining redundant copies (`repeats`) and nothing after them.
+    mode: Mode,
+    repeats: u8,
     /// Since when frames are sent with the active timeout (`None` while off or before the
     /// first frame).
     active_since: Option<Instant>,
@@ -560,7 +627,7 @@ impl Wled {
         let strip = if zoned {
             parse_si(&response.body)
         } else {
-            parse_info(&response.body).map(|count| Strip { count, segments: None })
+            parse_info(&response.body).map(|count| Strip { count, segments: None, matrix: false })
         }
         .map_err(|e| format!("unexpected answer from {url}: {e}"))?;
         debug!(
@@ -575,7 +642,7 @@ impl Wled {
 
     /// Takes what a reachability check read into account: a changed LED count, and with zones
     /// changed segments (an answer without them keeps the known ones).
-    fn learned(&self, ctx: &Ctx, count: u32, segments: Option<Vec<Segment>>) {
+    fn learned(&self, ctx: &Ctx, count: u32, segments: Option<Vec<Segment>>, matrix: bool) {
         if !Self::reads_strip(ctx) {
             return;
         }
@@ -588,11 +655,46 @@ impl Wled {
         } else {
             None
         };
-        let strip = Strip { count, segments };
+        let strip = Strip { count, segments, matrix: matrix && Self::zoned(ctx) };
         if known.as_ref() != Some(&strip) {
             debug!("WLED {}: now {count} LEDs", self.peer);
             ctx.set_discovered(Discovered::Wled(strip));
         }
+    }
+
+    /// Shows `session.next` in `mode`, unless the strip shows it already.
+    fn show(&mut self, session: &mut Session, ctx: &mut Ctx, mode: Mode) -> Result<(), WorkerError> {
+        if session.next.is_empty() {
+            return Ok(()); // no zone known and nothing sent before: the strip stays WLED's
+        }
+        // The timeout byte changes with the mode, so a mode change is always sent.
+        if session.last_send.is_some() && session.next == session.last && session.mode == mode {
+            return Ok(()); // unchanged; the keepalive refreshes it (or nothing does, while not active)
+        }
+        std::mem::swap(&mut session.next, &mut session.last);
+        let (was_off, off) = (session.mode == Mode::Off, mode == Mode::Off);
+        if off && !was_off && self.verdict.is_some() {
+            // Nothing is sent or checked while off: "Tessera keeps sending" would not be true.
+            ctx.set_link(ConnectionState::Connected, None);
+        } else if !off && was_off && self.verdict.is_some() {
+            // The last verdict holds until the next check.
+            ctx.set_link(ConnectionState::Connected, self.verdict.clone());
+        }
+        if mode != Mode::Active {
+            session.active_since = None;
+        } else if session.mode != Mode::Active || session.active_since.is_none() {
+            session.active_since = Some(Instant::now());
+            // Back from "off": check soon, the controller may have gone meanwhile.
+            if was_off
+                && let Some(t) = session.probe.timing
+                && session.probe.running.is_none()
+            {
+                session.probe.next = Some(Instant::now() + t.first);
+            }
+        }
+        session.mode = mode;
+        session.repeats = if mode == Mode::Active { 0 } else { OFF_REPEATS };
+        self.transmit(session, mode.timeout())
     }
 
     fn send_error(&self, e: &io::Error) -> WorkerError {
@@ -628,12 +730,12 @@ impl Wled {
                 Err(Failure::new(Problem::Internal, "internal error: the reachability check stopped unexpectedly"))
             });
             // While the LEDs are off, nothing is sent: the check starts again when they are on.
-            if !session.off {
+            if session.mode != Mode::Off {
                 self.evaluate(session, ctx, result, timing);
             }
         }
         let due = session.probe.next.is_some_and(|at| Instant::now() >= at);
-        if session.probe.running.is_none() && due && !session.off {
+        if session.probe.running.is_none() && due && session.mode != Mode::Off {
             session.probe.next = None;
             let (host, port, timeout) = (self.host.clone(), ctx.timing.wled_http_port, ctx.timing.wled_http);
             let path = if Self::zoned(ctx) { "/json/si" } else { "/json/info" };
@@ -661,7 +763,7 @@ impl Wled {
                 session.probe.retry = timing.retry_min;
                 session.probe.next = Some(now + timing.interval);
                 if let Some(n) = state.count {
-                    self.learned(ctx, n, state.segments);
+                    self.learned(ctx, n, state.segments, state.matrix);
                 }
                 let streaming = session.active_since.is_some_and(|t| now.saturating_duration_since(t) >= timing.grace);
                 let odd = match (streaming, state.live, state.source) {
@@ -756,8 +858,8 @@ impl Backend for Wled {
             next: Vec::new(),
             last_send: None,
             keepalive: ctx.timing.wled_keepalive,
-            off: false,
-            off_repeats: 0,
+            mode: Mode::Active,
+            repeats: 0,
             active_since: None,
             probe: Probe::new(ctx.timing.wled_probe),
         })
@@ -765,12 +867,21 @@ impl Backend for Wled {
 
     fn send(&mut self, session: &mut Session, ctx: &mut Ctx, frame: Option<&Frame>) -> Result<(), WorkerError> {
         let (targets, generation) = ctx.targets();
-        let Some(&Sink::Wled { strip, .. }) = targets.first().map(|t| &t.sink) else { return Ok(()) };
-        let total: usize = targets.iter().map(|t| t.led_count).sum();
+        // The strip's length: from the zones, or (none left) from the frame sent last.
+        let strip = match targets.first().map(|t| &t.sink) {
+            Some(&Sink::Wled { strip, .. }) => strip,
+            _ => session.last.len(),
+        };
         session.next.clear();
         session.next.resize(strip, BLACK);
-        match frame {
-            Some(f) if f.topo_gen == generation && f.colors.len() == total => {
+        let mode = match frame {
+            None => Mode::Off,
+            Some(_) if targets.is_empty() => Mode::Released,
+            Some(f) => {
+                let total: usize = targets.iter().map(|t| t.led_count).sum();
+                if f.topo_gen != generation || f.colors.len() != total {
+                    return Ok(()); // rendered for an outdated LED count
+                }
                 // The zones' colours (in target order) at their places on the strip.
                 let mut at = 0;
                 for target in targets.iter() {
@@ -782,38 +893,10 @@ impl Backend for Wled {
                         leds.copy_from_slice(part);
                     }
                 }
+                Mode::Active
             }
-            Some(_) => return Ok(()), // rendered for an outdated LED count
-            None => {}
-        }
-        let off = frame.is_none();
-        // The timeout byte changes with the mode, so a mode change is always sent.
-        if session.last_send.is_some() && session.next == session.last && session.off == off {
-            return Ok(()); // unchanged; the keepalive refreshes it (or nothing does, while off)
-        }
-        std::mem::swap(&mut session.next, &mut session.last);
-        if off && !session.off && self.verdict.is_some() {
-            // Nothing is sent or checked while off: "Tessera keeps sending" would not be true.
-            ctx.set_link(ConnectionState::Connected, None);
-        } else if !off && session.off && self.verdict.is_some() {
-            // The last verdict holds until the next check.
-            ctx.set_link(ConnectionState::Connected, self.verdict.clone());
-        }
-        if off {
-            session.active_since = None;
-        } else if session.off || session.active_since.is_none() {
-            session.active_since = Some(Instant::now());
-            // Back from "off": check soon, the controller may have gone meanwhile.
-            if session.off
-                && let Some(t) = session.probe.timing
-                && session.probe.running.is_none()
-            {
-                session.probe.next = Some(Instant::now() + t.first);
-            }
-        }
-        session.off = off;
-        session.off_repeats = if off { OFF_REPEATS } else { 0 };
-        self.transmit(session, if off { TIMEOUT_OFF } else { TIMEOUT_ACTIVE })
+        };
+        self.show(session, ctx, mode)
     }
 
     fn tick(&mut self, session: &mut Session, ctx: &mut Ctx, specs_changed: bool) -> Result<(), WorkerError> {
@@ -821,33 +904,40 @@ impl Backend for Wled {
             self.query_strip(ctx)?;
         }
         self.check(session, ctx);
+        // Every zone lost (the segments renamed or removed in WLED): no frame comes any more, so
+        // the strip goes back to WLED instead of repeating the last one. A zone that returns
+        // brings the frames back.
+        if session.mode == Mode::Active && session.last_send.is_some() && ctx.targets().0.is_empty() {
+            info!("WLED {}: no zone of the strip is left, it goes back to WLED's own effects", self.peer);
+            session.next.clear();
+            session.next.resize(session.last.len(), BLACK);
+            self.show(session, ctx, Mode::Released)?;
+        }
         let keepalive_due = session.last_send.is_some_and(|last| {
-            let interval = if session.off { OFF_REPEAT_INTERVAL } else { session.keepalive };
+            let interval = if session.mode == Mode::Active { session.keepalive } else { OFF_REPEAT_INTERVAL };
             Instant::now() >= last + interval
         });
         if keepalive_due {
-            if !session.off {
+            if session.mode == Mode::Active {
                 self.transmit(session, TIMEOUT_ACTIVE)?;
-            } else if session.off_repeats > 0 {
-                session.off_repeats -= 1;
-                self.transmit(session, TIMEOUT_OFF)?;
+            } else if session.repeats > 0 {
+                session.repeats -= 1;
+                self.transmit(session, session.mode.timeout())?;
             }
         }
         Ok(())
     }
 
     fn next_tick(&self, session: &Session) -> Option<Instant> {
-        let keepalive = session.last_send.and_then(|last| {
-            if session.off {
-                // Black with "no timeout" needs no keepalive; only the redundant copies are left.
-                (session.off_repeats > 0).then(|| last + OFF_REPEAT_INTERVAL)
-            } else {
-                Some(last + session.keepalive)
-            }
+        let keepalive = session.last_send.and_then(|last| match session.mode {
+            Mode::Active => Some(last + session.keepalive),
+            // Black with "no timeout" or handed back needs no keepalive; only the redundant
+            // copies are left.
+            Mode::Off | Mode::Released => (session.repeats > 0).then(|| last + OFF_REPEAT_INTERVAL),
         });
         let probe = if session.probe.running.is_some() {
             Some(Instant::now() + PROBE_POLL)
-        } else if session.off {
+        } else if session.mode == Mode::Off {
             None
         } else {
             session.probe.next
@@ -950,7 +1040,7 @@ mod tests {
             layout_file: None,
         };
         let link = Link::connected();
-        let sixty = Discovered::Wled(Strip { count: 60, segments: None });
+        let sixty = Discovered::Wled(Strip { count: 60, segments: None, matrix: false });
         let d = derive(std::slice::from_ref(&spec), &link, &sixty);
         assert_eq!(d.targets[0].led_count, 30);
         assert_eq!(d.targets[0].sink, Sink::Wled { start: 0, strip: 30 });
@@ -1001,8 +1091,14 @@ mod tests {
         assert_eq!((state.count, state.live), (Some(164), Some(true)));
         assert_eq!(state.source, Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9))));
         assert_eq!(state.segments.map(|s| s.len()), Some(2));
+        assert!(!state.matrix);
         let state = parse_state(br#"{"leds":{"count":7},"live":false}"#);
         assert_eq!((state.count, state.live, state.segments), (Some(7), Some(false), None));
+        // WLED in 2D mode names the matrix under `leds`.
+        let grid = br#"{"info":{"leds":{"count":64,"matrix":{"w":8,"h":8}}},"state":{"seg":[]}}"#;
+        assert!(parse_si(grid).unwrap().matrix);
+        assert!(parse_state(grid).matrix);
+        assert!(!parse_si(TWO_ZONES).unwrap().matrix);
         assert_eq!(parse_state(b"<html>"), State::default());
     }
 
@@ -1015,19 +1111,31 @@ mod tests {
         let e = zone_leds("Zone 3", &strip).unwrap_err();
         assert_eq!(e, r#"WLED has no segment 'Zone 3' (segments: 0 "Zone 1", 1 "Zone 2")"#);
         // A name wins over a number.
+        let strip_of =
+            |count: u32, segments: Vec<Segment>| Strip { count, segments: Some(segments.into()), matrix: false };
         let odd =
-            Strip { count: 10, segments: Some(vec![segment(0, Some("1"), 0, 4), segment(1, None, 4, 10)].into()) };
+            strip_of(10, vec![segment(0, Some("1"), 0, 4), segment(1, None, 4, 10), segment(2, Some("Zone Ü"), 0, 2)]);
         assert_eq!(zone_leds("1", &odd), Ok(0..4));
         assert_eq!(zone_leds("0", &odd), Ok(0..4));
+        // WLED shows a segment without a name as "Segment <number>"; names beyond ASCII ignore
+        // case as well.
+        assert_eq!(zone_leds("Segment 1", &odd), Ok(4..10));
+        assert_eq!(zone_leds("segment  1", &odd), Ok(4..10));
+        assert_eq!(zone_leds("zone ü", &odd), Ok(0..2));
+        assert!(zone_leds("Segment", &odd).unwrap_err().contains("no segment 'Segment'"));
         // A segment beyond the strip is cut at its end, or refused when nothing is left.
-        let short = Strip { count: 6, segments: Some(vec![segment(0, None, 4, 10), segment(1, None, 8, 10)].into()) };
+        let short = strip_of(6, vec![segment(0, None, 4, 10), segment(1, None, 8, 10)]);
         assert_eq!(zone_leds("0", &short), Ok(4..6));
         assert!(zone_leds("1", &short).unwrap_err().contains("(LEDs 8–9) lies beyond the strip of 6 LEDs"));
         let mut matrix = segment(0, Some("Panel"), 0, 64);
         matrix.matrix = true;
-        let panel = Strip { count: 64, segments: Some(vec![matrix].into()) };
+        let panel = strip_of(64, vec![matrix]);
         assert!(zone_leds("Panel", &panel).unwrap_err().contains("two-dimensional"));
-        let none = Strip { count: 6, segments: Some(Vec::new().into()) };
+        // WLED in 2D mode: a segment of one row is no range of the strip either.
+        let mut grid = strip_of(64, vec![segment(0, Some("Row"), 0, 8)]);
+        grid.matrix = true;
+        assert!(zone_leds("Row", &grid).unwrap_err().contains("two-dimensional matrix"));
+        let none = strip_of(6, Vec::new());
         assert!(zone_leds("0", &none).unwrap_err().contains("(segments: none)"));
     }
 
@@ -1079,7 +1187,7 @@ mod tests {
         assert!(error(3).contains("no segment 'Zone 9'"));
         assert_eq!(d.statuses[3].status.problem, Some(Problem::Config));
         // Before the segments are known: no targets and no errors.
-        let d = derive(&specs, &link, &Discovered::Wled(Strip { count: 164, segments: None }));
+        let d = derive(&specs, &link, &Discovered::Wled(Strip { count: 164, segments: None, matrix: false }));
         assert!(d.targets.is_empty());
         assert!(d.statuses.iter().all(|e| e.status.state == ConnectionState::Connected && e.status.error.is_none()));
         // A device without a zone among zones (the plan does not let it in; defensive).
