@@ -636,7 +636,8 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
         "rgb.devices[].zone",
         "Zone",
         "OpenRGB: one zone of the controller (not set: all of it). Gigabyte Fusion 2: an LED strip header or a fixed \
-         zone of the board (not set: the fixed zones).",
+         zone of the board (not set: the fixed zones). WLED: a segment of the controller, by its name or number (not \
+         set: the whole strip).",
     ),
     ("rgb.devices[].led_count", "LED count", "The number of LEDs (or, for Govee, the sampled points)."),
     (
@@ -646,6 +647,11 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ),
     ("rgb.devices[].razer_device", "Razer device", "Which kind of Razer Chroma device this is."),
     ("rgb.devices[].layout", "LED shape", "How the LEDs are spread over the device's rectangle."),
+    (
+        "rgb.devices[].start_corner",
+        "Start corner",
+        "Ring shape: the corner of the first LED; the LEDs run clockwise from there (not set: top left).",
+    ),
     ("rgb.devices[].reverse", "Reverse the LED order", "The last LED first (a strip that runs the other way)."),
     (
         "rgb.devices[].flip_x",

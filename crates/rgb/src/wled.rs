@@ -641,8 +641,9 @@ impl Wled {
     }
 
     /// Takes what a reachability check read into account: a changed LED count, and with zones
-    /// changed segments (an answer without them keeps the known ones).
-    fn learned(&self, ctx: &Ctx, count: u32, segments: Option<Vec<Segment>>, matrix: bool) {
+    /// changed segments (an answer without them keeps the known ones, one without a usable
+    /// count the known count).
+    fn learned(&self, ctx: &Ctx, count: Option<u32>, segments: Option<Vec<Segment>>, matrix: bool) {
         if !Self::reads_strip(ctx) {
             return;
         }
@@ -650,6 +651,7 @@ impl Wled {
             Discovered::Wled(strip) => Some(strip),
             _ => None,
         };
+        let Some(count) = count.or_else(|| known.as_ref().map(|k| k.count)) else { return };
         let segments = if Self::zoned(ctx) {
             segments.map(Arc::from).or_else(|| known.as_ref().and_then(|k| k.segments.clone()))
         } else {
@@ -657,7 +659,11 @@ impl Wled {
         };
         let strip = Strip { count, segments, matrix: matrix && Self::zoned(ctx) };
         if known.as_ref() != Some(&strip) {
-            debug!("WLED {}: now {count} LEDs", self.peer);
+            debug!(
+                "WLED {}: now {count} LEDs, {} segment(s)",
+                self.peer,
+                strip.segments.as_ref().map_or_else(|| "no".to_owned(), |s| s.len().to_string())
+            );
             ctx.set_discovered(Discovered::Wled(strip));
         }
     }
@@ -762,9 +768,7 @@ impl Wled {
                 ctx.set_answered(crate::now_ms());
                 session.probe.retry = timing.retry_min;
                 session.probe.next = Some(now + timing.interval);
-                if let Some(n) = state.count {
-                    self.learned(ctx, n, state.segments, state.matrix);
-                }
+                self.learned(ctx, state.count, state.segments, state.matrix);
                 let streaming = session.active_since.is_some_and(|t| now.saturating_duration_since(t) >= timing.grace);
                 let odd = match (streaming, state.live, state.source) {
                     (true, Some(false), _) => Some(Problem::Ignored),
@@ -804,15 +808,17 @@ impl Wled {
                 session.probe.next = Some(now + session.probe.retry);
                 session.probe.retry = (session.probe.retry * 2).min(timing.retry_max);
                 session.probe.odd = (0, None);
+                // A strip handed back gets no frames: only the check is said to fail.
+                let sending = if session.mode == Mode::Released { "" } else { "Tessera sends its frames, but " };
                 Some(match f.problem {
                     // A refusal, a name that does not resolve or Tessera's own failure: said as it is.
                     Problem::Refused | Problem::NameNotResolved | Problem::Internal | Problem::Config => Failure::new(
                         f.problem,
-                        format!("Tessera sends its frames, but the check of WLED {} failed: {}", self.peer, f.message),
+                        format!("{sending}the check of WLED {} failed: {}", self.peer, f.message),
                     ),
                     _ => Failure::new(
                         Problem::Unreachable,
-                        format!("Tessera sends its frames, but WLED {} does not answer: {}", self.peer, f.message),
+                        format!("{sending}WLED {} does not answer: {}", self.peer, f.message),
                     ),
                 })
             }
@@ -905,9 +911,14 @@ impl Backend for Wled {
         }
         self.check(session, ctx);
         // Every zone lost (the segments renamed or removed in WLED): no frame comes any more, so
-        // the strip goes back to WLED instead of repeating the last one. A zone that returns
-        // brings the frames back.
-        if session.mode == Mode::Active && session.last_send.is_some() && ctx.targets().0.is_empty() {
+        // the strip goes back to WLED instead of repeating the last one, also when "all off"
+        // ends without a frame. A zone that returns brings the frames back.
+        let leave = match session.mode {
+            Mode::Active => true,
+            Mode::Off => !ctx.off_requested(),
+            Mode::Released => false,
+        };
+        if leave && session.last_send.is_some() && ctx.targets().0.is_empty() {
             info!("WLED {}: no zone of the strip is left, it goes back to WLED's own effects", self.peer);
             session.next.clear();
             session.next.resize(session.last.len(), BLACK);

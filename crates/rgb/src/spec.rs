@@ -476,7 +476,9 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
                     plan.statuses.push((index, failed(d, "WLED devices need a host".into())));
                     continue;
                 };
-                if let Some(n) = d.led_count
+                // With a zone the segment tells the LEDs and `led_count` is not used.
+                if spec.zone.is_none()
+                    && let Some(n) = d.led_count
                     && !(1..=MAX_WLED_LEDS).contains(&n)
                 {
                     let message = format!("led_count must be between 1 and {MAX_WLED_LEDS}, not {n}");
@@ -739,13 +741,13 @@ mod tests {
     }
 
     /// Devices with a zone each share one worker per WLED controller; a device without a zone
-    /// next to zones, and a zone named twice, fail.
+    /// next to zones, and a zone named twice, fail. `led_count` is not looked at with a zone.
     #[test]
     fn wled_zones_share_one_controller() {
         let plan = plan(&config(
             r#"{ "enabled": true, "openrgb": { "enabled": false }, "devices": [
                 { "name": "bottom", "backend": "wled", "host": "10.0.0.2", "zone": "Zone 1" },
-                { "name": "top", "backend": "wled", "host": "10.0.0.2", "zone": " 1 " },
+                { "name": "top", "backend": "wled", "host": "10.0.0.2", "zone": " 1 ", "led_count": 0 },
                 { "name": "whole", "backend": "wled", "host": "10.0.0.2" },
                 { "name": "again", "backend": "wled", "host": "10.0.0.2", "zone": "zone 1" },
                 { "name": "other port", "backend": "wled", "host": "10.0.0.2", "port": 4048 },

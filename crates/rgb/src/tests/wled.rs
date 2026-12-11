@@ -288,3 +288,55 @@ fn zones_follow_the_segments_of_the_controller() {
     });
     assert!(http.find("GET", "/json/info").is_empty(), "zones ask /json/si only");
 }
+
+/// Every zone of a controller lost at runtime: the strip goes back to WLED (black with the 1 s
+/// timeout, then nothing), "all off" darkens it, the end of "all off" hands it back again without
+/// a frame, and a zone that returns takes it again.
+#[test]
+fn a_strip_without_zones_goes_back_to_wled_until_a_zone_returns() {
+    let udp = UdpMock::new();
+    let segments = Arc::new(std::sync::Mutex::new(json!([{ "id": 0, "start": 0, "stop": 12, "n": "A" }])));
+    let http = segmented(segments.clone());
+    let devices = json!([{ "name": "A", "backend": "wled", "host": "127.0.0.1", "port": udp.port(), "zone": "A",
+                           "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0 }]);
+    let config = config(json!({ "enabled": true, "fps": 120, "openrgb": { "enabled": false }, "devices": devices }));
+    let mut timing = fast_timing();
+    timing.wled_http_port = http.port();
+    timing.wled_probe = Some(crate::worker::ProbeTiming {
+        first: Duration::from_millis(30),
+        interval: Duration::from_millis(60),
+        retry_min: Duration::from_millis(30),
+        retry_max: Duration::from_millis(120),
+        grace: Duration::from_secs(60),
+    });
+    let mut m = DeviceManager::with_timing(&config, timing);
+    let red = |_: f32, _: f32| [1.0, 0.0, 0.0];
+    wait_for("a red frame", T, || {
+        m.render(&red, 1.0);
+        udp.recv(Duration::from_millis(5)).filter(|p| p[2..] == [[255, 0, 0]; 12].concat())
+    });
+    let released = |p: &Vec<u8>| p[..2] == [2, 1] && p[2..].iter().all(|&b| b == 0);
+    // The segment is renamed in WLED: the strip is handed back.
+    *lock(&segments) = json!([{ "id": 0, "start": 0, "stop": 12, "n": "Other" }]);
+    wait_for("the hand-back", T, || {
+        m.render(&red, 1.0);
+        udp.recv(Duration::from_millis(5)).filter(released)
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    udp.drain();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(udp.recv(Duration::from_millis(5)).is_none(), "nothing is sent after the hand-back");
+    // "All off" darkens the strip; its end hands it back again although no frame comes.
+    m.all_off();
+    wait_for("black with no timeout", T, || udp.recv(Duration::from_millis(5)).filter(|p| p[1] == 255));
+    std::thread::sleep(Duration::from_millis(400));
+    udp.drain();
+    m.render(&red, 1.0);
+    wait_for("the hand-back after all off", T, || udp.recv(Duration::from_millis(5)).filter(released));
+    // The segment returns: the check finds it and the frames come back.
+    *lock(&segments) = json!([{ "id": 0, "start": 0, "stop": 12, "n": "A" }]);
+    wait_for("red again", T, || {
+        m.render(&red, 1.0);
+        udp.recv(Duration::from_millis(5)).filter(|p| p[..2] == [2, 2] && p[2..] == [[255, 0, 0]; 12].concat())
+    });
+}

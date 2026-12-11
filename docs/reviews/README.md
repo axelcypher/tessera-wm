@@ -177,7 +177,13 @@ abgelegt und begründet die vergebene Note.
   Doc-Kommentar von `zoned`), P12v6-N3 (`Segment 1` gilt als Nummer, Namen ohne Rücksicht auf
   Groß- und Kleinschreibung auch außerhalb von ASCII, Vorrang des Namens dokumentiert),
   P12v6-N4 (Meldung beim Kopieren eines ganzen Streifens sagt, dass beide Geräte eine Zone
-  brauchen). Die Hinweise ohne Abzug (zwei Schreibweisen eines Hosts, Startecke mit `flip_x`)
+  brauchen). Das Code-Review vor dem PR fand danach: Ein so zurückgegebener Streifen blieb nach
+  „alles aus“ dunkel, weil ohne Ziele kein Bild das Ende von „aus“ brachte; jetzt weckt
+  `clear_off` den Worker einmal und WLED gibt den Streifen auch dann zurück (Test
+  `a_strip_without_zones_goes_back_to_wled_until_a_zone_returns`). Außerdem prüft der Plan
+  `led_count` bei einer Zone nicht mehr, Segmentänderungen gelten auch aus Antworten ohne
+  brauchbare Anzahl, und die Hilfe der Einstellungssuche kennt WLED-Zonen und `start_corner`.
+  Die Hinweise ohne Abzug (zwei Schreibweisen eines Hosts, Startecke mit `flip_x`)
   stehen in `rgb.md`. Die Tests des Reviewers sind als `crates/rgb/src/tests/review_p12a6.rs`,
   `crates/config/tests/review_p12a6.rs` und `crates/settings/tests/review_p12a6.rs` übernommen.
   Am echten Gerät zu prüfen: Laufrichtung und erste LED an der Lochwand, Verhalten beim Laden
