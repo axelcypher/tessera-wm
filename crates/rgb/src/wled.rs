@@ -40,10 +40,11 @@
 //! on shutdown, until a zone is found again.
 //!
 //! UDP gives no answer, so while connected a reachability check asks for `/json/info` (with
-//! zones `/json/si`) now and then on a thread of its own (see `Probe`). A controller that does not answer is reported as a
-//! problem of the network or the device (Tessera keeps sending); one that answers but is not in
-//! realtime mode while Tessera sends does not take the packets (a setting of WLED, or a
-//! firewall); one that shows the realtime data of another address is driven by someone else.
+//! zones `/json/si`) now and then on a thread of its own (see `Probe`). A controller that
+//! does not answer is reported as a problem of the network or the device (Tessera keeps
+//! sending); one that answers but is not in realtime mode while Tessera sends does not take
+//! the packets (a setting of WLED, or a firewall); one that shows the realtime data of
+//! another address is driven by someone else.
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
@@ -480,12 +481,13 @@ fn fetch_state(host: &str, port: u16, path: &str, timeout: Duration, cancel: &At
     }
 }
 
-/// The reachability check of a session: UDP gives no answer, so `GET /json/info` (with zones
-/// `/json/si`, which also brings the segments) tells whether the controller is there and whether it shows Tessera's frames (`live`, `lip`). It runs on a
-/// short-lived thread of its own, so a controller that does not answer never delays a frame:
-/// [`ProbeTiming::first`] after the session starts, then every [`ProbeTiming::interval`], or
-/// with a backoff from [`ProbeTiming::retry_min`] to [`ProbeTiming::retry_max`] while it fails.
-/// Not while the LEDs are off.
+/// The reachability check of a session: UDP gives no answer, so `GET /json/info` (with
+/// zones `/json/si`, which also brings the segments) tells whether the controller is there
+/// and whether it shows Tessera's frames (`live`, `lip`). It runs on a short-lived thread
+/// of its own, so a controller that does not answer never delays a frame:
+/// [`ProbeTiming::first`] after the session starts, then every [`ProbeTiming::interval`],
+/// or with a backoff from [`ProbeTiming::retry_min`] to [`ProbeTiming::retry_max`] while it
+/// fails. Not while the LEDs are off.
 #[derive(Debug)]
 struct Probe {
     timing: Option<ProbeTiming>,
@@ -964,8 +966,8 @@ impl Backend for Wled {
     }
 
     fn close(&mut self, mut session: Session, _ctx: &mut Ctx) {
-        if session.last_send.is_none() {
-            return; // never entered realtime mode
+        if session.last_send.is_none() || session.mode == Mode::Released {
+            return; // never entered realtime mode, or handed back already
         }
         session.last.fill(BLACK);
         // Several copies: if the only one were lost, the strip would stay in realtime mode, and

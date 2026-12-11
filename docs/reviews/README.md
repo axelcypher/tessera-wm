@@ -143,6 +143,7 @@ abgelegt und begründet die vergebene Note.
 | 12 – RGB-Canvas (Nachprüfung: P12v3-N1/N2) | 4 | 9.1 | **bestanden** | [phase-12-attempt-4.md](phase-12-attempt-4.md) |
 | 12 – RGB-Canvas (Nachprüfung: P12v4-N1) | 5 | 9.1 | **bestanden** | [phase-12-attempt-5.md](phase-12-attempt-5.md) |
 | 12 – RGB-Canvas (Nachtrag: WLED-Zonen aus Segmenten, Startecke für `ring`) | 6 | 8.7 | **bestanden** | [phase-12-attempt-6.md](phase-12-attempt-6.md) |
+| 12 – RGB-Canvas (Nachtrag: P12v6-M1, N1–N4, Rückgabe ohne Zonen, Weckruf am Ende von „aus“) | 7 | 9.0 | **bestanden** | [phase-12-attempt-7.md](phase-12-attempt-7.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (`stack`) | 1 | 8.7 | **bestanden** | [phase-13-attempt-1.md](phase-13-attempt-1.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13-M1, N1–N4) | 2 | 9.0 | **bestanden** | [phase-13-attempt-2.md](phase-13-attempt-2.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13v2-N1 bis N3) | 3 | 9.1 | **bestanden** | [phase-13-attempt-3.md](phase-13-attempt-3.md) |
@@ -166,29 +167,26 @@ abgelegt und begründet die vergebene Note.
 
 ## Offene Punkte (Stand 11.12.2026)
 
-- **Phase 12, Nachtrag WLED-Zonen und Ring-Startecke (Versuch 6, 8.7, bestanden):** Mehrere
-  Geräte mit demselben WLED-`host` und je einer `zone` (Segment des Controllers, aus
-  `/json/si`) teilen sich einen Streifen; `start_corner` für `ring`. Die Befunde danach behoben,
-  nicht nachgeprüft: P12v6-M1 (Mittel; verliert ein Controller zur Laufzeit alle Zonen, geht der
-  Streifen jetzt mit Schwarz und Timeout 1 s an WLED zurück, statt das letzte Bild zu
-  wiederholen; „alles aus“ erreicht ihn weiter, eine zurückkehrende Zone holt ihn wieder),
-  P12v6-N1 (2D-Betrieb über `info.leds.matrix` erkannt und für Zonen abgelehnt; „Use main
-  segment only“ und LED-Maps in `rgb.md` genannt), P12v6-N2 (eigener WLED-Text am Zonenfeld,
-  Doc-Kommentar von `zoned`), P12v6-N3 (`Segment 1` gilt als Nummer, Namen ohne Rücksicht auf
-  Groß- und Kleinschreibung auch außerhalb von ASCII, Vorrang des Namens dokumentiert),
-  P12v6-N4 (Meldung beim Kopieren eines ganzen Streifens sagt, dass beide Geräte eine Zone
-  brauchen). Das Code-Review vor dem PR fand danach: Ein so zurückgegebener Streifen blieb nach
-  „alles aus“ dunkel, weil ohne Ziele kein Bild das Ende von „aus“ brachte; jetzt weckt
-  `clear_off` den Worker einmal und WLED gibt den Streifen auch dann zurück (Test
-  `a_strip_without_zones_goes_back_to_wled_until_a_zone_returns`). Außerdem prüft der Plan
-  `led_count` bei einer Zone nicht mehr, Segmentänderungen gelten auch aus Antworten ohne
-  brauchbare Anzahl, und die Hilfe der Einstellungssuche kennt WLED-Zonen und `start_corner`.
-  Die Hinweise ohne Abzug (zwei Schreibweisen eines Hosts, Startecke mit `flip_x`)
-  stehen in `rgb.md`. Die Tests des Reviewers sind als `crates/rgb/src/tests/review_p12a6.rs`,
-  `crates/config/tests/review_p12a6.rs` und `crates/settings/tests/review_p12a6.rs` übernommen.
-  Am echten Gerät zu prüfen: Laufrichtung und erste LED an der Lochwand, Verhalten beim Laden
-  eines WLED-Presets mit anderen Segmenten.
-
+- **Phase 12, Nachtrag WLED-Zonen und Ring-Startecke (Versuch 6, 8.7, bestanden; Versuch 7,
+  9.0, bestanden):** Mehrere Geräte mit demselben WLED-`host` und je einer `zone` (Segment des
+  Controllers, aus `/json/si`) teilen sich einen Streifen; `start_corner` für `ring`. Die Befunde
+  aus Versuch 6 sind behoben und in Versuch 7 nachgeprüft: P12v6-M1 (verliert ein Controller zur
+  Laufzeit alle Zonen, geht der Streifen mit Schwarz und Timeout 1 s an WLED zurück; „alles aus“
+  dunkelt ihn ab, nach dem Ende von „aus“ geht er wieder zurück, dafür weckt `clear_off` den
+  Worker einmal; eine zurückkehrende Zone holt ihn wieder), P12v6-N1 (2D über
+  `info.leds.matrix` abgelehnt, „Use main segment only“ und LED-Maps in `rgb.md`), P12v6-N2
+  (WLED-Text am Zonenfeld), P12v6-N3 (`Segment 1` als Nummer, Namen ohne Rücksicht auf Groß- und
+  Kleinschreibung auch außerhalb von ASCII), P12v6-N4 (Meldung beim Kopieren eines ganzen
+  Streifens). Die beiden niedrigen Befunde aus Versuch 7 danach behoben, nicht nachgeprüft:
+  P12v7-N1 (`tesserac check` prüft `led_count` einer WLED-Zone nicht mehr, wie der Plan) und
+  P12v7-N2 (ein schon zurückgegebener Streifen bekommt beim Beenden kein zweites Schwarz). Dazu
+  die Doku zum Streifen, dessen Zonen von Anfang an fehlen, und zwei zu lange Kommentarzeilen.
+  Offen ohne Abzug: Nach „aus“ → zurückgegeben kann bis zur nächsten Prüfung das alte Urteil
+  „Tessera sends its frames…“ stehen; beim Wechsel ganzer Streifen → Zonen zur Laufzeit gibt es
+  ein enges, nicht reproduziertes Zeitfenster für eine kurze Rückgabe. Die Tests beider Reviewer
+  sind als `review_p12a6` und `review_p12a7` in `tessera-rgb`, `tessera-config` und
+  `tessera-settings` übernommen. Am echten Gerät zu prüfen: Laufrichtung und erste LED an der
+  Lochwand, Verhalten beim Laden eines WLED-Presets mit anderen Segmenten.
 - **Phase 7, Nachtrag Signieren mit dem Latinum-Zertifikat (Versuch 10, 8.8, bestanden):** Keine
   Befunde der Stufen Hoch oder Mittel. Danach behoben: P7v10-N2 (Modulkommentar des Updaters),
   P7v10-N3 (SmartScreen warnt auch nach dem Vertrauen, `installation.md`), P7v10-N5 (CI-Job

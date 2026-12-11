@@ -1245,10 +1245,9 @@ fn fx(c: &mut Checker, cfg: &Config) {
         if d.backend == RgbBackend::GigabyteFusion2 {
             fusion2_device(c, &base, d);
         }
-        if d.backend == RgbBackend::Wled
-            && d.led_count.is_some()
-            && d.zone.as_deref().is_some_and(|z| !z.trim().is_empty())
-        {
+        // A WLED zone reads its LEDs from the segment: `led_count` is not used (not checked either).
+        let wled_zone = d.backend == RgbBackend::Wled && d.zone.as_deref().is_some_and(|z| !z.trim().is_empty());
+        if wled_zone && d.led_count.is_some() {
             c.warn(
                 format!("{base}.led_count"),
                 "led_count has no effect with zone: the LEDs of a WLED segment are read from the controller",
@@ -1271,7 +1270,9 @@ fn fx(c: &mut Checker, cfg: &Config) {
         rgb_device_place(c, &base, d);
         c.range_f(&format!("{base}.brightness"), f64::from(d.brightness), 0.0, 1.0);
         c.range_f(&format!("{base}.gamma"), f64::from(d.gamma), 0.1, 5.0);
-        if let Some(n) = d.led_count {
+        if let Some(n) = d.led_count
+            && !wled_zone
+        {
             c.range_i(&format!("{base}.led_count"), i64::from(n), 1, 10_000);
         }
     }

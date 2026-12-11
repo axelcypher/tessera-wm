@@ -626,7 +626,8 @@ settings app's device layout, **Duplicate for another zone** (⋯ menu) copies a
 the next segment. LEDs that lie in no zone (a piece of strip between the panels) stay dark. If
 the controller loses every zone at runtime (the segments renamed or deleted, or a preset with
 other segments loaded), Tessera hands the strip back to WLED's own effects and takes it again
-as soon as a zone is found; "all off" still darkens it.
+as soon as a zone is found; "all off" still darkens it. A strip whose zones are all missing
+from the start is left to WLED, also during "all off".
 
 The realtime packets address the strip's LEDs directly, so WLED's own options of a segment
 (reverse, mirror, grouping, spacing) do not apply to them; set the direction in Tessera instead.
