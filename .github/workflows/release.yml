@@ -5,8 +5,9 @@ name: Release
 # * a push to `main` (the merged release pull request from `dev`): if the tag v<version> of the
 #   version in Cargo.toml does not exist yet, the run tests, builds and packs the release
 #   (package.yml, channel `release`), sets the tag on the pushed commit and publishes the GitHub
-#   release. If the tag exists, the run ends with a notice. A tag created with GITHUB_TOKEN
-#   starts no further workflow, so this run publishes itself.
+#   release with the section of the version in CHANGELOG.md as its text. If the tag exists, the
+#   run ends with a notice. A tag created with GITHUB_TOKEN starts no further workflow, so this
+#   run publishes itself.
 # * a tag v<version> pushed by hand: it must be on `main` and match the version in Cargo.toml;
 #   then the same build and release (unless that release exists already).
 # * a manual run (any branch or tag): a dry run that only builds the release artifacts.
@@ -19,6 +20,7 @@ name: Release
 # repository is private; the release itself never depends on it (docs/releasing.md).
 #
 # Actions are pinned to commit SHAs (the comment names the release); Dependabot updates them.
+# The shared release step of axelcypher/ci-workflows follows its major tag v1.
 
 on:
   push:
@@ -42,9 +44,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       publish: ${{ steps.check.outputs.publish }}
-      version: ${{ steps.check.outputs.version }}
       tag: ${{ steps.check.outputs.tag }}
-      prerelease: ${{ steps.check.outputs.prerelease }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -102,42 +102,16 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Tag the release
-        # A pushed tag exists already and must name this commit; otherwise the tag is set here,
-        # annotated like one made by hand (git tag -a).
-        env:
-          TAG: ${{ needs.check.outputs.tag }}
-          VERSION: ${{ needs.check.outputs.version }}
-        run: |
-          head=$(git rev-parse HEAD)
-          rc=0
-          git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null || rc=$?
-          if [ "$rc" -eq 0 ]; then
-            git fetch -q --no-tags origin "+refs/tags/$TAG:refs/tags/$TAG"
-            commit=$(git rev-parse "$TAG^{commit}")
-            if [ "$commit" != "$head" ]; then
-              echo "::error::tag $TAG names $commit, not the built commit $head"
-              exit 1
-            fi
-            echo "Tag $TAG exists on $head."
-          elif [ "$rc" -eq 2 ]; then
-            git -c user.name='github-actions[bot]' \
-              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-              tag -a "$TAG" -m "Tessera $VERSION" "$head"
-            git push origin "refs/tags/$TAG"
-            echo "Tagged $head as $TAG."
-          else
-            echo "::error::cannot list the tags of origin"
-            exit 1
-          fi
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ${{ needs.package.outputs.artifact }}
           path: dist
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+      # The shared release step of all Latinum apps (axelcypher/ci-workflows): the release text is
+      # the section "## [<version>]" of CHANGELOG.md (the step fails before publishing when it is
+      # missing or empty), a version with a suffix such as -rc.1 is a prerelease. It sets the tag
+      # on the built commit (a pushed tag must exist, --verify-tag), and a second run only adds
+      # missing files.
+      - uses: axelcypher/ci-workflows/.github/actions/github-release@v1
         with:
-          tag_name: ${{ needs.check.outputs.tag }}
+          tag: ${{ needs.check.outputs.tag }}
           files: dist/*
-          generate_release_notes: true
-          prerelease: ${{ needs.check.outputs.prerelease == 'true' }}
-          fail_on_unmatched_files: true

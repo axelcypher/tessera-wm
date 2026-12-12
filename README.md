@@ -161,7 +161,8 @@ icon into every program with `rc.exe` of the Windows SDK, which the MSVC toolcha
 
 ## Changes, security, license
 
-[CHANGELOG.md](CHANGELOG.md) lists the changes of every release, configuration changes first.
+[CHANGELOG.md](CHANGELOG.md) lists the changes of every release (the text of its GitHub release);
+configuration changes start with **Configuration:**.
 [SECURITY.md](SECURITY.md) says how to report a vulnerability.
 
 Tessera is licensed under the [MIT license](LICENSE). Releases include
