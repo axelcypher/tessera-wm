@@ -34,6 +34,7 @@ use crate::choices::Source;
 use crate::keypath::{KeyPath, Seg};
 use crate::widget_area::{self, Footprint, Monitor, Overlap, Point, PreviewMonitor};
 
+use super::icons::{self, Symbol};
 use super::widgets::{self, Ctx, ElementOp, MenuItem};
 use super::{monitor_list, theme};
 
@@ -70,7 +71,7 @@ const GRIP_MIN: f32 = 16.0;
 /// The label column of the rows below the preview (narrower than the settings').
 const PLACEMENT_LABEL_WIDTH: f32 = 100.0;
 /// The sign of an overlap, in the list and below the preview.
-const OVERLAP_SIGN: &str = "⚠";
+const OVERLAP_SIGN: Symbol = Symbol::TriangleAlert;
 /// The second half of the help below the preview.
 const OTHERS_HELP: &str = "Click or drag to place it; click a dimmed widget to edit it, drag one to move it. Red \
      marks overlaps.";
@@ -417,7 +418,7 @@ fn joined(names: &[String]) -> String {
     }
 }
 
-/// The list (a ⚠ marks a widget that overlaps another), the "New widget" row, the warnings and
+/// The list (a warning sign marks a widget that overlaps another), the "New widget" row, the warnings and
 /// the settings of the selected widget; with `preview` (one column) its preview between the
 /// warnings and the settings.
 fn main_column(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor, preview: bool) {
@@ -446,7 +447,7 @@ fn main_column(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor, previe
                 }
                 widgets::problem_icon(ui, ctx, &p);
                 if let Some(note) = overlaps.get(i).and_then(|found| overlap_note(&all, found, several)) {
-                    ui.label(RichText::new(OVERLAP_SIGN).color(widgets::warning())).on_hover_text(note);
+                    icons::show(ui, OVERLAP_SIGN, icons::SIZE_SMALL, widgets::warning()).on_hover_text(note);
                 }
                 match widget_menu(ui, i, len) {
                     Some(WidgetOp::Duplicate) => {
@@ -802,9 +803,12 @@ fn overlap_line(ui: &mut Ui, scene: &Scene) {
     }
     let mine = scene.partners(scene.selected);
     let names = |list: &[usize]| joined(&list.iter().map(|i| scene.name(*i)).collect::<Vec<_>>());
-    let (text, color) = if !mine.is_empty() {
-        (format!("{OVERLAP_SIGN} Overlaps {} on this monitor.", names(&mine)), widgets::error())
-    } else if scene.overlaps.is_empty() {
+    if !mine.is_empty() {
+        let text = format!("Overlaps {} on this monitor.", names(&mine));
+        icons::label(ui, OVERLAP_SIGN, widgets::error(), RichText::new(text).color(widgets::error()));
+        return;
+    }
+    let (text, color) = if scene.overlaps.is_empty() {
         ("No overlaps on this monitor.".to_owned(), widgets::ok())
     } else {
         let pairs: Vec<String> =
@@ -2165,6 +2169,18 @@ mod tests {
         assert!(text_at(&out, "Name").top() > text_at(&out, "Size").bottom(), "the settings below the placing rows");
     }
 
+    /// How many warning signs (the triangle of [`OVERLAP_SIGN`]) are drawn in `color`: the
+    /// triangle is the one long stroke of the symbol.
+    fn overlap_signs(out: &egui::FullOutput, color: Color32) -> usize {
+        crate::ui::test_support::shapes(out)
+            .iter()
+            .filter(|s| {
+                matches!(s, Shape::Path(p) if p.points.len() > 8
+                    && p.stroke.color == egui::epaint::ColorMode::Solid(color))
+            })
+            .count()
+    }
+
     /// The preview shows the other widgets of the monitor and marks overlaps: the line below it
     /// names the widgets the selected one overlaps, or those that overlap each other, and the list
     /// marks every widget that overlaps another.
@@ -2180,8 +2196,9 @@ mod tests {
         state.widget_editor.selected = Some(1);
         let out = settled(&c, 1600.0, &mut d, &mut state);
         let texts: Vec<String> = crate::ui::test_support::drawn_texts(&out).into_iter().map(|t| t.0).collect();
-        assert!(shows(&texts, "⚠ Overlaps backup-ui #1 on this monitor."), "{texts:?}");
-        assert_eq!(texts.iter().filter(|t| *t == OVERLAP_SIGN).count(), 2, "both overlapping widgets: {texts:?}");
+        assert!(shows(&texts, "Overlaps backup-ui #1 on this monitor."), "{texts:?}");
+        assert_eq!(overlap_signs(&out, widgets::warning()), 2, "both overlapping widgets");
+        assert_eq!(overlap_signs(&out, widgets::error()), 1, "the sign of the line below the preview");
         // The other widgets are drawn: the example figures of Komodo's tile.
         assert!(shows(&texts, "17/18"), "{texts:?}");
 
@@ -2195,7 +2212,7 @@ mod tests {
         let out = settled(&c, 1600.0, &mut d, &mut UiState::default());
         let texts: Vec<String> = crate::ui::test_support::drawn_texts(&out).into_iter().map(|t| t.0).collect();
         assert!(shows(&texts, "No overlaps on this monitor."), "{texts:?}");
-        assert!(!shows(&texts, OVERLAP_SIGN), "{texts:?}");
+        assert_eq!(overlap_signs(&out, widgets::warning()) + overlap_signs(&out, widgets::error()), 0);
     }
 
     /// A click on another widget in the preview selects it and writes nothing; a drag that starts

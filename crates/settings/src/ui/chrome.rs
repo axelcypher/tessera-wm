@@ -16,6 +16,7 @@ use crate::strings as s;
 use crate::validation::Severity;
 use crate::worker::{Job, ReadReason};
 
+use super::icons::{self, Symbol};
 use super::pages::{Area, Page};
 use super::widgets::{self, Action};
 use super::{App, Dialog, search, theme};
@@ -230,7 +231,8 @@ impl App {
         };
         let font = egui::FontId::proportional(theme::SMALL_SIZE + 0.5);
         let galley = ui.painter().layout_no_wrap(text, font, p.text);
-        let size = vec2(galley.size().x + 30.0, 26.0);
+        // The chevron after the text says that the button opens a menu.
+        let size = vec2(galley.size().x + 30.0 + icons::SIZE_SMALL, 26.0);
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         if ui.is_rect_visible(rect) {
             let painter = ui.painter();
@@ -240,16 +242,21 @@ impl App {
             }
             painter.rect_stroke(rect, theme::RADIUS, egui::Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
             painter.circle_filled(pos2(rect.left() + 12.0, rect.center().y), 4.0, dot);
+            let chevron = egui::Rect::from_center_size(
+                pos2(rect.right() - 8.0 - icons::SIZE_SMALL / 2.0, rect.center().y),
+                egui::Vec2::splat(icons::SIZE_SMALL),
+            );
+            icons::paint(painter, chevron, Symbol::ChevronDown, p.weak);
             painter.galley(pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0), galley, p.text);
         }
         let resp = resp.on_hover_text(hint).on_hover_cursor(egui::CursorIcon::PointingHand);
         egui::Popup::menu(&resp).show(|ui| {
             ui.set_min_width(theme::MENU_MIN_WIDTH);
-            if ui.add_enabled(!running, egui::Button::new(s::START)).on_hover_text(s::START_HINT).clicked() {
+            if icons::button(ui, !running, Symbol::Play, s::START, false).on_hover_text(s::START_HINT).clicked() {
                 self.worker.send(Job::StartDaemon { config: self.config_arg.clone() });
                 ui.close();
             }
-            if ui.add_enabled(running, egui::Button::new(s::STOP)).on_hover_text(s::STOP_HINT).clicked() {
+            if icons::button(ui, running, Symbol::Square, s::STOP, false).on_hover_text(s::STOP_HINT).clicked() {
                 self.worker.send(Job::StopDaemon);
                 ui.close();
             }
@@ -335,18 +342,17 @@ impl App {
         }
         ui.add_space(theme::GAP_S);
         let (undo, redo) = self.doc.history();
-        if ui.add_enabled(redo, egui::Button::new(s::REDO).frame(false)).on_hover_text(s::REDO_HINT).clicked() {
+        if icons::icon_button(ui, redo, Symbol::Redo2, s::REDO_HINT, icons::SIZE, false).clicked() {
             self.doc.redo();
         }
-        if ui.add_enabled(undo, egui::Button::new(s::UNDO).frame(false)).on_hover_text(s::UNDO_HINT).clicked() {
+        if icons::icon_button(ui, undo, Symbol::Undo2, s::UNDO_HINT, icons::SIZE, false).clicked() {
             self.doc.undo();
         }
     }
 
     /// The ⋯ menu: the configuration file, the folders, importing settings, reloading and quitting.
     fn more_menu(&mut self, ui: &mut Ui) {
-        let resp = ui.add(egui::Button::new(RichText::new(s::MORE_MENU).size(theme::BODY_SIZE + 2.0)).frame(false));
-        let resp = resp.on_hover_text(s::MORE_MENU_HINT);
+        let resp = icons::icon_button(ui, true, Symbol::Ellipsis, s::MORE_MENU_HINT, icons::SIZE, false);
         egui::Popup::menu(&resp).show(|ui| {
             ui.set_min_width(theme::MENU_MIN_WIDTH + 40.0);
             let name = self
@@ -502,29 +508,13 @@ fn window_button(ui: &mut Ui, button: WindowButton, frame: FrameState) -> egui::
         };
         painter.rect_filled(rect, 0, fill);
         let fg = if close && (hovered || pressed) { Color32::WHITE } else { p.text };
-        let stroke = egui::Stroke::new(1.0_f32, fg);
-        let c = rect.center();
-        let h = 5.0;
-        match button {
-            WindowButton::Minimize => {
-                painter.hline((c.x - h)..=(c.x + h), c.y, stroke);
-            }
-            WindowButton::Maximize if frame.maximized => {
-                let back = egui::Rect::from_min_max(pos2(c.x - h + 2.0, c.y - h), pos2(c.x + h, c.y + h - 2.0));
-                let front = egui::Rect::from_min_max(pos2(c.x - h, c.y - h + 2.0), pos2(c.x + h - 2.0, c.y + h));
-                painter.rect_stroke(back, 1, stroke, egui::StrokeKind::Middle);
-                painter.rect_filled(front, 1, if fill == Color32::TRANSPARENT { p.bg } else { fill });
-                painter.rect_stroke(front, 1, stroke, egui::StrokeKind::Middle);
-            }
-            WindowButton::Maximize => {
-                let r = egui::Rect::from_center_size(c, vec2(2.0 * h, 2.0 * h));
-                painter.rect_stroke(r, 1, stroke, egui::StrokeKind::Middle);
-            }
-            WindowButton::Close => {
-                painter.line_segment([pos2(c.x - h, c.y - h), pos2(c.x + h, c.y + h)], stroke);
-                painter.line_segment([pos2(c.x - h, c.y + h), pos2(c.x + h, c.y - h)], stroke);
-            }
-        }
+        let symbol = match button {
+            WindowButton::Minimize => Symbol::Minus,
+            WindowButton::Maximize if frame.maximized => Symbol::Copy,
+            WindowButton::Maximize => Symbol::Square,
+            WindowButton::Close => Symbol::X,
+        };
+        icons::paint(painter, egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(icons::SIZE)), symbol, fg);
     }
     resp.on_hover_text(label)
 }

@@ -20,6 +20,7 @@ use crate::strings as s;
 use crate::value;
 
 use super::fx::{package_combo, params};
+use super::icons::{self, Symbol};
 use super::theme;
 use super::widgets::{self, Ctx};
 
@@ -471,7 +472,7 @@ fn preview(
         );
     }
     for problem in problems {
-        ui.label(RichText::new(format!("⚠ {problem}")).color(widgets::warning()));
+        icons::label(ui, Symbol::TriangleAlert, widgets::warning(), RichText::new(problem).color(widgets::warning()));
     }
 }
 
@@ -1097,7 +1098,7 @@ fn scene_row(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, names: &[
             ui.add(widgets::field(&mut editor.new_name).hint_text("new-scene").desired_width(120.0));
             let name = editor.new_name.trim().to_owned();
             let ok = valid_name(&name) && !names.contains(&name);
-            let resp = ui.add_enabled(ok, egui::Button::new(format!("{} scene", s::ADD)));
+            let resp = icons::button(ui, ok, Symbol::Plus, format!("{} scene", s::ADD), false);
             let resp = if valid_name(&name) || name.is_empty() {
                 resp
             } else {
@@ -1126,7 +1127,8 @@ fn scene_row(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, names: &[
         let default = ctx.value(&wp.key("default")).and_then(|v| v.as_str().map(str::to_owned));
         let enabled = ctx.value(&wp.key("enabled")).and_then(|v| v.as_bool()).unwrap_or(false);
         if default.as_deref() == Some(name.as_str()) && enabled {
-            ui.label(RichText::new("✔ This scene is the default wallpaper").color(widgets::ok()));
+            let text = RichText::new("This scene is the default wallpaper").color(widgets::ok());
+            icons::label(ui, Symbol::CircleCheck, widgets::ok(), text);
         } else if ui
             .add_enabled(!ctx.locked(&wp.key("default")), egui::Button::new("Use as the default wallpaper"))
             .on_hover_text("Sets [wallpaper] default to this scene and enables wallpapers. Save to apply.")

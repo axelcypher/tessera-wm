@@ -21,11 +21,13 @@ use crate::keypath::KeyPath;
 use crate::strings as s;
 use crate::validation::Severity;
 
+use super::icons::{self, Symbol};
 use super::pages::{Page, Sub};
 use super::theme;
 use super::widgets::{self, Action, Ctx};
 
-/// The small pictures of tiles: one glyph each, drawn in the secondary text colour.
+/// The small pictures of tiles: one line symbol each ([`Symbol`]), drawn in the secondary text
+/// colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Icon {
     Mouse,
@@ -64,7 +66,7 @@ pub(crate) enum Icon {
 }
 
 impl Icon {
-    /// Every icon (the glyph test checks that the fonts have them).
+    /// Every icon (the test checks that their symbols have valid path data).
     #[cfg(test)]
     pub(crate) const ALL: [Self; 33] = [
         Self::Mouse,
@@ -102,41 +104,42 @@ impl Icon {
         Self::Palette,
     ];
 
-    pub(crate) const fn glyph(self) -> &'static str {
+    /// The line symbol of the icon.
+    pub(crate) const fn symbol(self) -> Symbol {
         match self {
-            Self::Mouse => "🖱",
-            Self::Window => "🗖",
-            Self::Float => "🗐",
-            Self::Move => "↔",
-            Self::Layout => "⊞",
-            Self::Gaps => "⬌",
-            Self::Cycle => "🔁",
-            Self::Scroll => "📜",
-            Self::Note => "📒",
-            Self::Monitor => "🖵",
-            Self::Keyboard => "⌨",
-            Self::Rules => "📋",
-            Self::Border => "🔲",
-            Self::Transparency => "◑",
-            Self::Animation => "🎞",
-            Self::Stack => "📚",
-            Self::Bar => "☰",
-            Self::Image => "🖼",
-            Self::Scene => "🌄",
-            Self::Widget => "🔳",
-            Self::Speed => "⏱",
-            Self::Desktop => "📁",
-            Self::Light => "💡",
-            Self::Device => "🔌",
-            Self::Power => "⚡",
-            Self::Startup => "🚀",
-            Self::Log => "📄",
-            Self::Session => "💾",
-            Self::Bell => "🔔",
-            Self::Gear => "⚙",
-            Self::Lock => "🔒",
-            Self::More => "…",
-            Self::Palette => "🎨",
+            Self::Mouse => Symbol::MousePointer,
+            Self::Window => Symbol::AppWindow,
+            Self::Float => Symbol::PictureInPicture2,
+            Self::Move => Symbol::Move,
+            Self::Layout => Symbol::LayoutGrid,
+            Self::Gaps => Symbol::Columns2,
+            Self::Cycle => Symbol::Repeat,
+            Self::Scroll => Symbol::GalleryHorizontal,
+            Self::Note => Symbol::StickyNote,
+            Self::Monitor => Symbol::Monitor,
+            Self::Keyboard => Symbol::Keyboard,
+            Self::Rules => Symbol::ListChecks,
+            Self::Border => Symbol::SquareDashed,
+            Self::Transparency => Symbol::Blend,
+            Self::Animation => Symbol::Film,
+            Self::Stack => Symbol::Layers,
+            Self::Bar => Symbol::PanelTop,
+            Self::Image => Symbol::Image,
+            Self::Scene => Symbol::Mountain,
+            Self::Widget => Symbol::LayoutDashboard,
+            Self::Speed => Symbol::Gauge,
+            Self::Desktop => Symbol::Folder,
+            Self::Light => Symbol::Lightbulb,
+            Self::Device => Symbol::Plug,
+            Self::Power => Symbol::Power,
+            Self::Startup => Symbol::LogIn,
+            Self::Log => Symbol::FileText,
+            Self::Session => Symbol::Save,
+            Self::Bell => Symbol::Bell,
+            Self::Gear => Symbol::Settings,
+            Self::Lock => Symbol::Lock,
+            Self::More => Symbol::Ellipsis,
+            Self::Palette => Symbol::Palette,
         }
     }
 }
@@ -250,17 +253,25 @@ fn breadcrumb(ui: &mut Ui, ctx: &mut Ctx<'_>, page: Page) {
     let area = page.area();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = theme::GAP_S;
+        if icons::icon_button(ui, true, Symbol::ArrowLeft, s::BACK_HINT, icons::SIZE_SMALL, false).clicked() {
+            ctx.state.sub = None;
+        }
         if crumb(ui, area.title()).clicked()
             && let Some(first) = area.pages().first()
         {
             ctx.act(Action::Open(*first, None));
         }
-        ui.label(RichText::new(s::CRUMB_SEPARATOR).size(theme::SMALL_SIZE).color(theme::palette().weak));
+        crumb_separator(ui);
         if crumb(ui, page.title()).on_hover_text(s::BACK_HINT).clicked() {
             ctx.state.sub = None;
         }
-        ui.label(RichText::new(s::CRUMB_SEPARATOR).size(theme::SMALL_SIZE).color(theme::palette().weak));
+        crumb_separator(ui);
     });
+}
+
+/// The chevron between the parts of the breadcrumb.
+fn crumb_separator(ui: &mut Ui) {
+    icons::show(ui, Symbol::ChevronRight, icons::SIZE_SMALL, theme::palette().weak);
 }
 
 /// One part of the breadcrumb: secondary text, underlined under the pointer.
@@ -561,13 +572,8 @@ fn tile(
             vec2(theme::TILE_ICON, theme::TILE_ICON),
         );
         painter.rect_filled(icon_rect, theme::RADIUS, p.bg);
-        painter.text(
-            icon_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            icon.glyph(),
-            egui::FontId::proportional(theme::TILE_ICON_SIZE),
-            p.weak,
-        );
+        let symbol_rect = egui::Rect::from_center_size(icon_rect.center(), Vec2::splat(theme::TILE_ICON_SIZE));
+        icons::paint(painter, symbol_rect, icon.symbol(), p.weak);
         let text_left = icon_rect.right() + theme::TILE_PADDING.x;
         let mut right = rect.right() - theme::TILE_PADDING.x;
         let opens = switch.is_none_or(|s| s.opens);
@@ -581,11 +587,14 @@ fn tile(
         }
         if let Some((severity, n)) = marker {
             let color = widgets::severity_color(severity);
-            let sign = if severity == Severity::Error { "⛔" } else { "⚠" };
-            let galley =
-                painter.layout_no_wrap(format!("{sign} {n}"), egui::FontId::proportional(theme::SMALL_SIZE), color);
+            let galley = painter.layout_no_wrap(n.to_string(), egui::FontId::proportional(theme::SMALL_SIZE), color);
             let pos = pos2(right - galley.size().x, rect.center().y - galley.size().y / 2.0);
-            right = pos.x - theme::GAP_L;
+            let sign = egui::Rect::from_center_size(
+                pos2(pos.x - theme::GAP_XS - icons::SIZE_SMALL / 2.0, rect.center().y),
+                Vec2::splat(icons::SIZE_SMALL),
+            );
+            icons::paint(painter, sign, icons::severity_symbol(severity), color);
+            right = sign.left() - theme::GAP_L;
             painter.galley(pos, galley, color);
         }
         let text_width = (right - text_left).max(40.0);
@@ -637,13 +646,8 @@ fn summary_job(parts: &[Part], width: f32) -> egui::text::LayoutJob {
 
 /// A chevron that points right (the tile opens a subpage).
 fn paint_chevron_right(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
-    let h = theme::CHEVRON_WIDTH / 2.0;
-    let points = vec![
-        pos2(center.x - h / 2.0, center.y - h),
-        pos2(center.x + h / 2.0, center.y),
-        pos2(center.x - h / 2.0, center.y + h),
-    ];
-    painter.add(egui::epaint::PathShape::line(points, egui::Stroke::new(1.5_f32, color)));
+    let rect = egui::Rect::from_center_size(center, Vec2::splat(icons::SIZE));
+    icons::paint(painter, rect, Symbol::ChevronRight, color);
 }
 
 /// A switch for an on/off value; the response is changed when it was switched.
@@ -780,13 +784,26 @@ pub(crate) fn card<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
 /// A link: underlined, in the link colour, with an arrow after it. Returns its response.
 pub(crate) fn link(ui: &mut Ui, text: &str) -> egui::Response {
     let p = theme::palette();
-    let label = format!("{text} {}", s::LINK_ARROW);
-    let resp = ui
-        .add(egui::Label::new(RichText::new(label).color(p.link).underline()).sense(Sense::click()).selectable(false));
-    if resp.hovered() {
-        ui.painter().hline(resp.rect.x_range(), resp.rect.bottom() - 1.0, egui::Stroke::new(1.0_f32, p.text));
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+        let label =
+            egui::Label::new(RichText::new(text).color(p.link).underline()).sense(Sense::click()).selectable(false);
+        let text_resp = ui.add(label);
+        // The arrow after the text belongs to the link.
+        let (arrow_rect, arrow) = ui.allocate_exact_size(Vec2::splat(icons::SIZE_SMALL), Sense::click());
+        let resp = text_resp.union(arrow);
+        let hovered = resp.hovered();
+        if hovered {
+            let r = text_resp.rect;
+            ui.painter().hline(r.x_range(), r.bottom() - 1.0, egui::Stroke::new(1.0_f32, p.text));
+        }
+        if ui.is_rect_visible(arrow_rect) {
+            icons::paint(ui.painter(), arrow_rect, Symbol::ArrowRight, if hovered { p.text } else { p.link });
+        }
+        resp
+    })
+    .inner
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The tile "More options" at the end of a page: opens the subpage with the rarely changed
@@ -851,20 +868,17 @@ mod tests {
         }
     }
 
-    /// Every icon is in the fonts the window has without the Windows fonts (the built-in ones),
-    /// so that no tile shows an empty box.
+    /// Every icon has a symbol whose path data is valid: it parses and stays inside the 24-unit
+    /// grid, so that no tile shows an empty or broken picture.
     #[test]
-    fn icons_are_in_the_fonts() {
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-        let _ = ctx.run(egui::RawInput::default(), |_| {});
-        let font = egui::FontId::proportional(theme::TILE_ICON_SIZE);
-        let missing: Vec<&str> = Icon::ALL
-            .iter()
-            .map(|i| i.glyph())
-            .filter(|g| !ctx.fonts_mut(|f| g.chars().all(|c| f.has_glyph(&font, c))))
-            .collect();
-        assert!(missing.is_empty(), "missing glyphs: {missing:?}");
+    fn icons_have_valid_paths() {
+        for icon in Icon::ALL {
+            let strokes = icons::strokes(icon.symbol()).unwrap_or_else(|e| panic!("{icon:?}: {e}"));
+            assert!(!strokes.is_empty(), "{icon:?} draws something");
+            for p in strokes.iter().flat_map(|s| &s.points) {
+                assert!((0.0..=24.0).contains(&p.x) && (0.0..=24.0).contains(&p.y), "{icon:?}: {p:?}");
+            }
+        }
     }
 
     #[test]

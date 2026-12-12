@@ -17,6 +17,7 @@ mod device_layout;
 mod fx;
 mod generic;
 mod hotkeys_page;
+mod icons;
 mod import;
 mod kit;
 mod monitor_list;
@@ -225,14 +226,17 @@ const COMMUNITY_WAIT: Duration = Duration::from_secs(150);
 pub(crate) fn status_badge(ui: &mut Ui, live: &Live) {
     match &live.status {
         Some(DaemonStatus::Running { version }) => {
-            ui.label(RichText::new(format!("⏺ {}: {version}", s::DAEMON_RUNNING)).color(widgets::ok()));
+            let text = RichText::new(format!("{}: {version}", s::DAEMON_RUNNING)).color(widgets::ok());
+            icons::label(ui, icons::Symbol::CircleCheck, widgets::ok(), text);
         }
         Some(DaemonStatus::NotRunning) => {
             let namespace = crate::backend::ipc::namespace_note();
-            ui.label(RichText::new(format!("○ {}{namespace}", s::DAEMON_NOT_RUNNING)).weak());
+            let text = RichText::new(format!("{}{namespace}", s::DAEMON_NOT_RUNNING)).weak();
+            icons::label(ui, icons::Symbol::Circle, ui.visuals().weak_text_color(), text);
         }
         Some(DaemonStatus::Unreachable(e)) => {
-            ui.label(RichText::new(format!("⚠ {}", s::DAEMON_UNREACHABLE)).color(widgets::warning())).on_hover_text(e);
+            let text = RichText::new(s::DAEMON_UNREACHABLE).color(widgets::warning());
+            icons::label(ui, icons::Symbol::TriangleAlert, widgets::warning(), text).on_hover_text(e);
         }
         Some(DaemonStatus::Unknown) | None => {
             ui.label(RichText::new(s::DAEMON_UNKNOWN).weak());
@@ -892,12 +896,8 @@ impl App {
                 let problems: Vec<crate::validation::Problem> = self.doc.problems().all().to_vec();
                 for p in problems {
                     ui.horizontal(|ui| {
-                        let (icon, color) = if p.severity == Severity::Error {
-                            ("⛔", widgets::error())
-                        } else {
-                            ("⚠", widgets::warning())
-                        };
-                        ui.label(RichText::new(icon).color(color));
+                        let color = widgets::severity_color(p.severity);
+                        icons::show(ui, icons::severity_symbol(p.severity), icons::SIZE_SMALL, color);
                         let target = if p.path.is_root() { "tessera.toml".to_owned() } else { p.path.to_string() };
                         if ui.link(RichText::new(target).monospace()).clicked() {
                             self.jump(Page::for_path(&p.path), Some(p.path.clone()));
@@ -929,18 +929,20 @@ impl App {
                 ui.set_max_width(width);
                 for (i, n) in self.notices.iter().enumerate() {
                     let (icon, color) = match n.kind {
-                        NoticeKind::Info => ("ℹ", theme::palette().info),
-                        NoticeKind::Success => ("✔", widgets::ok()),
-                        NoticeKind::Warning => ("⚠", widgets::warning()),
-                        NoticeKind::Error => ("⛔", widgets::error()),
+                        NoticeKind::Info => (icons::Symbol::Info, theme::palette().info),
+                        NoticeKind::Success => (icons::Symbol::CircleCheck, widgets::ok()),
+                        NoticeKind::Warning => (icons::Symbol::TriangleAlert, widgets::warning()),
+                        NoticeKind::Error => (icons::Symbol::OctagonX, widgets::error()),
                     };
                     let frame = egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.0_f32, color));
                     let resp = frame
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(icon).color(color));
+                                icons::show(ui, icon, icons::SIZE, color);
                                 ui.add(egui::Label::new(&n.text).wrap());
-                                if ui.small_button("✖").on_hover_text("Close").clicked() {
+                                if icons::icon_button(ui, true, icons::Symbol::X, "Close", icons::SIZE_SMALL, true)
+                                    .clicked()
+                                {
                                     dismiss = Some(i);
                                 }
                             });
@@ -954,7 +956,8 @@ impl App {
                 if let Some(disk) = self.external.clone() {
                     let frame = egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.0_f32, widgets::warning()));
                     frame.show(ui, |ui| {
-                        ui.label(RichText::new(format!("⚠ {}", s::EXTERNAL_CHANGE)).color(widgets::warning()));
+                        let text = RichText::new(s::EXTERNAL_CHANGE).color(widgets::warning());
+                        icons::label(ui, icons::Symbol::TriangleAlert, widgets::warning(), text);
                         ui.horizontal_wrapped(|ui| {
                             // Not while a save is in flight: it decides which version is on disk.
                             let idle = !self.saving;

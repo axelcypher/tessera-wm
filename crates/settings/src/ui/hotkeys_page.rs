@@ -21,6 +21,7 @@ use crate::strings as s;
 use crate::value;
 
 use super::generic;
+use super::icons::{self, Symbol};
 use super::kit;
 use super::pages::{Page, Sub, SubDef};
 use super::theme;
@@ -40,14 +41,14 @@ const ENABLED_OFF: &str = "Off: the key combinations reach other programs";
 const BINDINGS_TITLE: &str = "Key bindings";
 const BINDINGS_INTRO: &str = "Key combinations that run the same commands in every application.";
 const NEW_BINDING_SECTION: &str = "New binding";
-const RECORD_INTRO: &str = "Type a key combination or record it with ⏺. Combinations that Tessera or another \
+const RECORD_INTRO: &str = "Type a key combination or record it with the record button (the dot in a ring). Combinations that Tessera or another \
                             program already uses cannot be recorded while it runs (Windows delivers them to that \
                             program); type them instead.";
 const BINDINGS_SECTION: &str = "Bindings";
 const APPS_TITLE: &str = "Application-specific bindings";
 const APPS_INTRO: &str = "Bindings that run other commands in some applications, or leave the key to them.";
 const NO_APP_BINDINGS: &str =
-    "No binding differs per application yet. Choose it in the ⋯ menu of a binding on the Key bindings page.";
+    "No binding differs per application yet. Choose it in the menu (three dots) of a binding on the Key bindings page.";
 const MODES_TITLE: &str = "Binding modes";
 const MODES_INTRO: &str = "Modal sets of bindings (like i3/sway modes), e.g. a resize mode entered with alt+r.";
 const MODE_INTRO: &str = "Bindings that apply while the mode is on, and the keys that enter and leave it.";
@@ -374,10 +375,10 @@ fn key_field(
     resp
 }
 
-/// ⏺: records the key combination for `target`.
+/// The record button (a dot in a ring): records the key combination for `target`.
 fn record_button(ui: &mut Ui, ctx: &mut Ctx<'_>, target: CaptureTarget, current: &str) {
     let recording = ctx.state.capture.as_ref().is_some_and(|c| c.target == target);
-    if ui.selectable_label(recording, "⏺").on_hover_text(s::RECORD_HINT).clicked() {
+    if icons::icon_toggle(ui, recording, Symbol::CircleDot, s::RECORD_HINT).clicked() {
         ctx.state.capture = if recording { None } else { Some(Capture { target, win: hotkeys::has_win(current) }) };
     }
 }
@@ -493,7 +494,9 @@ fn new_binding_row(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath) {
                 command = command.text_color(widgets::error());
             }
             let command = ui.add(command);
-            if ui.small_button(s::CHOOSE_COMMAND).on_hover_text(s::CHOOSE_COMMAND_HINT).clicked() {
+            if icons::icon_button(ui, true, Symbol::ChevronDown, s::CHOOSE_COMMAND_HINT, icons::SIZE_SMALL, true)
+                .clicked()
+            {
                 ctx.state.palette = Some(PaletteTarget::NewBinding(table.clone()));
                 ctx.state.palette_query.clear();
             }
@@ -656,7 +659,8 @@ fn bindings(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath, show: Show) {
                 let nested: Vec<String> =
                     ctx.doc.problems().under(&kp).filter(|p| p.path != kp).map(|p| p.message.clone()).collect();
                 if !nested.is_empty() {
-                    ui.label(RichText::new("⛔").color(widgets::error())).on_hover_text(nested.join("\n"));
+                    icons::show(ui, Symbol::OctagonX, icons::SIZE_SMALL, widgets::error())
+                        .on_hover_text(nested.join("\n"));
                 }
             });
             ui.add_enabled_ui(whole, |ui| {
@@ -768,7 +772,7 @@ fn new_app_row(ui: &mut Ui, ctx: &mut Ctx<'_>, apps_path: &KeyPath, apps: &[(Str
         } else {
             None
         };
-        let button = ui.add_enabled(reason.is_none(), egui::Button::new(s::ADD).small());
+        let button = icons::button(ui, reason.is_none(), Symbol::Plus, s::ADD, true);
         if button.on_disabled_hover_text(reason.unwrap_or_default()).clicked() {
             ctx.set(&apps_path.key(name), Value::String("pass".into()));
             ctx.state.new_keys.remove(apps_path);
@@ -900,7 +904,7 @@ fn mode_settings(ui: &mut Ui, ctx: &mut Ctx<'_>, mp: &KeyPath) {
                         }
                     });
                 }
-                if ui.small_button(s::ADD).clicked() {
+                if icons::button(ui, true, Symbol::Plus, s::ADD, true).clicked() {
                     ctx.insert(&mp.key("exit"), len, Value::String("escape".into()));
                 }
             });

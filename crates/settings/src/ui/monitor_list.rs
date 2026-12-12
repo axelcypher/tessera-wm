@@ -6,11 +6,11 @@
 //!
 //! The editor offers *every monitor*, *the primary monitor* or *these monitors*: a check box per
 //! monitor Tessera knows ([`Source::Monitors`]), the other entries of the file with a button that
-//! removes them, and **➕ Add** for the primary monitor, a model name or a typed entry
+//! removes them, and **Add** (with a plus) for the primary monitor, a model name or a typed entry
 //! ([`parse`]). Switching an entry keeps all others; switching to every or the primary monitor
 //! keeps the list until the user empties it (it comes back with *these monitors*, P6v9-N5).
 
-use eframe::egui::{self, Ui};
+use eframe::egui::Ui;
 use toml::Value;
 
 use crate::choices::{self, Source};
@@ -19,6 +19,7 @@ use crate::schema::Node;
 use crate::strings as s;
 use crate::value;
 
+use super::icons::{self, Symbol};
 use super::widgets::{self, Ctx};
 
 /// How a monitor list is written.
@@ -221,7 +222,7 @@ fn these(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, form: Form, list: &[Val
         ui.horizontal(|ui| {
             ui.label(entry_text(v));
             widgets::problem_icon(ui, ctx, &path.index(i));
-            if ui.small_button("✖").on_hover_text("Remove it from the list").clicked() {
+            if icons::icon_button(ui, true, Symbol::X, "Remove it from the list", icons::SIZE_SMALL, true).clicked() {
                 store(ctx, list.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, v)| v.clone()).collect());
             }
         });
@@ -259,7 +260,7 @@ fn these(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, form: Form, list: &[Val
             ui.add(widgets::field(text).hint_text("index or name").desired_width(140.0));
             let entry = parse(text);
             let known = entry.as_ref().is_some_and(|e| list.iter().any(|v| same_monitor(v, e)));
-            if ui.add_enabled(entry.is_some() && !known, egui::Button::new(s::ADD).small()).clicked()
+            if icons::button(ui, entry.is_some() && !known, Symbol::Plus, s::ADD, true).clicked()
                 && let Some(e) = entry
             {
                 store(ctx, toggled(list, &e));

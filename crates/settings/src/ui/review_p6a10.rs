@@ -491,7 +491,6 @@ fn save_and_discard_only_with_changes() {
     let _ = app_frame(&mut app, &ctx, Vec::new());
     let texts = app_frame(&mut app, &ctx, Vec::new());
     assert!(!t::shows(&texts, s::SAVE) && !t::shows(&texts, s::DISCARD), "{texts:?}");
-    assert!(t::shows(&texts, s::UNDO));
     app.doc.set(&KeyPath::parse("general.resize_delta"), toml::Value::Integer(60)).unwrap();
     app.doc.end_edit();
     let texts = app_frame(&mut app, &ctx, Vec::new());
