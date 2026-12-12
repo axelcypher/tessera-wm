@@ -7,6 +7,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-12
+
+### Changed
+
+- The app icon (window, taskbar, tray, `tessera.exe`, Stream Deck plugin) is now the symbol as
+  white lines on a transparent background, without the dark tile, with the same margin as in all
+  Latinum apps. The paused tray icon is grey lines on transparent.
+- The release notes, on GitHub and in the update dialog, are the release's section of this
+  changelog instead of a generated list of pull requests.
+
+### Fixed
+
+- Settings window: the title bar icon is no longer cut off and keeps 16 px from the window edge,
+  in line with the page content.
+
 ## [0.7.0] - 2026-12-12
 
 ### Added
