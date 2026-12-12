@@ -295,6 +295,23 @@ Lists the policy adds entries to (`[policy] append`, e.g. mandatory rules) show 
 below your own as "added by your administrator"; they are read-only and are never written to
 your file.
 
+### Symbols
+
+The symbols of the window (tiles, title bar, buttons, signs before messages) are line symbols in
+the style of [Lucide](https://lucide.dev): drawn on a 24 × 24 grid with a stroke of 1.75, round
+ends and corners, at 16 points (tiles, title bar, buttons) or 14 points (small buttons, signs next
+to text), in the colour of the text around them. They are vector shapes drawn by the window
+itself (`crates/settings/src/ui/icons.rs`: the path data of the Lucide SVG files and a small
+parser), so they stay sharp at every scaling and need no font with emoji. The shapes are
+Lucide's, under the ISC license ([`crates/settings/LICENSE-LUCIDE`](../crates/settings/LICENSE-LUCIDE),
+also in `THIRD-PARTY-NOTICES.html`). Only the settings window uses them; the bar keeps its icon
+fonts (`bar.icon_font_family`).
+
+This document writes the symbols as characters: **⋯** is the menu button with three dots,
+**➕** the plus of *Add* buttons, ▾ and ⏷ the arrow down that opens a list, ✖ close or remove,
+ⓘ information, ⚠ and ⛔ a warning and an error, ⏺ the record button and → the arrow of a link.
+The marks 🔒 (locked) and 🏢 (admin default) and the coloured dots of a status are drawn as text.
+
 ## Pages
 
 | Page | What it edits |

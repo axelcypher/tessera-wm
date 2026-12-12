@@ -15,6 +15,7 @@ use crate::schema::{Kind, Node};
 use crate::strings::{self as s, humanize};
 use crate::value;
 
+use super::icons::{self, Symbol};
 use super::widgets::{self, Ctx};
 
 /// Whether a node is rendered as one grid row.
@@ -691,7 +692,7 @@ fn list_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, items: Node<'_>) 
                 }
             }
             None => {
-                if ui.small_button(s::ADD).clicked() {
+                if icons::button(ui, true, Symbol::Plus, s::ADD, true).clicked() {
                     let v = items.default_value().unwrap_or_else(|| Value::String(String::new()));
                     ctx.insert(path, len, v);
                 }
@@ -718,7 +719,7 @@ pub(crate) fn unchosen_values(ctx: &Ctx<'_>, path: &KeyPath, items: Node<'_>) ->
 }
 
 /// Commands of a binding or click action: one command field per command. With `add_inline`, a
-/// single command has a ➕ button that adds another one (rows with a "⋯" menu offer it there).
+/// single command has a plus button that adds another one (rows with a "more" menu offer it there).
 pub(crate) fn actions_editor(
     ui: &mut Ui,
     ctx: &mut Ctx<'_>,
@@ -732,7 +733,9 @@ pub(crate) fn actions_editor(
             let text = commands.first().cloned().unwrap_or_default();
             ui.horizontal(|ui| {
                 widgets::edit_command(ui, ctx, path, &text, 260.0);
-                if add_inline && ui.small_button("➕").on_hover_text(s::ADD_COMMAND).clicked() {
+                if add_inline
+                    && icons::icon_button(ui, true, Symbol::Plus, s::ADD_COMMAND, icons::SIZE_SMALL, true).clicked()
+                {
                     // A placeholder the user replaces (it is valid, so nothing turns red).
                     ctx.set(path, crate::hotkeys::actions_value(&[text.clone(), "retile".into()]));
                 }
@@ -754,7 +757,7 @@ pub(crate) fn actions_editor(
                 }
             });
         }
-        if ui.small_button(s::ADD).on_hover_text(s::ADD_COMMAND).clicked() {
+        if icons::button(ui, true, Symbol::Plus, s::ADD, true).on_hover_text(s::ADD_COMMAND).clicked() {
             ctx.insert(path, len, Value::String("retile".into()));
         }
     });
@@ -771,7 +774,7 @@ fn compound(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, node: Node<'_>) {
         Kind::Optional(inner) if ctx.value(path).is_none() => {
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(!ctx.locked(path), |ui| {
-                    let resp = ui.button(format!("➕ {title}"));
+                    let resp = icons::button(ui, true, Symbol::Plus, title.as_str(), false);
                     let resp = match &description {
                         Some(d) => resp.on_hover_text(d),
                         None => resp,
@@ -913,7 +916,7 @@ pub(crate) fn object_list(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, items:
         }
     }
     ui.add_enabled_ui(!locked, |ui| {
-        if ui.button(s::ADD).clicked() {
+        if icons::button(ui, true, Symbol::Plus, s::ADD, false).clicked() {
             let v = items.default_value().unwrap_or_else(|| Value::Table(toml::Table::new()));
             ctx.insert(path, len, v);
         }
@@ -988,7 +991,7 @@ fn map_entries(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, extra: Node<'_>, 
         let name = name.trim().to_owned();
         // Also an existing key combination in another spelling (binding tables).
         let exists = entries.contains(&name) || (!name.is_empty() && ctx.value(&path.key(name.clone())).is_some());
-        if ui.add_enabled(!name.is_empty() && !exists, egui::Button::new(s::ADD)).clicked() {
+        if icons::button(ui, !name.is_empty() && !exists, Symbol::Plus, s::ADD, false).clicked() {
             let v = extra.default_value().unwrap_or_else(|| Value::Table(toml::Table::new()));
             ctx.set(&path.key(name), v);
             ctx.state.new_keys.remove(path);

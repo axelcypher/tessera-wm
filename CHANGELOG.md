@@ -136,6 +136,11 @@ such as `-rc.1`.
 
 ### Changed
 
+* The settings window draws its symbols as line symbols in the style of Lucide (stroke 1.75,
+  16 and 14 points) instead of emoji and Unicode signs: the tiles, the title bar (search, status,
+  undo and redo, the menu, the window buttons), the breadcrumb, the arrows of tiles and links, the
+  *Add*, *Refresh*, menu, record and close buttons and the signs of information, warnings, errors
+  and success. The bar keeps its icon fonts.
 * The tray (tooltip, menu and update dialog), `--version` of the programs, `tesserac ping` and
   `tesserac update status`, and the title bar, status badge and Updates page of the settings app
   name the build number of a numbered build, e.g. `Tessera 0.6.0 (build 25)`: test builds of one

@@ -18,6 +18,7 @@ use crate::validation::Severity;
 use crate::value;
 use crate::worker::Job;
 
+use super::icons::{self, Symbol};
 use super::theme;
 
 /// Colour of errors in the theme of the frame ([`super::theme::palette`]).
@@ -503,11 +504,11 @@ pub(crate) fn marked(text: RichText, worst: Option<Severity>) -> RichText {
     }
 }
 
-/// ⓘ with `note` as its tooltip: where the values of a choice come from, or why there are none.
+/// An info sign with `note` as its tooltip: where the values of a choice come from, or why there are none.
 /// Nothing without a note.
 pub(crate) fn note_icon(ui: &mut Ui, note: Option<&str>) {
     if let Some(n) = note {
-        ui.label(RichText::new("ⓘ").weak()).on_hover_text(n);
+        icons::show(ui, Symbol::Info, icons::SIZE_SMALL, ui.visuals().weak_text_color()).on_hover_text(n);
     }
 }
 
@@ -519,8 +520,8 @@ pub(crate) fn problem_icon(ui: &mut Ui, ctx: &Ctx<'_>, path: &KeyPath) {
     }
     let worst = ctx.doc.problems().at(path).map(|p| p.severity).max();
     let worst = worst.unwrap_or(Severity::Warning);
-    let icon = if worst == Severity::Error { "⛔" } else { "⚠" };
-    ui.label(RichText::new(icon).color(severity_color(worst))).on_hover_text(problems.join("\n"));
+    icons::show(ui, icons::severity_symbol(worst), icons::SIZE_SMALL, severity_color(worst))
+        .on_hover_text(problems.join("\n"));
 }
 
 /// One labelled row of a [`egui::Grid`] with three columns.
@@ -1337,7 +1338,7 @@ pub(crate) fn buffered_text(
     }
     if resp.has_focus() {
         if let Err(e) = &parsed {
-            ui.label(RichText::new("⚠").color(warning())).on_hover_text(e);
+            icons::show(ui, Symbol::TriangleAlert, icons::SIZE_SMALL, warning()).on_hover_text(e);
         }
         ctx.state.buffers.insert(path.clone(), text);
     } else {
@@ -1371,7 +1372,7 @@ pub(crate) fn edit_command(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, curre
     if resp.lost_focus() {
         ctx.doc.end_edit();
     }
-    if ui.small_button(s::CHOOSE_COMMAND).on_hover_text(s::CHOOSE_COMMAND_HINT).clicked() {
+    if icons::icon_button(ui, true, Symbol::ChevronDown, s::CHOOSE_COMMAND_HINT, icons::SIZE_SMALL, true).clicked() {
         ctx.state.palette = Some(PaletteTarget::Value(path.clone()));
         ctx.state.palette_query.clear();
     }
@@ -1394,8 +1395,8 @@ pub(crate) fn suggestions(ui: &mut Ui, id: impl std::hash::Hash, choices: &crate
     }
     let mut picked = None;
     ui.push_id(id, |ui| {
-        let button = egui::Button::new(RichText::new("▾").monospace()).small();
-        let (resp, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+        let hint = choices.note.as_deref().unwrap_or(s::SUGGESTIONS_HINT);
+        let _ = icons::menu_button(ui, Symbol::ChevronDown, None, hint, true, |ui| {
             ui.set_min_width(theme::MENU_MIN_WIDTH);
             for c in &choices.items {
                 let resp = ui.button(&c.label);
@@ -1409,12 +1410,11 @@ pub(crate) fn suggestions(ui: &mut Ui, id: impl std::hash::Hash, choices: &crate
                 }
             }
         });
-        resp.on_hover_text(choices.note.as_deref().unwrap_or(s::SUGGESTIONS_HINT));
     });
     picked
 }
 
-/// One labelled action of a "⋯" menu.
+/// One labelled action of a "more" menu ([`menu`]: three dots).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MenuItem<A> {
     pub action: A,
@@ -1450,15 +1450,13 @@ impl<A> MenuItem<A> {
     }
 }
 
-/// The "⋯" button of a row or list element with its menu of labelled actions; returns the chosen
+/// The "more" button (three dots) of a row or list element with its menu of labelled actions; returns the chosen
 /// action. Nothing is shown without items.
 pub(crate) fn menu<A: Clone>(ui: &mut Ui, items: &[MenuItem<A>]) -> Option<A> {
     if items.is_empty() {
         return None;
     }
-    // The default proportional font has no "⋯"; the monospace one has.
-    let button = egui::Button::new(RichText::new(s::ROW_MENU).monospace().strong()).small();
-    let (resp, inner) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+    let (_, inner) = icons::menu_button(ui, Symbol::Ellipsis, None, s::ROW_MENU_HINT, true, |ui| {
         ui.set_min_width(theme::MENU_MIN_WIDTH);
         let mut chosen = None;
         for item in items {
@@ -1478,7 +1476,6 @@ pub(crate) fn menu<A: Clone>(ui: &mut Ui, items: &[MenuItem<A>]) -> Option<A> {
         }
         chosen
     });
-    resp.on_hover_text(s::ROW_MENU_HINT);
     inner.and_then(|i| i.inner)
 }
 

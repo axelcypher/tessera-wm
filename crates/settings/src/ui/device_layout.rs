@@ -29,6 +29,7 @@ use crate::keypath::KeyPath;
 use crate::worker::Job;
 
 use super::generic;
+use super::icons::{self, Symbol};
 use super::kit;
 use super::rgb_status;
 use super::theme;
@@ -346,13 +347,19 @@ fn body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
     }
 }
 
+/// The grip in front of a device that can be dragged onto the canvas.
+fn drag_handle(ui: &mut Ui) {
+    icons::show(ui, Symbol::GripVertical, icons::SIZE_SMALL, ui.visuals().weak_text_color());
+}
+
 fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched: Option<&Fetched>) {
     ui.horizontal_wrapped(|ui| {
         if ui.button("Fit").on_hover_text("Show all monitors and devices").clicked() {
             ed.fit = true;
         }
         let zoom = ed.view.map_or(0.0, |v| v.scale * 100.0);
-        if ui.small_button("−").on_hover_text("Zoom out (or Ctrl + mouse wheel over the canvas)").clicked()
+        let zoom_out = "Zoom out (or Ctrl + mouse wheel over the canvas)";
+        if icons::icon_button(ui, true, Symbol::Minus, zoom_out, icons::SIZE_SMALL, true).clicked()
             && let Some(v) = ed.view.as_mut()
         {
             v.scale = (v.scale / 1.25).max(layout::MIN_SCALE);
@@ -360,7 +367,8 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
         }
         ui.label(RichText::new(format!("{zoom:.0} %")).weak())
             .on_hover_text("Points on the screen per 100 desktop pixels");
-        if ui.small_button("+").on_hover_text("Zoom in (or Ctrl + mouse wheel over the canvas)").clicked()
+        let zoom_in = "Zoom in (or Ctrl + mouse wheel over the canvas)";
+        if icons::icon_button(ui, true, Symbol::Plus, zoom_in, icons::SIZE_SMALL, true).clicked()
             && let Some(v) = ed.view.as_mut()
         {
             v.scale = (v.scale * 1.25).min(layout::MAX_SCALE);
@@ -381,8 +389,7 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
             "Show each LED in the colour the running FX service gives it (asked for once a second while this \
              window has the focus).",
         );
-        if ui
-            .small_button(crate::strings::REFRESH)
+        if icons::button(ui, true, Symbol::RefreshCw, crate::strings::REFRESH, true)
             .on_hover_text("Ask the FX service and the window manager again (colours, devices and monitors)")
             .clicked()
         {
@@ -402,7 +409,8 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
             resp.on_hover_text(e);
         }
         if scene.monitors.is_empty() {
-            ui.label(RichText::new("⚠ no monitors known yet").color(widgets::warning()));
+            let text = RichText::new("no monitors known yet").color(widgets::warning());
+            icons::label(ui, Symbol::TriangleAlert, widgets::warning(), text);
         }
     });
 }
@@ -452,7 +460,11 @@ fn device_list(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scen
                 let id = egui::Id::new(("device-layout-drag", item.index));
                 let label = |ui: &mut Ui| {
                     let selected = ed.selected == Some(item.index);
-                    ui.selectable_label(selected, format!("⠿ {}", item.device.name))
+                    ui.horizontal(|ui| {
+                        drag_handle(ui);
+                        ui.selectable_label(selected, &item.device.name)
+                    })
+                    .inner
                 };
                 let resp = if editable {
                     ui.dnd_drag_source(id, Payload::Device(item.index, item.table.clone()), label).response
@@ -481,9 +493,17 @@ fn device_list(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scen
                 let id = egui::Id::new(("device-layout-found", k, &device.name));
                 let payload = Payload::Found { name: device.name.clone(), backend: device.backend };
                 let resp = if scene.locked {
-                    ui.label(format!("⠿ {}", device.name))
+                    ui.horizontal(|ui| {
+                        drag_handle(ui);
+                        ui.label(&device.name)
+                    })
+                    .inner
                 } else {
-                    ui.dnd_drag_source(id, payload, |ui| ui.label(format!("⠿ {}", device.name))).response
+                    let label = |ui: &mut Ui| {
+                        drag_handle(ui);
+                        ui.label(&device.name)
+                    };
+                    ui.dnd_drag_source(id, payload, |ui| ui.horizontal(label)).response
                 };
                 resp.on_hover_text(
                     "Found by OpenRGB and added automatically. Drag it onto the canvas to place it: that adds it to \

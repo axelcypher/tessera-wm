@@ -6,6 +6,7 @@ use eframe::egui::{self, FontId, RichText, TextFormat, Ui, text::LayoutJob};
 use crate::raw_text::{self, RawText};
 use crate::strings as s;
 
+use super::icons::{self, Symbol};
 use super::theme::Syntax as Palette;
 use super::widgets::{self, Ctx};
 
@@ -27,17 +28,28 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>, raw: &mut RawText) {
         }
         match &check {
             Ok(()) => {
-                ui.label(RichText::new(s::RAW_SYNTAX_OK).color(widgets::ok()));
+                icons::label(
+                    ui,
+                    Symbol::CircleCheck,
+                    widgets::ok(),
+                    RichText::new(s::RAW_SYNTAX_OK).color(widgets::ok()),
+                );
             }
             Err(e) => {
-                let summary = RichText::new(format!("⛔ {}", raw_text::summary(e))).color(widgets::error());
+                icons::show(ui, Symbol::OctagonX, icons::SIZE_SMALL, widgets::error());
+                let summary = RichText::new(raw_text::summary(e)).color(widgets::error());
                 ui.add(egui::Label::new(summary).truncate()).on_hover_text(RichText::new(e).monospace());
             }
         }
     });
     ui.horizontal(|ui| {
         if stale {
-            ui.label(RichText::new(s::RAW_STALE).color(widgets::warning()));
+            icons::label(
+                ui,
+                Symbol::TriangleAlert,
+                widgets::warning(),
+                RichText::new(s::RAW_STALE).color(widgets::warning()),
+            );
         } else if raw.has_unapplied() {
             ui.label(RichText::new(s::RAW_UNAPPLIED).weak());
         } else {
