@@ -47,7 +47,6 @@ pub const STATUS_RUNNING: &str = "Running";
 pub const STATUS_STOPPED: &str = "Not running";
 pub const STATUS_UNREACHABLE: &str = "Not responding";
 pub const STATUS_CHECKING: &str = "Checking…";
-pub const MORE_MENU: &str = "⋯";
 pub const MORE_MENU_HINT: &str = "Folders, import, reload, quit";
 pub const EDITED_FILE: &str = "The edited configuration file:";
 pub const WINDOW_MINIMIZE: &str = "Minimize";
@@ -56,12 +55,10 @@ pub const WINDOW_RESTORE: &str = "Restore down";
 pub const WINDOW_CLOSE: &str = "Close";
 
 // The page layout.
-pub const CRUMB_SEPARATOR: &str = "›";
 pub const BACK_HINT: &str = "Back to the page (Alt+Left)";
 pub const ONE_CHANGED: &str = "1 changed";
 pub const CHANGED_HINT: &str = "Values that differ from the saved file:";
 pub const SUMMARY_SEPARATOR: &str = " · ";
-pub const LINK_ARROW: &str = "→";
 pub const SETTINGS_SECTION: &str = "Settings";
 
 // Start at sign-in: the scheduled task of "Running elevated" ({task}: its path, {tasks}: a list).
@@ -86,9 +83,7 @@ pub const SAVE_BLOCKED: &str = "Fix the errors listed below before saving.";
 pub const DISCARD: &str = "Discard changes";
 pub const DISCARD_HINT: &str =
     "Reload the file from disk and drop all unsaved changes (Undo brings them back; typed text is dropped).";
-pub const UNDO: &str = "⟲";
 pub const UNDO_HINT: &str = "Undo the last change (Ctrl+Z)";
-pub const REDO: &str = "⟳";
 pub const REDO_HINT: &str = "Redo (Ctrl+Y)";
 pub const OPEN_CONFIG_FOLDER: &str = "Open config folder";
 pub const OPEN_LOGS: &str = "Open logs";
@@ -106,8 +101,8 @@ pub const DAEMON_RUNNING: &str = "Tessera is running";
 pub const DAEMON_NOT_RUNNING: &str = "Tessera is not running";
 pub const DAEMON_UNKNOWN: &str = "Checking Tessera…";
 pub const DAEMON_UNREACHABLE: &str = "Tessera does not respond";
-pub const START: &str = "▶ Start";
-pub const STOP: &str = "■ Stop";
+pub const START: &str = "Start";
+pub const STOP: &str = "Stop";
 pub const START_HINT: &str = "Start tessera.exe (next to this program) in the background.";
 pub const STOP_HINT: &str = "Stop Tessera; all windows are restored.";
 
@@ -133,7 +128,6 @@ pub const MACHINE: &str = "🏢";
 pub const MACHINE_HINT: &str = "Default set by your administrator";
 pub const RESET: &str = "Reset";
 pub const RESET_HINT: &str = "Remove from tessera.toml (use the default)";
-pub const ROW_MENU: &str = "⋯";
 pub const ROW_MENU_HINT: &str = "More actions";
 pub const DEFAULT_SUFFIX: &str = "(default)";
 pub const NOT_SET: &str = "not set";
@@ -158,7 +152,7 @@ pub const NOT_LISTED: &str = "not in the list";
 pub const NOT_USED: &str = "Set, but not used:";
 pub const NOT_USED_REMOVE_HINT: &str = "Remove it from tessera.toml (it has no effect)";
 pub const SUGGESTIONS_HINT: &str = "Pick a known value";
-pub const ADD: &str = "➕ Add";
+pub const ADD: &str = "Add";
 pub const REMOVE: &str = "Remove";
 pub const MOVE_UP: &str = "Move up";
 pub const MOVE_DOWN: &str = "Move down";
@@ -184,8 +178,8 @@ pub const ALWAYS_ON_TOP_HELP: &str = "On keeps the window above all others while
 pub const ADD_CONDITION_HINT: &str = "Another condition on the same property; all of them must match";
 // App rules: app groups.
 pub const GROUPS: &str = "Groups";
-pub const ADD_APP: &str = "➕ Add app";
-pub const NEW_GROUP: &str = "➕ New group";
+pub const ADD_APP: &str = "Add app";
+pub const NEW_GROUP: &str = "New group";
 pub const NEW_GROUP_NAME: &str = "New group";
 pub const MAKE_GROUP: &str = "Make a group";
 pub const ADD_TO_GROUP: &str = "Add to group…";
@@ -193,7 +187,7 @@ pub const SHOW_GROUP: &str = "Show group";
 
 // Problems.
 pub const PROBLEMS: &str = "Problems";
-pub const NO_PROBLEMS: &str = "✔ No problems";
+pub const NO_PROBLEMS: &str = "No problems";
 pub const ERRORS: &str = "error(s)";
 pub const WARNINGS: &str = "warning(s)";
 
@@ -233,10 +227,10 @@ pub const RAW_INTRO: &str = "The complete tessera.toml. Changes made here replac
                              apply them; saving applies typed text first and keeps exactly this text.";
 pub const RAW_APPLY: &str = "Apply text";
 pub const RAW_REVERT: &str = "Revert text";
-pub const RAW_SYNTAX_OK: &str = "✔ Valid TOML";
+pub const RAW_SYNTAX_OK: &str = "Valid TOML";
 pub const RAW_IN_SYNC: &str = "The text shows the current values.";
 pub const RAW_UNAPPLIED: &str = "Not applied yet: Apply text, or save (saving applies it first).";
-pub const RAW_STALE: &str = "⚠ Values were changed on other pages after you started typing here. Applying this text \
+pub const RAW_STALE: &str = "Values were changed on other pages after you started typing here. Applying this text \
                              replaces those changes; Revert text shows the current values.";
 
 // Saving with text in the TOML editor.
@@ -286,14 +280,13 @@ pub const IMPORT_LOADED: &str = "The imported configuration was loaded into the 
 
 // Hotkeys.
 pub const RECORD_HINT: &str = "Record: press the key combination";
-pub const CHOOSE_COMMAND: &str = "⏷";
 pub const CHOOSE_COMMAND_HINT: &str = "Choose a command from the list";
 pub const NEW_BINDING: &str = "New binding:";
 pub const ADD_BINDING: &str = "Add binding";
 pub const NEW_BINDING_KEYS: &str = "keys, e.g. alt+shift+h";
 pub const NEW_BINDING_HINT: &str = "Type or record a key combination, type or choose a command, then Add binding.";
 pub const NEW_BINDING_NEEDS_KEYS: &str = "Type or record a key combination.";
-pub const NEW_BINDING_NEEDS_COMMAND: &str = "Type a command or choose one with ⏷.";
+pub const NEW_BINDING_NEEDS_COMMAND: &str = "Type a command or choose one with the arrow button next to it.";
 
 // Scene editor.
 pub const NEW_LAYER: &str = "New layer:";
@@ -314,7 +307,7 @@ pub const RESTORE_BINDING: &str = "Restore the default binding";
 
 // Pages without daemon.
 pub const NEEDS_DAEMON: &str = "Start Tessera to list the monitors and open windows.";
-pub const REFRESH: &str = "⟳ Refresh";
+pub const REFRESH: &str = "Refresh";
 
 /// Labels in everyday words and short help lines for settings whose key name alone does not
 /// explain them: (key, label, help). The key is shown on hover and in the search results.

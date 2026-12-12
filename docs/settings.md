@@ -185,28 +185,44 @@ height.
 
 ### Look
 
-The settings use a monochrome scheme: a near-black page, cards and tiles one step lighter with a
-faint edge, white as the only accent and muted colours for errors, warnings and success. The
-light theme (when Windows uses the light mode) mirrors it: white cards on a light grey page and
-black as the accent. The colours and the sizes of the controls and of the spaces between them
-are defined in `crates/settings/src/ui/theme.rs`; the building blocks of the pages (header,
-quick-choice tiles, tiles, cards, switches, links) in `crates/settings/src/ui/kit.rs`. Only the
-previews (scene, widgets, device layout) draw their content with colours of their own.
+The settings use the design system **Latinum Glas** (released by the client, tokens as of
+12.12.2026): on Windows 11 the window is glass, a veil of `#161616` at 72 % over the blurred
+desktop; cards, fields and everything under the pointer lie on it as steps of white; white is the
+only accent (there is no accent colour to choose) and errors, warnings and success have muted
+colours. The light theme (when Windows uses the light mode) mirrors it opaque: white cards on a
+light grey page and black as the accent, with the same sizes. Only the settings window looks like
+this; the bar, the stackbar, the borders, the wallpaper and the widgets keep their own defaults.
+The colours and the sizes of the controls and of the spaces between them are defined in
+`crates/settings/src/ui/theme.rs`; the building blocks of the pages (header, quick-choice tiles,
+tiles, cards, switches, links) in `crates/settings/src/ui/kit.rs`. Only the previews (scene,
+widgets, device layout) draw their content with colours of their own.
 
-* **Text levels**: the page title (20 px, semibold), section titles (15 px, semibold), labels
-  and values in the normal text colour (14 px), help lines and summaries in the secondary colour
-  (12 px), values that are not set and placeholders in grey italics, and links in light grey,
-  underlined, with an arrow (→). Everything that can be clicked looks like it: tiles get a
-  lighter fill and edge under the pointer and have a chevron (›), tabs an underline.
+* **Glass**: on Windows 11 from build 22621 the window gets the Windows backdrop *acrylic*
+  (`DWMWA_SYSTEMBACKDROP_TYPE` = 3, the frame extended over the client area) and egui paints the
+  page as the veil over a transparent window surface (the OpenGL renderer asks for a surface with
+  alpha). On an older Windows, when Windows refuses the backdrop, in the light theme or with the
+  environment variable `TESSERA_SETTINGS_NO_GLASS=1` the window stays opaque `#161616`. The
+  decision is `crates/settings/src/platform/backdrop.rs` (tested without a window). Glass only in
+  the dark theme: a light veil over a dark desktop would lose its contrast.
+* **Text levels**: the page title (18 px, semibold), section and card titles (14 px, semibold),
+  tile titles (14 px), labels and values in the normal text colour (13 px), help lines and
+  summaries in the secondary colour (12 px), values that are not set and placeholders in grey
+  italics, and links in white, underlined, with an arrow (→). Everything that can be clicked looks
+  like it: tiles get a lighter fill and edge under the pointer and have a chevron (›), tabs an
+  underline.
 * **Font**: Segoe UI Variable Text (else Segoe UI), titles in Segoe UI Semibold, monospace text
   (the text editor, commands, keys) in Cascadia Mono. The fonts are read once at the start from
   the Windows font folder and are not part of Tessera; without them egui's built-in fonts are
   used. A font file that egui cannot read (for example damaged) is skipped: it is checked with
   the parser egui uses and tried on a separate drawing context first, so it never stops the
   window.
+* **Sizes**: buttons, fields and combo boxes 26 px high with corners of 6 px (12 px inside, a
+  field 8 px); check boxes 16 px, switches 32 × 18 px; the title bar 36 px with window buttons of
+  44 × 36 px and the 16 px app icon; the tab row 30 px with a 2 px underline; cards, tiles,
+  menus, notices and dialogs with corners of 8 px; 16 px around the page and 12 px between cards.
 * **Rows**: inside the cards of a subpage, the label left in a column of 200 px, the field right,
-  a help line below the field, a line between rows. Rows have fixed heights, so that they line up
-  on every page: a row is 32 px high, a row with a help line 48 px; only lists and nested
+  a help line below the field, a fine line between rows. Rows have fixed heights, so that they
+  line up on every page: a row is 40 px high, a row with a help line 56 px; only lists and nested
   conditions are taller. The help line stays on one line (up to 560 px wide; a longer one ends in
   "…" and shows in full when you point at it). Lists (bar widgets, rules, monitors, bindings) are
   cards with the actions at the right end of their header; nested tables are groups with an edge.
@@ -217,25 +233,41 @@ previews (scene, widgets, device layout) draw their content with colours of thei
   the normal colour. Switches are the exception: they show the value that applies the same way
   whether your file sets it or not; **Reset** after them says that it is set. A field that must
   be set has a small red **\*** after its label.
-* **Controls**: switches for true/false settings (white when on), opaque combo boxes with an
-  arrow, opaque text fields, check boxes and radio buttons for lists and choices, **Save** as the
-  white button, **Discard changes** without a fill, and the buttons that drop changes (*Close
-  without saving*, *Reload (discard my changes)*) with red text. The control with the keyboard
-  focus has a 2 px outline in the accent colour.
+* **Controls**: switches for true/false settings (white with a dark knob when on, outlined with a
+  grey knob when off), combo boxes with an arrow, text fields, check boxes and radio buttons for
+  lists and choices, **Save** as the white button with dark text, **Discard changes** without a
+  fill, and the buttons that drop changes (*Close without saving*, *Reload (discard my changes)*)
+  with red text. The chosen quick-choice tile has a 2 px white outline. The control with the
+  keyboard focus has a 2 px outline in the accent colour. Menus, the lists of combo boxes,
+  tooltips, notices and dialogs are almost black (`#0c0c0c` at 95 %) with an edge; a notice has
+  its edge in the colour of its kind.
+
+Translucent colours are given as white (or the colour) with its opacity; in brackets the opaque
+equivalent over `#161616`, against which the contrast is checked.
 
 | Colour | Dark | Light |
 |---|---|---|
-| page, title bar, tab rows | `#161616` | `#f5f5f5` |
-| cards and tiles / their edge | `#1d1d1d` / `#2a2a2a` | `#ffffff` / `#e3e3e3` |
-| under the pointer, selected | `#242424` | `#eeeeee` |
-| strong lines (tile under the pointer) | `#333333` | `#cccccc` |
-| accent: outline of a chosen tile, switch on, open tab, **Save** | `#e6e6e6` | `#1f1f1f` |
-| text | `#ededed` | `#161616` |
-| secondary text (help, summaries) | `#9a9a9a` | `#5c5c5c` |
-| values not set, placeholders (italics) | `#8b8b8b` | `#6a6a6a` |
-| links (underlined, →) | `#d4d4d4` | `#2b2b2b` |
+| window without glass / veil with glass | `#161616` / `#161616` at 72 % | `#f5f5f5` (no glass) |
+| cards and tiles | white 4 % (`#1f1f1f`) | `#ffffff` |
+| edge of tiles, menus, dialogs / of cards, lines between rows | white 10 % (`#2e2e2e`) / white 8 % | `#e3e3e3` / `#e8e8e8` |
+| fields, buttons, combo boxes, icon squares / their edge | white 8 % (`#292929`) / white 14 % | `#ffffff` (icon squares `#f0f0f0`) / `#cfcfcf` |
+| under the pointer, selected entries | white 12 % (`#323232`) | `#eeeeee` |
+| pressed | white 16 % | `#e3e3e3` |
+| strong lines (switch off, empty check box, tab under the pointer) | white 35 % | `#8a8a8a` |
+| menus, lists of combo boxes, tooltips, notices, dialogs | `#0c0c0c` at 95 % | `#ffffff` |
+| accent: outline of a chosen tile, switch on, open tab, **Save** | `#f2f2f2` | `#1f1f1f` |
+| **Save** under the pointer / its text | `#d9d9d9` / `#161616` | `#3a3a3a` / `#ffffff` |
+| text | `#f2f2f2` | `#161616` |
+| secondary text (help, summaries) | `#a6a6a6` | `#5c5c5c` |
+| values not set, placeholders (italics) | `#9a9a9a` | `#6a6a6a` |
+| links (underlined, →) | `#ffffff` | `#161616` |
 | errors / warnings / success / information | `#e07a7a` / `#d6b25e` / `#7fbf8f` / `#8fa8c8` | `#b33a3a` / `#85600e` / `#2e7442` / `#3b5d8a` |
-| fields, lists of combo boxes / their edge | `#1a1a1a` / `#383838` | `#ffffff` / `#cfcfcf` |
+| close button under the pointer | `#c42b1c` (Windows) | `#c42b1c` |
+
+Deviations from the tokens, for contrast: values not set use `#9a9a9a` instead of Text.Schwach
+`#8b8b8b` (4.27:1 on a field, 3.8:1 under the pointer); selected entries use white 12 % like the
+active entry of a menu instead of Auswahl 16 % (the settings have no navigation bar, and the grey
+of unset values would fall below 4.5:1 on 16 %).
 
 Every text colour has a contrast of at least 4.5:1 against every background it is drawn on in
 both themes (the tests check it), the edges of switches and check boxes at least 3:1, and
@@ -262,6 +294,23 @@ and the policy with Tessera's own rules (also for hotkeys, see [Hotkeys](#hotkey
 Lists the policy adds entries to (`[policy] append`, e.g. mandatory rules) show those entries
 below your own as "added by your administrator"; they are read-only and are never written to
 your file.
+
+### Symbols
+
+The symbols of the window (tiles, title bar, buttons, signs before messages) are line symbols in
+the style of [Lucide](https://lucide.dev): drawn on a 24 × 24 grid with a stroke of 1.75, round
+ends and corners, at 16 points (tiles, title bar, buttons) or 14 points (small buttons, signs next
+to text), in the colour of the text around them. They are vector shapes drawn by the window
+itself (`crates/settings/src/ui/icons.rs`: the path data of the Lucide SVG files and a small
+parser), so they stay sharp at every scaling and need no font with emoji. The shapes are
+Lucide's, under the ISC license ([`crates/settings/LICENSE-LUCIDE`](../crates/settings/LICENSE-LUCIDE),
+also in `THIRD-PARTY-NOTICES.html`). Only the settings window uses them; the bar keeps its icon
+fonts (`bar.icon_font_family`).
+
+This document writes the symbols as characters: **⋯** is the menu button with three dots,
+**➕** the plus of *Add* buttons, ▾ and ⏷ the arrow down that opens a list, ✖ close or remove,
+ⓘ information, ⚠ and ⛔ a warning and an error, ⏺ the record button and → the arrow of a link.
+The marks 🔒 (locked) and 🏢 (admin default) and the coloured dots of a status are drawn as text.
 
 ## Pages
 

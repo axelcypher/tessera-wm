@@ -17,6 +17,7 @@ mod device_layout;
 mod fx;
 mod generic;
 mod hotkeys_page;
+mod icons;
 mod import;
 mod kit;
 mod monitor_list;
@@ -100,7 +101,11 @@ pub fn run(startup: Startup) -> Result<(), String> {
             .with_app_id("tessera-settings")
             .with_inner_size([1120.0, 780.0])
             .with_min_inner_size([760.0, 480.0])
-            .with_icon(icon),
+            .with_icon(icon)
+            // Latinum Glas: the acrylic backdrop shows through the veil of the page
+            // (`App::clear_color`, `theme::set_glass`). The glow renderer asks for a surface with
+            // alpha; without the backdrop every pixel stays opaque.
+            .with_transparent(cfg!(windows)),
         ..Default::default()
     };
     eframe::run_native(s::APP_TITLE, options, Box::new(move |cc| Ok(Box::new(App::new(cc, startup)))))
@@ -225,14 +230,17 @@ const COMMUNITY_WAIT: Duration = Duration::from_secs(150);
 pub(crate) fn status_badge(ui: &mut Ui, live: &Live) {
     match &live.status {
         Some(DaemonStatus::Running { version }) => {
-            ui.label(RichText::new(format!("⏺ {}: {version}", s::DAEMON_RUNNING)).color(widgets::ok()));
+            let text = RichText::new(format!("{}: {version}", s::DAEMON_RUNNING)).color(widgets::ok());
+            icons::label(ui, icons::Symbol::CircleCheck, widgets::ok(), text);
         }
         Some(DaemonStatus::NotRunning) => {
             let namespace = crate::backend::ipc::namespace_note();
-            ui.label(RichText::new(format!("○ {}{namespace}", s::DAEMON_NOT_RUNNING)).weak());
+            let text = RichText::new(format!("{}{namespace}", s::DAEMON_NOT_RUNNING)).weak();
+            icons::label(ui, icons::Symbol::Circle, ui.visuals().weak_text_color(), text);
         }
         Some(DaemonStatus::Unreachable(e)) => {
-            ui.label(RichText::new(format!("⚠ {}", s::DAEMON_UNREACHABLE)).color(widgets::warning())).on_hover_text(e);
+            let text = RichText::new(s::DAEMON_UNREACHABLE).color(widgets::warning());
+            icons::label(ui, icons::Symbol::TriangleAlert, widgets::warning(), text).on_hover_text(e);
         }
         Some(DaemonStatus::Unknown) | None => {
             ui.label(RichText::new(s::DAEMON_UNKNOWN).weak());
@@ -248,6 +256,7 @@ impl App {
         #[cfg(windows)]
         {
             app.titlebar = chrome::install_title_bar(cc);
+            chrome::install_glass(cc);
         }
         // Segoe UI Variable (or Segoe UI), Segoe UI Semibold and Cascadia Mono from the Windows
         // font folder, read once (after `create`, which sets the built-in fonts); the built-in
@@ -892,12 +901,8 @@ impl App {
                 let problems: Vec<crate::validation::Problem> = self.doc.problems().all().to_vec();
                 for p in problems {
                     ui.horizontal(|ui| {
-                        let (icon, color) = if p.severity == Severity::Error {
-                            ("⛔", widgets::error())
-                        } else {
-                            ("⚠", widgets::warning())
-                        };
-                        ui.label(RichText::new(icon).color(color));
+                        let color = widgets::severity_color(p.severity);
+                        icons::show(ui, icons::severity_symbol(p.severity), icons::SIZE_SMALL, color);
                         let target = if p.path.is_root() { "tessera.toml".to_owned() } else { p.path.to_string() };
                         if ui.link(RichText::new(target).monospace()).clicked() {
                             self.jump(Page::for_path(&p.path), Some(p.path.clone()));
@@ -929,18 +934,20 @@ impl App {
                 ui.set_max_width(width);
                 for (i, n) in self.notices.iter().enumerate() {
                     let (icon, color) = match n.kind {
-                        NoticeKind::Info => ("ℹ", theme::palette().info),
-                        NoticeKind::Success => ("✔", widgets::ok()),
-                        NoticeKind::Warning => ("⚠", widgets::warning()),
-                        NoticeKind::Error => ("⛔", widgets::error()),
+                        NoticeKind::Info => (icons::Symbol::Info, theme::palette().info),
+                        NoticeKind::Success => (icons::Symbol::CircleCheck, widgets::ok()),
+                        NoticeKind::Warning => (icons::Symbol::TriangleAlert, widgets::warning()),
+                        NoticeKind::Error => (icons::Symbol::OctagonX, widgets::error()),
                     };
-                    let frame = egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.0_f32, color));
+                    let frame = notice_frame(ui, color);
                     let resp = frame
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(icon).color(color));
+                                icons::show(ui, icon, icons::SIZE, color);
                                 ui.add(egui::Label::new(&n.text).wrap());
-                                if ui.small_button("✖").on_hover_text("Close").clicked() {
+                                if icons::icon_button(ui, true, icons::Symbol::X, "Close", icons::SIZE_SMALL, true)
+                                    .clicked()
+                                {
                                     dismiss = Some(i);
                                 }
                             });
@@ -952,9 +959,10 @@ impl App {
                     ui.add_space(theme::GAP_S);
                 }
                 if let Some(disk) = self.external.clone() {
-                    let frame = egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.0_f32, widgets::warning()));
+                    let frame = notice_frame(ui, widgets::warning());
                     frame.show(ui, |ui| {
-                        ui.label(RichText::new(format!("⚠ {}", s::EXTERNAL_CHANGE)).color(widgets::warning()));
+                        let text = RichText::new(s::EXTERNAL_CHANGE).color(widgets::warning());
+                        icons::label(ui, icons::Symbol::TriangleAlert, widgets::warning(), text);
                         ui.horizontal_wrapped(|ui| {
                             // Not while a save is in flight: it decides which version is on disk.
                             let idle = !self.saving;
@@ -1143,97 +1151,70 @@ impl App {
     fn dialogs(&mut self, ctx: &egui::Context) {
         let Some(dialog) = self.dialog.take() else { return };
         let mut keep = true;
-        let modal = egui::Modal::new(egui::Id::new("dialog")).show(ctx, |ui| {
-            ui.set_max_width(520.0);
-            match &dialog {
-                Dialog::ConfirmClose => {
-                    ui.heading(s::CLOSE_TITLE);
-                    ui.label(s::CLOSE_TEXT);
-                    let typed = self.raw.has_unapplied();
-                    if typed {
-                        ui.label(s::CLOSE_TEXT_RAW);
+        // Latinum Glas: `#0C0C0C` at 95 % with an edge of 10 % and corners of 8 px over the page
+        // darkened by 40 %.
+        let frame = egui::Frame::popup(&ctx.style()).inner_margin(theme::DIALOG_MARGIN);
+        let modal = egui::Modal::new(egui::Id::new("dialog"))
+            .frame(frame)
+            .backdrop_color(egui::Color32::from_black_alpha(102))
+            .show(ctx, |ui| {
+                ui.set_max_width(520.0);
+                match &dialog {
+                    Dialog::ConfirmClose => {
+                        ui.heading(s::CLOSE_TITLE);
+                        ui.label(s::CLOSE_TEXT);
+                        let typed = self.raw.has_unapplied();
+                        if typed {
+                            ui.label(s::CLOSE_TEXT_RAW);
+                        }
+                        ui.horizontal(|ui| {
+                            let errors = self.doc.problems().has_errors();
+                            if ui.add_enabled(typed || !errors, egui::Button::new(s::SAVE_AND_CLOSE)).clicked() {
+                                self.close_after_save = true;
+                                keep = false;
+                                self.save(ctx, PendingText::Include);
+                            }
+                            if widgets::danger_button(ui, s::CLOSE_WITHOUT_SAVING).clicked() {
+                                self.allow_close = true;
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                keep = false;
+                            }
+                            if ui.button(s::CANCEL).clicked() {
+                                keep = false;
+                            }
+                        });
                     }
-                    ui.horizontal(|ui| {
-                        let errors = self.doc.problems().has_errors();
-                        if ui.add_enabled(typed || !errors, egui::Button::new(s::SAVE_AND_CLOSE)).clicked() {
-                            self.close_after_save = true;
+                    Dialog::ConfirmReload => {
+                        ui.heading(s::RELOAD_TITLE);
+                        for line in reload_question(self.doc.is_dirty(), self.raw.has_unapplied()) {
+                            ui.label(line);
+                        }
+                        ui.horizontal(|ui| {
+                            if widgets::danger_button(ui, s::RELOAD_CONFIRM).clicked() {
+                                self.reload_from_disk();
+                                keep = false;
+                            }
+                            if ui.button(s::CANCEL).clicked() {
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::Conflict(current) => {
+                        ui.heading(s::CONFLICT_TITLE);
+                        ui.label(s::CONFLICT_TEXT);
+                        if ui.button(s::CONFLICT_MERGE).clicked() {
+                            self.merge((**current).clone());
                             keep = false;
-                            self.save(ctx, PendingText::Include);
                         }
-                        if widgets::danger_button(ui, s::CLOSE_WITHOUT_SAVING).clicked() {
-                            self.allow_close = true;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        if ui.button(s::CONFLICT_RELOAD).clicked() {
+                            self.doc.reload((**current).clone());
+                            self.raw.revert();
                             keep = false;
                         }
-                        if ui.button(s::CANCEL).clicked() {
-                            keep = false;
-                        }
-                    });
-                }
-                Dialog::ConfirmReload => {
-                    ui.heading(s::RELOAD_TITLE);
-                    for line in reload_question(self.doc.is_dirty(), self.raw.has_unapplied()) {
-                        ui.label(line);
-                    }
-                    ui.horizontal(|ui| {
-                        if widgets::danger_button(ui, s::RELOAD_CONFIRM).clicked() {
-                            self.reload_from_disk();
-                            keep = false;
-                        }
-                        if ui.button(s::CANCEL).clicked() {
-                            keep = false;
-                        }
-                    });
-                }
-                Dialog::Conflict(current) => {
-                    ui.heading(s::CONFLICT_TITLE);
-                    ui.label(s::CONFLICT_TEXT);
-                    if ui.button(s::CONFLICT_MERGE).clicked() {
-                        self.merge((**current).clone());
-                        keep = false;
-                    }
-                    if ui.button(s::CONFLICT_RELOAD).clicked() {
-                        self.doc.reload((**current).clone());
-                        self.raw.revert();
-                        keep = false;
-                    }
-                    if ui.button(s::CONFLICT_OVERWRITE).clicked() {
-                        match self.doc.render() {
-                            Ok(text) => self.send_save(text, current.fingerprint),
-                            Err(e) => self.notice(NoticeKind::Error, e.to_string()),
-                        }
-                        keep = false;
-                    }
-                    if ui.button(s::CANCEL).clicked() {
-                        self.close_after_save = false;
-                        keep = false;
-                    }
-                }
-                Dialog::StaleText => {
-                    ui.heading(s::STALE_TITLE);
-                    ui.label(s::STALE_TEXT);
-                    if ui.button(s::STALE_APPLY).clicked() {
-                        keep = false;
-                        self.save(ctx, PendingText::ApplyStale);
-                    }
-                    if ui.button(s::STALE_LEAVE).clicked() {
-                        keep = false;
-                        self.save(ctx, PendingText::Leave);
-                    }
-                    if ui.button(s::CANCEL).clicked() {
-                        self.close_after_save = false;
-                        keep = false;
-                    }
-                }
-                Dialog::PatchFailed(e) => {
-                    ui.heading(s::PATCH_FAILED_TITLE);
-                    ui.label(s::PATCH_FAILED_TEXT);
-                    ui.label(RichText::new(e).monospace().small());
-                    ui.horizontal(|ui| {
-                        if ui.button(s::SAVE_REFORMATTED).clicked() {
-                            match self.doc.render_reformatted() {
-                                Ok(text) => self.send_save(text, self.doc.edited_against()),
-                                Err(e) => self.notice(NoticeKind::Error, e),
+                        if ui.button(s::CONFLICT_OVERWRITE).clicked() {
+                            match self.doc.render() {
+                                Ok(text) => self.send_save(text, current.fingerprint),
+                                Err(e) => self.notice(NoticeKind::Error, e.to_string()),
                             }
                             keep = false;
                         }
@@ -1241,18 +1222,51 @@ impl App {
                             self.close_after_save = false;
                             keep = false;
                         }
-                    });
-                }
-                Dialog::SaveRefused(e) => {
-                    ui.heading("Not saved");
-                    ui.label("Tessera would not accept the new configuration:");
-                    ui.label(RichText::new(e).monospace().color(widgets::error()));
-                    if ui.button("OK").clicked() {
-                        keep = false;
+                    }
+                    Dialog::StaleText => {
+                        ui.heading(s::STALE_TITLE);
+                        ui.label(s::STALE_TEXT);
+                        if ui.button(s::STALE_APPLY).clicked() {
+                            keep = false;
+                            self.save(ctx, PendingText::ApplyStale);
+                        }
+                        if ui.button(s::STALE_LEAVE).clicked() {
+                            keep = false;
+                            self.save(ctx, PendingText::Leave);
+                        }
+                        if ui.button(s::CANCEL).clicked() {
+                            self.close_after_save = false;
+                            keep = false;
+                        }
+                    }
+                    Dialog::PatchFailed(e) => {
+                        ui.heading(s::PATCH_FAILED_TITLE);
+                        ui.label(s::PATCH_FAILED_TEXT);
+                        ui.label(RichText::new(e).monospace().small());
+                        ui.horizontal(|ui| {
+                            if ui.button(s::SAVE_REFORMATTED).clicked() {
+                                match self.doc.render_reformatted() {
+                                    Ok(text) => self.send_save(text, self.doc.edited_against()),
+                                    Err(e) => self.notice(NoticeKind::Error, e),
+                                }
+                                keep = false;
+                            }
+                            if ui.button(s::CANCEL).clicked() {
+                                self.close_after_save = false;
+                                keep = false;
+                            }
+                        });
+                    }
+                    Dialog::SaveRefused(e) => {
+                        ui.heading("Not saved");
+                        ui.label("Tessera would not accept the new configuration:");
+                        ui.label(RichText::new(e).monospace().color(widgets::error()));
+                        if ui.button("OK").clicked() {
+                            keep = false;
+                        }
                     }
                 }
-            }
-        });
+            });
         if modal.should_close() && !matches!(dialog, Dialog::Conflict(_)) {
             if matches!(dialog, Dialog::StaleText | Dialog::PatchFailed(_)) {
                 self.close_after_save = false;
@@ -1332,7 +1346,21 @@ impl App {
     }
 }
 
+/// The frame of a notice: the fill of menus, an edge in the colour of its kind at 45 % and
+/// corners of 8 px (Latinum Glas).
+fn notice_frame(ui: &Ui, color: egui::Color32) -> egui::Frame {
+    egui::Frame::popup(ui.style())
+        .inner_margin(theme::NOTICE_MARGIN)
+        .corner_radius(theme::RADIUS_CARD)
+        .stroke(egui::Stroke::new(1.0_f32, color.gamma_multiply(theme::NOTICE_EDGE_ALPHA)))
+}
+
 impl eframe::App for App {
+    /// Transparent while the page is a veil over the acrylic backdrop, else the opaque page.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        if theme::glass_shown() { [0.0; 4] } else { visuals.panel_fill.to_normalized_gamma_f32() }
+    }
+
     /// A save in progress is written completely before the application exits.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.worker.finish();
@@ -1362,7 +1390,7 @@ impl eframe::App for App {
             let c = Ctx { doc: &mut self.doc, state: &mut self.state, live: &self.live };
             !pages::uncovered_sections(&c).is_empty()
         };
-        let bar = egui::Frame::new().fill(theme::palette().bg);
+        let bar = egui::Frame::new().fill(theme::page_fill());
         let frame = self.frame_state();
         let rects = egui::TopBottomPanel::top("title-bar")
             .frame(bar)
@@ -1377,8 +1405,19 @@ impl eframe::App for App {
             .show_separator_line(false)
             .show(ctx, |ui| self.tab_row(ui, has_other));
         let status =
-            egui::Frame::new().fill(theme::palette().bg).inner_margin(egui::Margin::symmetric(theme::EDGE as i8, 2));
-        egui::TopBottomPanel::bottom("problems").frame(status).resizable(false).show(ctx, |ui| self.problems_panel(ui));
+            egui::Frame::new().fill(theme::page_fill()).inner_margin(egui::Margin::symmetric(theme::EDGE as i8, 2));
+        egui::TopBottomPanel::bottom("problems")
+            .frame(status)
+            .resizable(false)
+            .show_separator_line(false)
+            .min_height(theme::STATUS_LINE_HEIGHT)
+            .show(ctx, |ui| {
+                // A fine line above the status line (Latinum Glas).
+                let top = ui.max_rect().top() - 2.0;
+                let line = egui::Stroke::new(1.0_f32, theme::palette().border_fine);
+                ui.painter().hline(ui.max_rect().x_range().expand(theme::EDGE), top + 0.5, line);
+                self.problems_panel(ui);
+            });
         let content = egui::Frame::central_panel(&ctx.style()).inner_margin(theme::CONTENT_MARGIN);
         let page = egui::CentralPanel::default().frame(content).show(ctx, |ui| self.central(ui)).response.rect;
         self.toasts(ctx, page);

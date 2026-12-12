@@ -84,6 +84,7 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung (Nachtrag, kurz: Layout Device layout, Auswahlkacheln, Apps-Seite scrollt getrennt) | 17 | 8.3 | nicht bestanden | [phase-6-attempt-17.md](phase-6-attempt-17.md) |
 | 6 – Einstellungsanwendung (Nachprüfung: P6v17-M1/N1) | 18 | 9.0 | **bestanden** | [phase-6-attempt-18.md](phase-6-attempt-18.md) |
 | 6 – Einstellungsanwendung (Nachtrag, kurz: Lyrics-Widget auf der Wallpaper-Seite) | 19 | 9.0 | **bestanden** | [phase-6-attempt-19.md](phase-6-attempt-19.md) |
+| 6 – Einstellungsanwendung (Nachtrag: Designsystem „Latinum Glas“, Lucide-Liniensymbole, App-Symbol T1) | 20 | 8.7 | **bestanden** | [phase-6-attempt-20.md](phase-6-attempt-20.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
@@ -165,7 +166,7 @@ abgelegt und begründet die vergebene Note.
 | 17 – Stream-Deck-Plugin (Nachtrag: eigenständige Tasten) | 3 | 7.98 | nicht bestanden | [phase-17-attempt-3.md](phase-17-attempt-3.md) |
 | 17 – Stream-Deck-Plugin (Nachprüfung: P17v3-H1, N1 bis N5) | 4 | 8.90 | **bestanden** | [phase-17-attempt-4.md](phase-17-attempt-4.md) |
 
-## Offene Punkte (Stand 11.12.2026)
+## Offene Punkte (Stand 12.12.2026)
 
 - **Phase 12, Nachtrag WLED-Zonen und Ring-Startecke (Versuch 6, 8.7, bestanden; Versuch 7,
   9.0, bestanden):** Mehrere Geräte mit demselben WLED-`host` und je einer `zone` (Segment des
@@ -426,6 +427,22 @@ abgelegt und begründet die vergebene Note.
   (niedrig: schlugen Linie und Text im selben Bild fehl, ging der Fehler der Linie verloren) danach
   behoben, nicht nachgeprüft. Die Review-Tests sind als `crates/fx/src/win/review_p9a9.rs` und
   `review_p9a10.rs` übernommen. Am echten Bildschirm und mit einem echten Player nicht geprüft.
+- **Phase 6, Nachtrag Designsystem „Latinum Glas“, Liniensymbole und App-Symbol T1 (Versuch 20):**
+  Mit 8.7 bestanden. Nur das Einstellungsfenster ist neu gestaltet: Bar, Stackbar, Rahmen, fx,
+  Widgets und Konfiguration sind unverändert. P6v19-N1 ist nachgeprüft und behoben. Offen ist
+  P6v20-M1 (mittel): Das Fenster behält `WS_SYSMENU`, und der DWM-Rahmen ist ganz ausgedehnt. So
+  könnten die nativen Fensterknöpfe hinter dem Schleier durchscheinen, die bekannte Falle aus den
+  Tokens. Das ist am Gerät zu prüfen und dann zu beheben oder zu vermerken. Offen und niedrig:
+  - P6v20-N1: Dunkelmodus des Acryls nicht selbst gesetzt.
+  - P6v20-N2: Kommentar „darker“ falsch, Kontrast von `#9a9a9a` mit Glas ohne Spielraum.
+  - P6v20-N3: Menüeinträge 26/Ecken 6 und Bildlaufleisten nicht nach Token und nicht vermerkt.
+  - P6v20-N4: CHANGELOG ohne Glas und T1.
+  - P6v20-N5: transparente Fläche auch ohne mögliches Glas.
+  - P6v20-N6: Ecken der Symbole nicht rund, Endpunkte bei halber Deckkraft.
+
+  Die Review-Tests (Parser-Fuzz, Bögen, Zeichnen, App-Symbol in allen Größen) liegen in
+  `review-tests/phase-6-attempt-20.rs`. Glas, Titelleiste und Schärfe der Symbole unter Windows
+  sind nicht geprüft.
 - **Phase 6, Nachtrag Lyrics-Widget auf der Wallpaper-Seite (Versuch 19):** Mit 9.0 bestanden.
   P6v19-N1 (niedrig: die Zeile „New widget“ brach nicht um, **Add widget** fiel bei schmalem
   oder vergrößertem Fenster heraus) danach behoben, nicht nachgeprüft. Die Review-Tests sind als

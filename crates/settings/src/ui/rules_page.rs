@@ -20,6 +20,7 @@ use crate::value;
 use crate::worker::Job;
 
 use super::generic;
+use super::icons::{self, Symbol};
 use super::kit;
 use super::pages::{Page, Sub, SubDef};
 use super::theme;
@@ -218,8 +219,9 @@ fn app_list(ui: &mut Ui, ctx: &mut Ctx<'_>, own: &[Value], apps: &[App]) {
     ui.add(widgets::field(&mut ctx.state.rule_filter).hint_text("Search apps…").desired_width(f32::INFINITY));
     ui.add_enabled_ui(!locked, |ui| {
         ui.horizontal(|ui| {
-            let text = if ctx.state.rule_adding { "Close" } else { s::ADD_APP };
-            let resp = ui.button(text).on_hover_text("Add an app from an open window or by its executable");
+            let (symbol, text) = if ctx.state.rule_adding { (Symbol::X, "Close") } else { (Symbol::Plus, s::ADD_APP) };
+            let resp = icons::button(ui, true, symbol, text, false)
+                .on_hover_text("Add an app from an open window or by its executable");
             if resp.clicked() {
                 ctx.state.rule_adding = !ctx.state.rule_adding;
             }
@@ -300,7 +302,7 @@ fn group_candidates(windows: &[rules::OpenWindow], apps: &[App], except: &[Value
 
 /// A menu of `exes` (and, with `empty`, an entry that adds an empty one); returns the one picked.
 fn exe_menu(ui: &mut Ui, button: &str, hint: &str, exes: &[String], empty: Option<&str>) -> Option<String> {
-    let (resp, inner) = egui::containers::menu::MenuButton::from_button(egui::Button::new(button)).ui(ui, |ui| {
+    let (resp, inner) = icons::menu_button(ui, Symbol::Plus, Some(button), "", false, |ui| {
         ui.set_min_width(theme::MENU_MIN_WIDTH);
         let mut picked = None;
         if exes.is_empty() {
@@ -371,7 +373,16 @@ fn add_picker(ui: &mut Ui, ctx: &mut Ctx<'_>, apps: &[App]) {
         });
         ui.horizontal(|ui| {
             ui.label(RichText::new("or an open window:").size(theme::SMALL_SIZE).weak());
-            if ui.small_button("⟳").on_hover_text("Ask Tessera for the open windows").clicked() {
+            if icons::icon_button(
+                ui,
+                true,
+                Symbol::RefreshCw,
+                "Ask Tessera for the open windows",
+                icons::SIZE_SMALL,
+                true,
+            )
+            .clicked()
+            {
                 ctx.act(Action::Job(Job::FetchState));
             }
             if live.snapshot_pending {
@@ -506,10 +517,9 @@ fn app_row(
         let left = icon_rect.right() + theme::GAP_L;
         let mut right = rect.right() - theme::NAV_PADDING;
         if let Some(severity) = worst {
-            let sign = if severity == Severity::Error { "⛔" } else { "⚠" };
-            let small = egui::TextStyle::Small.resolve(ui.style());
-            let at = egui::pos2(right, rect.center().y);
-            ui.painter().text(at, egui::Align2::RIGHT_CENTER, sign, small, widgets::severity_color(severity));
+            let size = egui::Vec2::splat(icons::SIZE_SMALL);
+            let sign = egui::Rect::from_min_size(egui::pos2(right - size.x, rect.center().y - size.y / 2.0), size);
+            icons::paint(ui.painter(), sign, icons::severity_symbol(severity), widgets::severity_color(severity));
             right -= 18.0;
         }
         let clip = egui::Rect::from_min_max(egui::pos2(left, rect.top()), egui::pos2(right, rect.bottom()));
@@ -601,13 +611,11 @@ enum AppAction {
     RemoveFromGroup(usize),
 }
 
-/// The "⋯" menu of an app: the actions of its entry (`items`), "Add to group…" (a submenu of
+/// The "more" menu (three dots) of an app: the actions of its entry (`items`), "Add to group…" (a submenu of
 /// the groups) and "Remove from group <name>" for each group it is in (`groups`: entry, name,
 /// whether it is in it).
 fn app_menu(ui: &mut Ui, items: &[MenuItem<RuleAction>], groups: &[(usize, String, bool)]) -> Option<AppAction> {
-    // The default proportional font has no "⋯"; the monospace one has (as `widgets::menu`).
-    let button = egui::Button::new(RichText::new(s::ROW_MENU).monospace().strong()).small();
-    let (resp, inner) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+    let (_, inner) = icons::menu_button(ui, Symbol::Ellipsis, None, s::ROW_MENU_HINT, true, |ui| {
         ui.set_min_width(theme::MENU_MIN_WIDTH);
         let mut chosen = None;
         let (remove, rest) = items.split_last().map_or((None, items), |(last, rest)| (Some(last), rest));
@@ -645,7 +653,6 @@ fn app_menu(ui: &mut Ui, items: &[MenuItem<RuleAction>], groups: &[(usize, Strin
         }
         chosen
     });
-    resp.on_hover_text(s::ROW_MENU_HINT);
     inner.and_then(|i| i.inner)
 }
 
@@ -940,7 +947,7 @@ fn member_conditions(ui: &mut Ui, ctx: &mut Ctx<'_>, mp: &KeyPath, m: &Value) {
             let mut add = None;
             ui.horizontal(|ui| {
                 for (key, label) in [("class", "Window class"), ("title", "Title"), ("path", "Executable path")] {
-                    if ui.small_button(format!("➕ {label}")).clicked() {
+                    if icons::button(ui, true, Symbol::Plus, label, true).clicked() {
                         add = Some(key);
                     }
                 }
@@ -1200,7 +1207,8 @@ fn conditions_match_choice(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Tabl
 /// "Matches N open windows" (the names as tooltip) with the button that refreshes the windows.
 fn live_line(ui: &mut Ui, ctx: &mut Ctx<'_>, result: Result<Vec<usize>, String>) {
     ui.horizontal(|ui| {
-        if ui.small_button("⟳").on_hover_text("Ask Tessera for the open windows again").clicked() {
+        let hint = "Ask Tessera for the open windows again";
+        if icons::icon_button(ui, true, Symbol::RefreshCw, hint, icons::SIZE_SMALL, true).clicked() {
             ctx.act(Action::Job(Job::FetchState));
         }
         if ctx.live.snapshot_pending {
@@ -1659,8 +1667,7 @@ fn add_variant(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath, t: &Table, len: usiz
     base.remove(app_rules::VARIANTS);
     base.remove(app_rules::WINDOWS_MATCH);
     let open = rules::matching_windows(&base, &live.windows).unwrap_or_default();
-    let button = egui::Button::new("➕ Add variant");
-    let (_, inner) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+    let (_, inner) = icons::menu_button(ui, Symbol::Plus, Some("Add variant"), "", false, |ui| {
         ui.set_min_width(2.0 * theme::MENU_MIN_WIDTH);
         let mut picked = None;
         if open.is_empty() {
@@ -2080,7 +2087,8 @@ pub(crate) fn matcher_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, cur
             ui.horizontal(|ui| {
                 condition_row(ui, ctx, path, m.as_ref(), source, true);
                 if let Some(v) = current
-                    && ui.small_button("➕").on_hover_text(s::ADD_CONDITION_HINT).clicked()
+                    && icons::icon_button(ui, true, Symbol::Plus, s::ADD_CONDITION_HINT, icons::SIZE_SMALL, true)
+                        .clicked()
                 {
                     ctx.set(path, Value::Array(vec![v.clone(), Value::String(String::new())]));
                 }
@@ -2143,7 +2151,7 @@ fn condition_list(
             });
         }
         ui.horizontal(|ui| {
-            if ui.small_button(s::ADD).on_hover_text(s::ADD_CONDITION_HINT).clicked() {
+            if icons::button(ui, true, Symbol::Plus, s::ADD, true).on_hover_text(s::ADD_CONDITION_HINT).clicked() {
                 ctx.insert(&items, len, Value::String(String::new()));
             }
             let options = [
@@ -2905,23 +2913,31 @@ mod tests {
         let discord = apps.iter().find(|a| a.name == "Discord").unwrap();
         assert_eq!(group_choices(&own, &apps, discord), [(1, "Chat".to_owned(), true)]);
         // Open each menu by clicking its button and draw it.
-        for (label, want) in [(s::NEW_GROUP, "Spotify.exe"), (s::ROW_MENU, s::ADD_TO_GROUP)] {
+        // The app menu's button shows only a symbol: it is found by where it starts.
+        for (label, want) in [(Some(s::NEW_GROUP), "Spotify.exe"), (None, s::ADD_TO_GROUP)] {
             let egui_ctx = ts::themed(egui::Theme::Dark);
+            let menu_at = std::cell::Cell::new(egui::Pos2::ZERO);
             let draw = |ui: &mut Ui| {
                 ui.horizontal(|ui| {
                     let _ = exe_menu(ui, s::NEW_GROUP, "", &group_candidates(&windows, &apps, &[]), None);
+                    menu_at.set(ui.cursor().min);
                     let _ = app_menu(ui, &rule_items(2, 3, "Remove app"), &group_choices(&own, &apps, x));
                 });
             };
             let out = ts::frame(&egui_ctx, Vec::new(), draw);
-            let at = ts::drawn_texts(&out).into_iter().find(|(t, _, _)| t == label).map(|(_, _, r)| r.center());
-            let at = at.unwrap_or_else(|| panic!("{label} not drawn"));
+            let at = match label {
+                Some(label) => {
+                    let found = ts::drawn_texts(&out).into_iter().find(|(t, _, _)| t == label);
+                    found.map(|(_, _, r)| r.center()).unwrap_or_else(|| panic!("{label} not drawn"))
+                }
+                None => menu_at.get() + egui::vec2(icons::SIZE_SMALL / 2.0 + 2.0, 6.0),
+            };
             for events in ts::click(at) {
                 let _ = ts::frame(&egui_ctx, events, draw);
             }
             let out = ts::frame(&egui_ctx, Vec::new(), draw);
             let texts: Vec<String> = ts::drawn_texts(&out).into_iter().map(|(t, _, _)| t).collect();
-            assert!(ts::shows(&texts, want), "{label}: {texts:?}");
+            assert!(ts::shows(&texts, want), "{label:?}: {texts:?}");
         }
     }
 

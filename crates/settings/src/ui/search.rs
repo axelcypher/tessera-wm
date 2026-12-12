@@ -7,6 +7,7 @@ use crate::keypath::KeyPath;
 use crate::schema::{Kind, Node, Schema};
 use crate::strings::{self as s, humanize};
 
+use super::icons::{self, Symbol};
 use super::pages::{self, Page};
 use super::theme;
 use super::widgets::{self, UiState};
@@ -204,10 +205,24 @@ pub(crate) fn title_bar(
     crumb: impl Fn(&Entry) -> String,
 ) -> (egui::Rect, Option<Entry>) {
     let mut chosen = None;
+    // Room for the magnifier at the left of the field.
+    let mut margin = theme::FIELD_MARGIN;
+    #[allow(clippy::cast_possible_truncation)]
+    let room = (icons::SIZE_SMALL + theme::GAP_S) as i8;
+    margin.left = margin.left.saturating_add(room);
     let edit = widgets::field(&mut state.search)
         .hint_text(widgets::unset_text(s::SEARCH_HINT))
-        .desired_width(theme::SEARCH_WIDTH);
+        .margin(margin)
+        .desired_width(theme::SEARCH_WIDTH - f32::from(room));
     let resp = ui.add(edit);
+    if ui.is_rect_visible(resp.rect) {
+        let left = resp.rect.left() + f32::from(theme::FIELD_MARGIN.left);
+        let magnifier = egui::Rect::from_min_size(
+            pos2(left, resp.rect.center().y - icons::SIZE_SMALL / 2.0),
+            egui::Vec2::splat(icons::SIZE_SMALL),
+        );
+        icons::paint(ui.painter(), magnifier, Symbol::Search, theme::palette().weak);
+    }
     if std::mem::take(&mut state.focus_search) {
         resp.request_focus();
     }

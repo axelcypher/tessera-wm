@@ -136,6 +136,18 @@ such as `-rc.1`.
 
 ### Changed
 
+* The settings window uses the shared Latinum Glas look of all Latinum apps: on Windows 11
+  (build 22621 and later) an acrylic backdrop behind a dark veil, surfaces as white steps, white
+  as the only accent, compact sizes (controls 26 px, title bar 36 px, tabs 30 px). Older Windows
+  versions, the light theme and `TESSERA_SETTINGS_NO_GLASS=1` keep the window opaque. The bar,
+  the stackbar, the borders, the wallpaper and their defaults are unchanged.
+* New app symbol (window, tray, `tessera.exe`, Stream Deck plugin): white lines on a dark tile,
+  drawn from one source (`tessera-common`).
+* The settings window draws its symbols as line symbols in the style of Lucide (stroke 1.75,
+  16 and 14 points) instead of emoji and Unicode signs: the tiles, the title bar (search, status,
+  undo and redo, the menu, the window buttons), the breadcrumb, the arrows of tiles and links, the
+  *Add*, *Refresh*, menu, record and close buttons and the signs of information, warnings, errors
+  and success. The bar keeps its icon fonts.
 * The tray (tooltip, menu and update dialog), `--version` of the programs, `tesserac ping` and
   `tesserac update status`, and the title bar, status badge and Updates page of the settings app
   name the build number of a numbered build, e.g. `Tessera 0.6.0 (build 25)`: test builds of one

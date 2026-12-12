@@ -11,6 +11,7 @@ use crate::choices::{self, Source};
 use crate::keypath::KeyPath;
 use crate::strings as s;
 
+use super::icons::{self, Symbol};
 use super::kit::{self, Icon, Part};
 use super::pages::{Page, Sub, SubDef, short};
 use super::theme;
@@ -555,7 +556,7 @@ fn quick_add(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     }
     ui.horizontal(|ui| {
         let hint = "Defines a lyrics widget and places it in the center section; its options appear below.";
-        if ui.button(format!("{} lyrics", s::ADD)).on_hover_text(hint).clicked() {
+        if icons::button(ui, true, Symbol::Plus, format!("{} lyrics", s::ADD), false).on_hover_text(hint).clicked() {
             add_lyrics(ctx);
         }
         widgets::help_line(
@@ -617,7 +618,7 @@ fn new_widget_row(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         } else {
             None
         };
-        let button = ui.add_enabled(reason.is_none(), egui::Button::new(s::ADD));
+        let button = icons::button(ui, reason.is_none(), Symbol::Plus, s::ADD, false);
         if button.on_disabled_hover_text(reason.unwrap_or_default()).clicked()
             && let Some(kind) = kind
         {
@@ -929,7 +930,7 @@ fn overrides(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         }
     }
     ui.add_enabled_ui(!locked, |ui| {
-        let add = ui.button(format!("{} settings for some monitors", s::ADD));
+        let add = icons::button(ui, true, Symbol::Plus, format!("{} settings for some monitors", s::ADD), false);
         ctx.take_highlight(&path, &add);
         if add.clicked() {
             let mut t = Table::new();

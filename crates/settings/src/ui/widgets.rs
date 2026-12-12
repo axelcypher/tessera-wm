@@ -18,6 +18,7 @@ use crate::validation::Severity;
 use crate::value;
 use crate::worker::Job;
 
+use super::icons::{self, Symbol};
 use super::theme;
 
 /// Colour of errors in the theme of the frame ([`super::theme::palette`]).
@@ -503,11 +504,11 @@ pub(crate) fn marked(text: RichText, worst: Option<Severity>) -> RichText {
     }
 }
 
-/// ⓘ with `note` as its tooltip: where the values of a choice come from, or why there are none.
+/// An info sign with `note` as its tooltip: where the values of a choice come from, or why there are none.
 /// Nothing without a note.
 pub(crate) fn note_icon(ui: &mut Ui, note: Option<&str>) {
     if let Some(n) = note {
-        ui.label(RichText::new("ⓘ").weak()).on_hover_text(n);
+        icons::show(ui, Symbol::Info, icons::SIZE_SMALL, ui.visuals().weak_text_color()).on_hover_text(n);
     }
 }
 
@@ -519,8 +520,8 @@ pub(crate) fn problem_icon(ui: &mut Ui, ctx: &Ctx<'_>, path: &KeyPath) {
     }
     let worst = ctx.doc.problems().at(path).map(|p| p.severity).max();
     let worst = worst.unwrap_or(Severity::Warning);
-    let icon = if worst == Severity::Error { "⛔" } else { "⚠" };
-    ui.label(RichText::new(icon).color(severity_color(worst))).on_hover_text(problems.join("\n"));
+    icons::show(ui, icons::severity_symbol(worst), icons::SIZE_SMALL, severity_color(worst))
+        .on_hover_text(problems.join("\n"));
 }
 
 /// One labelled row of a [`egui::Grid`] with three columns.
@@ -637,7 +638,7 @@ fn row_help_line(ui: &mut Ui, text: &str) {
 /// The line below a row of a [`grid`], in the middle of the gap to the next row.
 fn row_line(ui: &mut Ui) {
     let y = ui.cursor().top() - theme::ROW_GAP / 2.0;
-    let color = theme::of(theme::theme_of(ui.visuals())).border;
+    let color = theme::of(theme::theme_of(ui.visuals())).border_fine;
     ui.painter().hline(ui.max_rect().x_range(), y, egui::Stroke::new(1.0_f32, color));
 }
 
@@ -797,8 +798,9 @@ fn mark_box(ui: &mut Ui, on: &mut bool, text: egui::WidgetText, mark: Mark) -> e
         let (p, f) = (theme::of(theme), theme::form_of(theme));
         let size = egui::Vec2::splat(theme::CHECKBOX_SIZE);
         let square = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - size.y / 2.0), size);
-        // The edge of an empty one in the weak colour: 3:1 against the page (WCAG 1.4.11).
-        let edge = egui::Stroke::new(1.0_f32, if resp.hovered() { p.text } else { p.weak });
+        // The edge of an empty one in the strong line colour (white at 35 %): 3:1 against the
+        // page, a field and a card (WCAG 1.4.11).
+        let edge = egui::Stroke::new(1.0_f32, if resp.hovered() { p.weak } else { p.border_strong });
         let focus = egui::Stroke::new(theme::FOCUS_WIDTH, p.accent_fg);
         let painter = ui.painter();
         match mark {
@@ -850,14 +852,14 @@ fn focus_ring(ui: &Ui, resp: &egui::Response) {
     }
 }
 
-/// A card (Scry's `.card`): a list entry on a surface with an edge, with little space inside
-/// ([`theme::CARD_MARGIN`]).
+/// A card (`.card` of Latinum Glas): a list entry on white at 4 % with a fine edge, with little
+/// space inside ([`theme::CARD_MARGIN`]).
 pub(crate) fn card<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
     let p = theme::of(theme::theme_of(ui.visuals()));
     egui::Frame::new()
         .fill(p.surface)
-        .stroke(egui::Stroke::new(1.0_f32, p.border))
-        .corner_radius(theme::RADIUS)
+        .stroke(egui::Stroke::new(1.0_f32, p.border_fine))
+        .corner_radius(theme::RADIUS_CARD)
         .inner_margin(theme::CARD_MARGIN)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -871,7 +873,7 @@ pub(crate) fn group<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> egui::In
     let p = theme::of(theme::theme_of(ui.visuals()));
     egui::Frame::new()
         .stroke(egui::Stroke::new(1.0_f32, p.border))
-        .corner_radius(theme::RADIUS)
+        .corner_radius(theme::RADIUS_CARD)
         .inner_margin(theme::CARD_MARGIN)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1336,7 +1338,7 @@ pub(crate) fn buffered_text(
     }
     if resp.has_focus() {
         if let Err(e) = &parsed {
-            ui.label(RichText::new("⚠").color(warning())).on_hover_text(e);
+            icons::show(ui, Symbol::TriangleAlert, icons::SIZE_SMALL, warning()).on_hover_text(e);
         }
         ctx.state.buffers.insert(path.clone(), text);
     } else {
@@ -1370,7 +1372,7 @@ pub(crate) fn edit_command(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, curre
     if resp.lost_focus() {
         ctx.doc.end_edit();
     }
-    if ui.small_button(s::CHOOSE_COMMAND).on_hover_text(s::CHOOSE_COMMAND_HINT).clicked() {
+    if icons::icon_button(ui, true, Symbol::ChevronDown, s::CHOOSE_COMMAND_HINT, icons::SIZE_SMALL, true).clicked() {
         ctx.state.palette = Some(PaletteTarget::Value(path.clone()));
         ctx.state.palette_query.clear();
     }
@@ -1393,8 +1395,8 @@ pub(crate) fn suggestions(ui: &mut Ui, id: impl std::hash::Hash, choices: &crate
     }
     let mut picked = None;
     ui.push_id(id, |ui| {
-        let button = egui::Button::new(RichText::new("▾").monospace()).small();
-        let (resp, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+        let hint = choices.note.as_deref().unwrap_or(s::SUGGESTIONS_HINT);
+        let _ = icons::menu_button(ui, Symbol::ChevronDown, None, hint, true, |ui| {
             ui.set_min_width(theme::MENU_MIN_WIDTH);
             for c in &choices.items {
                 let resp = ui.button(&c.label);
@@ -1408,12 +1410,11 @@ pub(crate) fn suggestions(ui: &mut Ui, id: impl std::hash::Hash, choices: &crate
                 }
             }
         });
-        resp.on_hover_text(choices.note.as_deref().unwrap_or(s::SUGGESTIONS_HINT));
     });
     picked
 }
 
-/// One labelled action of a "⋯" menu.
+/// One labelled action of a "more" menu ([`menu`]: three dots).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MenuItem<A> {
     pub action: A,
@@ -1449,15 +1450,13 @@ impl<A> MenuItem<A> {
     }
 }
 
-/// The "⋯" button of a row or list element with its menu of labelled actions; returns the chosen
+/// The "more" button (three dots) of a row or list element with its menu of labelled actions; returns the chosen
 /// action. Nothing is shown without items.
 pub(crate) fn menu<A: Clone>(ui: &mut Ui, items: &[MenuItem<A>]) -> Option<A> {
     if items.is_empty() {
         return None;
     }
-    // The default proportional font has no "⋯"; the monospace one has.
-    let button = egui::Button::new(RichText::new(s::ROW_MENU).monospace().strong()).small();
-    let (resp, inner) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+    let (_, inner) = icons::menu_button(ui, Symbol::Ellipsis, None, s::ROW_MENU_HINT, true, |ui| {
         ui.set_min_width(theme::MENU_MIN_WIDTH);
         let mut chosen = None;
         for item in items {
@@ -1477,7 +1476,6 @@ pub(crate) fn menu<A: Clone>(ui: &mut Ui, items: &[MenuItem<A>]) -> Option<A> {
         }
         chosen
     });
-    resp.on_hover_text(s::ROW_MENU_HINT);
     inner.and_then(|i| i.inner)
 }
 
@@ -1553,7 +1551,7 @@ mod tests {
         })
     }
 
-    /// A boolean setting is a switch: off an outlined track in the secondary colour, on a track
+    /// A boolean setting is a switch: off a track outlined in the strong line colour, on a track
     /// in the accent colour (white in the dark theme); a click switches it and writes the value.
     #[test]
     fn boolean_settings_are_switches() {
@@ -1571,7 +1569,7 @@ mod tests {
             };
             let _ = draw_bool(&egui_ctx, &mut doc, &mut state, &path, Vec::new());
             let off = track(&draw_bool(&egui_ctx, &mut doc, &mut state, &path, Vec::new())).unwrap();
-            assert_eq!((off.fill, off.stroke.color), (Color32::TRANSPARENT, p.weak), "{theme:?}: off");
+            assert_eq!((off.fill, off.stroke.color), (Color32::TRANSPARENT, p.border_strong), "{theme:?}: off");
             let [press, release] = t::click(off.rect.center());
             let _ = draw_bool(&egui_ctx, &mut doc, &mut state, &path, press);
             let _ = draw_bool(&egui_ctx, &mut doc, &mut state, &path, release);
