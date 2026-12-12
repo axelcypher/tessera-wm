@@ -65,6 +65,12 @@ To start Tessera elevated, or for every user of the computer, see
 
 ### The tray icon
 
+The icon is the app symbol (three frames and a dot, white on a dark tile, so it shows on light
+and dark taskbars); while Tessera is paused its lines are grey. The symbol is drawn at runtime
+from one source, `tessera_common::symbol`, which also gives the settings window its icon and
+writes `packaging/tessera.ico` and the Stream Deck plugin icon
+(`TESSERA_BLESS=1 cargo test -p tessera-common --test symbol_files`).
+
 Double-clicking the icon opens the settings application (`tessera-settings.exe`, see
 [settings.md](settings.md)); when Tessera runs with `--config`, the settings edit that file. The
 context menu offers: pause, reload the configuration, open the configuration file (a commented

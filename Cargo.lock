@@ -3327,6 +3327,7 @@ dependencies = [
 name = "tessera-common"
 version = "0.6.0"
 dependencies = [
+ "png",
  "serde",
  "tessera-config",
  "tessera-core",

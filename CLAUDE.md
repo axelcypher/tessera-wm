@@ -75,6 +75,7 @@ brauchen keine Abnahme.
   - Schema: `cargo test -p tessera-config`
   - `docs/commands.md`: `cargo test -p tessera-core commands_reference`
   - `docs/cli.md`: `cargo test -p tessera-cli cli_reference`
+  - App-Symbol (`packaging/tessera.ico`, Stream-Deck-`plugin*.png`): `cargo test -p tessera-common --test symbol_files`
 
 ## CI: lokal prüfen, einmal pushen, nur grün mergen (verbindlich seit 11.12.2026)
 

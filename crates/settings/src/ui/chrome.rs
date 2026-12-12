@@ -156,13 +156,15 @@ impl App {
 
     /// The application icon at the left of the title bar (part of the draggable area).
     fn app_icon(&mut self, ui: &mut Ui) {
+        // The white lines in physical pixels (sharp at the scale of the first frame), tinted
+        // with the text colour of the theme.
         let texture = self.icon_texture.get_or_insert_with(|| {
-            let size = 32;
-            let image = egui::ColorImage::from_rgba_unmultiplied([size, size], &crate::icon::rgba(size));
+            let size = (18.0 * ui.ctx().pixels_per_point()).round().max(18.0) as usize;
+            let image = egui::ColorImage::from_rgba_unmultiplied([size, size], &crate::icon::lines_rgba(size));
             ui.ctx().load_texture("app-icon", image, egui::TextureOptions::LINEAR)
         });
         let size = vec2(18.0, 18.0);
-        ui.add(egui::Image::new((texture.id(), size)).sense(Sense::hover()));
+        ui.add(egui::Image::new((texture.id(), size)).tint(theme::palette().text).sense(Sense::hover()));
     }
 
     /// The page last shown of `area` (its first page the first time).
