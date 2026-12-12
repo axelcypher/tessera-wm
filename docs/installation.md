@@ -283,8 +283,9 @@ that way; with the portable archive, create it with the PowerShell commands show
 
 ## Upgrade
 
-Read the release's section in `CHANGELOG.md` first: changes to the configuration are listed
-under *Configuration*.
+Read the release's section in `CHANGELOG.md` (also the text of the GitHub release) first:
+changes to the configuration are the entries that start with **Configuration:**, first in
+*Added*, *Changed* and *Removed*.
 
 ### Automatic updates
 
