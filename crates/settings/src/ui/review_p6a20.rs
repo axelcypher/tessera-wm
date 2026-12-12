@@ -102,7 +102,7 @@ fn symbols_stay_inside_their_square() {
 fn the_app_symbol_at_every_size() {
     use tessera_common::symbol::{Look, rgba};
     for size in 0..=130 {
-        for look in [Look::Tile, Look::PausedTile, Look::Lines] {
+        for look in [Look::Lines, Look::PausedLines] {
             let px = rgba(size, look);
             assert_eq!(px.len(), size * size * 4);
             assert!(px.chunks_exact(4).all(|p| p[3] != 0 || p[..3] == [0, 0, 0]), "{size} {look:?}");

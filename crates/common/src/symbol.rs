@@ -5,26 +5,21 @@
 //! (`crates/streamdeck/plugin/imgs/plugin*.png`); the files are written by the test
 //! `symbol_files` (`TESSERA_BLESS=1 cargo test -p tessera-common --test symbol_files`).
 //!
-//! The geometry comes from the design (108-unit grid of adaptive icons, the tile is the
-//! 72-unit square from 18 to 90 with corners of 14 and a 16 % white edge on `#0C0C0C`, lines
-//! 3.2 wide, frame corners 3.6). Small sizes are hinted: the line width, the gaps and the
-//! frames are whole pixels, so 16 px stays sharp, and below 64 px the symbol grows a little
-//! inside its tile.
+//! Every Latinum app icon is the line symbol on a transparent background (owner's decision of
+//! 12.12.2026; the dark tile of the first design is gone). The geometry comes from the design
+//! (108-unit grid of adaptive icons, lines 3.2 wide, frame corners 3.6). The symbol keeps a
+//! margin of a sixteenth of the size (at least one pixel) on every side, so no line touches
+//! the edge of the icon. Small sizes are hinted: the line width, the gaps and the frames are
+//! whole pixels, so 16 px stays sharp.
 
 /// Which variant to draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Look {
-    /// White lines on the dark tile (the app icon; readable on light and dark backgrounds).
-    Tile,
-    /// The tile with grey lines (the tray icon while Tessera is paused).
-    PausedTile,
-    /// White lines on a transparent background, filling the square (for tinting, e.g. in a
-    /// title bar).
+    /// White lines on a transparent background (the app icon; tinted in the title bar).
     Lines,
+    /// Grey lines on a transparent background (the tray icon while Tessera is paused).
+    PausedLines,
 }
-
-/// The colour of the tile.
-pub const TILE: [u8; 3] = [0x0c, 0x0c, 0x0c];
 /// The colour of the lines.
 pub const INK: [u8; 3] = [0xff, 0xff, 0xff];
 /// The colour of the lines while paused.
@@ -118,18 +113,36 @@ fn layout(size: usize, scale: f32) -> Layout {
     Layout { frames, stroke: stroke as f32, radius, dot: (dot_box, dot_radius) }
 }
 
-/// The layout of `look` at `size` pixels.
-fn layout_for(size: usize, look: Look) -> Layout {
+/// The free margin on every side of the symbol at `size` pixels: a sixteenth, at least 1 px.
+#[must_use]
+pub fn margin(size: usize) -> usize {
+    (size as f32 / 16.0).round().max(1.0) as usize
+}
+
+/// The outer edges of the ink of `l` (lines and dot): left, top, right, bottom.
+fn ink_bounds(l: &Layout) -> (f32, f32, f32, f32) {
+    let half = l.stroke / 2.0;
+    let [a, b, c] = l.frames;
+    (a.x0 - half, a.y0 - half, b.x1.max(c.x1) + half, a.y1.max(c.y1) + half)
+}
+
+/// The layout at `size` pixels: the largest symbol (44.96 × 42.08 units) that stays inside the
+/// [`margin`] after hinting. Hinting can round the frames up by a pixel or two, so the scale
+/// steps down until it fits.
+fn layout_for(size: usize) -> Layout {
     let n = size as f32;
-    match look {
-        // The tile shows 72 units; below 64 px the symbol grows up to 20 % for legibility.
-        Look::Tile | Look::PausedTile => {
-            let grow = 1.0 + ((64.0 - n) / 48.0 * 0.2).clamp(0.0, 0.2);
-            layout(size, n / 72.0 * grow)
+    let m = margin(size) as f32;
+    let mut scale = (n - 2.0 * m) / 44.96;
+    let mut l = layout(size, scale);
+    for _ in 0..32 {
+        let (x0, y0, x1, y1) = ink_bounds(&l);
+        if x0 >= m && y0 >= m && x1 <= n - m && y1 <= n - m {
+            break;
         }
-        // The lines (44.96 units wide) nearly fill the square.
-        Look::Lines => layout(size, n / 46.0),
+        scale *= 0.97;
+        l = layout(size, scale);
     }
+    l
 }
 
 /// Whether the point lies on the lines or the dot.
@@ -147,47 +160,21 @@ pub fn rgba(size: usize, look: Look) -> Vec<u8> {
     if size < 8 {
         return px;
     }
-    let l = layout_for(size, look);
-    let n = size as f32;
-    let tile = Rect { x0: 0.0, y0: 0.0, x1: n, y1: n };
-    let tile_radius = n * 14.0 / 72.0;
-    let edge = (n * 0.8 / 72.0).max(1.0);
-    let edge_color = TILE.map(|c| f32::from(c) + (255.0 - f32::from(c)) * 0.16);
-    let (ink, tiled) = match look {
-        Look::Tile => (INK, true),
-        Look::PausedTile => (PAUSED_INK, true),
-        Look::Lines => (INK, false),
+    let l = layout_for(size);
+    let ink = match look {
+        Look::Lines => INK,
+        Look::PausedLines => PAUSED_INK,
     };
-    let ink = ink.map(f32::from);
     let total = (SAMPLES * SAMPLES) as f32;
     for y in 0..size {
         for x in 0..size {
             let mut covered = 0.0f32;
-            let mut sum = [0.0f32; 3];
             for sy in 0..SAMPLES {
                 for sx in 0..SAMPLES {
                     let fx = x as f32 + (sx as f32 + 0.5) / SAMPLES as f32;
                     let fy = y as f32 + (sy as f32 + 0.5) / SAMPLES as f32;
-                    let color = if tiled {
-                        let d = tile.distance(fx, fy, tile_radius);
-                        if d > 0.0 {
-                            continue;
-                        }
-                        if on_ink(&l, fx, fy) {
-                            ink
-                        } else if d >= -edge {
-                            edge_color
-                        } else {
-                            TILE.map(f32::from)
-                        }
-                    } else if on_ink(&l, fx, fy) {
-                        ink
-                    } else {
-                        continue;
-                    };
-                    covered += 1.0;
-                    for (s, c) in sum.iter_mut().zip(color) {
-                        *s += c;
+                    if on_ink(&l, fx, fy) {
+                        covered += 1.0;
                     }
                 }
             }
@@ -195,9 +182,7 @@ pub fn rgba(size: usize, look: Look) -> Vec<u8> {
                 continue;
             }
             let i = (y * size + x) * 4;
-            for (out, s) in px[i..i + 3].iter_mut().zip(sum) {
-                *out = (s / covered).round().clamp(0.0, 255.0) as u8;
-            }
+            px[i..i + 3].copy_from_slice(&ink);
             px[i + 3] = (covered / total * 255.0).round() as u8;
         }
     }
@@ -223,30 +208,42 @@ mod tests {
     #[test]
     fn buffers_have_the_size_asked_for() {
         for size in [16, 18, 20, 24, 32, 40, 48, 64, 256] {
-            for look in [Look::Tile, Look::PausedTile, Look::Lines] {
+            for look in [Look::Lines, Look::PausedLines] {
                 assert_eq!(rgba(size, look).len(), size * size * 4);
                 assert_eq!(argb(size, look).len(), size * size);
             }
         }
-        assert!(rgba(4, Look::Tile).iter().all(|b| *b == 0), "too small to draw");
+        assert!(rgba(4, Look::Lines).iter().all(|b| *b == 0), "too small to draw");
     }
 
+    /// No size cuts the symbol off: the ink keeps the margin on every side, and the margin
+    /// rows and columns stay transparent.
     #[test]
-    fn the_tile_is_dark_with_transparent_corners() {
-        for size in [16, 20, 24, 32, 48, 64, 256] {
-            let px = rgba(size, Look::Tile);
-            assert_eq!(pixel(&px, size, 0, 0), [0; 4], "the rounded corner is clear at {size}px");
-            // Halfway between the left edge and the left frame lies the tile.
-            let p = pixel(&px, size, size / 10, size / 2);
-            assert_eq!(p[3], 255, "the tile is opaque at {size}px");
-            assert!(p[..3].iter().all(|c| *c < 0x40), "the tile is dark at {size}px: {p:?}");
+    fn the_symbol_keeps_its_margin_at_every_size() {
+        for size in 14..=256 {
+            let l = layout_for(size);
+            let (n, m) = (size as f32, margin(size) as f32);
+            let (x0, y0, x1, y1) = ink_bounds(&l);
+            assert!(x0 >= m && y0 >= m && x1 <= n - m && y1 <= n - m, "{size}px: {:?}", (x0, y0, x1, y1));
+            // It still fills most of the square.
+            assert!(x1 - x0 >= (n - 2.0 * m) * 0.85, "{size}px: width {}", x1 - x0);
+            if size > 64 && size % 64 != 0 {
+                continue;
+            }
+            let px = rgba(size, Look::Lines);
+            let m = margin(size);
+            for i in 0..size {
+                for (x, y) in [(i, 0), (i, size - 1), (0, i), (size - 1, i), (i, m - 1), (m - 1, i)] {
+                    assert_eq!(pixel(&px, size, x, y)[3], 0, "{size}px: ({x}, {y}) in the margin");
+                }
+            }
         }
     }
 
     #[test]
     fn hinted_sizes_have_crisp_lines_and_gaps() {
-        for size in [16, 20, 24, 32] {
-            let l = layout_for(size, Look::Tile);
+        for size in [16, 18, 20, 24, 32] {
+            let l = layout_for(size);
             assert!(l.stroke >= 1.0, "at least one pixel wide at {size}px");
             // The outer edges of the frames lie on whole pixels.
             for f in &l.frames {
@@ -259,54 +256,51 @@ mod tests {
             let [a, b, c] = l.frames;
             assert!(b.x0 - a.x1 - l.stroke >= 1.0, "{size}px");
             assert!(c.y0 - b.y1 - l.stroke >= 1.0, "{size}px");
-            let px = rgba(size, Look::Tile);
+            let px = rgba(size, Look::Lines);
             let row = (b.y0 + b.y1) as usize / 2 + usize::from(size >= 32);
             let column = (a.x1 + l.stroke / 2.0) as usize;
-            assert!(pixel(&px, size, column, row)[0] < 0x40, "the gap is dark at {size}px");
-            assert_eq!(pixel(&px, size, (a.x1 - 0.5) as usize, row)[..3], [255; 3], "the line is white at {size}px");
+            assert_eq!(pixel(&px, size, column, row)[3], 0, "the gap is clear at {size}px");
+            assert_eq!(pixel(&px, size, (a.x1 - 0.5) as usize, row), [255; 4], "the line is white at {size}px");
         }
     }
 
     #[test]
     fn the_dot_sits_in_the_upper_right_frame() {
         for size in [16, 24, 32, 64, 256] {
-            let l = layout_for(size, Look::Tile);
+            let l = layout_for(size);
             let (dot, _) = l.dot;
             let (dx, dy) = ((dot.x0 + dot.x1) / 2.0, (dot.y0 + dot.y1) / 2.0);
             let b = l.frames[1];
             assert!((dx - (b.x0 + b.x1) / 2.0).abs() < 1e-4 && (dy - (b.y0 + b.y1) / 2.0).abs() < 1e-4);
-            let px = rgba(size, Look::Tile);
+            let px = rgba(size, Look::Lines);
             let centre = pixel(&px, size, dx as usize, dy as usize);
-            assert!(centre[..3].iter().all(|c| *c >= 0xe0), "dot at {size}px: {centre:?}");
+            assert!(centre[3] >= 0xe0, "dot at {size}px: {centre:?}");
             // The lower right frame has no dot.
             let c = l.frames[2];
             let centre = pixel(&px, size, ((c.x0 + c.x1) / 2.0) as usize, ((c.y0 + c.y1) / 2.0) as usize);
-            assert_eq!(centre[..3], TILE, "empty frame at {size}px");
+            assert_eq!(centre[3], 0, "empty frame at {size}px");
         }
     }
 
     #[test]
     fn large_sizes_follow_the_design() {
-        // At 256 px one unit is 256 / 72 pixels and the symbol keeps its size.
-        let l = layout_for(256, Look::Tile);
-        let unit = 256.0 / 72.0;
-        let design = |u: f32| (u - 18.0) * unit;
+        // At 256 px the symbol fills the square inside the margin of 16 px.
+        let l = layout_for(256);
+        let unit = (256.0 - 32.0) / 44.96;
         let [a, b, c] = l.frames;
-        for (got, want) in [(a.x0, 33.12), (a.y0, 34.56), (a.y1, 73.44), (b.x1, 74.88), (c.y1, 73.44)] {
-            assert!((got - design(want)).abs() <= 1.5, "{got} vs {}", design(want));
-        }
+        let half = l.stroke / 2.0;
+        assert!((b.x1 + half - (a.x0 - half) - 44.96 * unit).abs() <= 2.0);
+        assert!((c.y1 + half - (a.y0 - half) - 42.08 * unit).abs() <= 2.0);
         assert_eq!(l.stroke, (3.2 * unit).round());
     }
 
     #[test]
     fn lines_are_white_on_transparent() {
-        for size in [18, 32, 64] {
+        for size in [16, 18, 32, 64] {
             let px = rgba(size, Look::Lines);
-            assert_eq!(pixel(&px, size, size / 2, 0)[3], 0, "transparent at the edge ({size}px)");
-            let l = layout_for(size, Look::Lines);
-            let a = l.frames[0];
-            assert!(a.x0 - l.stroke / 2.0 <= 2.0, "the lines fill the square ({size}px)");
             assert!(px.chunks_exact(4).all(|p| p[3] == 0 || p[..3] == INK), "straight alpha, white only");
+            assert!(px.chunks_exact(4).filter(|p| p[3] == 0).count() > size * size / 2, "mostly clear ({size}px)");
+            let a = layout_for(size).frames[0];
             let inside = pixel(&px, size, ((a.x0 + a.x1) / 2.0) as usize, size / 2);
             assert_eq!(inside[3], 0, "the frames are open inside ({size}px)");
         }
@@ -315,10 +309,10 @@ mod tests {
     #[test]
     fn paused_lines_are_grey_and_argb_matches_rgba() {
         let size = 32;
-        let paused = rgba(size, Look::PausedTile);
-        assert!(paused.chunks_exact(4).all(|p| p[..3] != INK), "no white while paused");
-        let px = rgba(size, Look::Tile);
-        for (p, v) in px.chunks_exact(4).zip(argb(size, Look::Tile)) {
+        let paused = rgba(size, Look::PausedLines);
+        assert!(paused.chunks_exact(4).all(|p| p[3] == 0 || p[..3] == PAUSED_INK), "grey while paused");
+        let px = rgba(size, Look::Lines);
+        for (p, v) in px.chunks_exact(4).zip(argb(size, Look::Lines)) {
             assert_eq!(v, u32::from(p[3]) << 24 | u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]));
         }
     }
