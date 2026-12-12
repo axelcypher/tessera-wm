@@ -122,7 +122,9 @@ impl App {
         let full = ui.max_rect();
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GAP_XL;
-            ui.add_space(theme::EDGE - theme::GAP_XL);
+            // The first widget gets no item spacing before it: the icon starts at the edge of
+            // the page content.
+            ui.add_space(theme::EDGE);
             self.app_icon(ui);
             ui.add_space(theme::GAP_XS);
             let current = self.page.area();
@@ -176,7 +178,7 @@ impl App {
         // with the text colour of the theme.
         let texture = self.icon_texture.get_or_insert_with(|| {
             let size = (theme::APP_ICON_SIZE * ui.ctx().pixels_per_point()).round().max(theme::APP_ICON_SIZE) as usize;
-            let image = egui::ColorImage::from_rgba_unmultiplied([size, size], &crate::icon::lines_rgba(size));
+            let image = egui::ColorImage::from_rgba_unmultiplied([size, size], &crate::icon::rgba(size));
             ui.ctx().load_texture("app-icon", image, egui::TextureOptions::LINEAR)
         });
         let size = vec2(theme::APP_ICON_SIZE, theme::APP_ICON_SIZE);
@@ -674,6 +676,43 @@ mod tests {
         assert_eq!(hit(gap), Hit::Caption);
         assert_eq!(hit(egui::pos2(700.0, rects.height + 20.0)), Hit::Client, "below the title bar");
         assert_eq!(hit(egui::pos2(700.0, 1.0)), Hit::Top, "the top edge resizes");
+    }
+
+    /// The app icon sits whole in the title bar: in line with the page content ([`theme::EDGE`]
+    /// from the left), centred in the height, at its full size.
+    #[test]
+    fn the_app_icon_keeps_its_distance_from_the_edge() {
+        let ctx = t::themed(egui::Theme::Dark);
+        let mut app = app(&ctx, "");
+        let mut rects = TitleBarRects::default();
+        let mut run = || {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+                ..egui::RawInput::default()
+            };
+            ctx.run(input, |c| {
+                theme::follow(c);
+                rects = egui::TopBottomPanel::top("title-bar")
+                    .frame(egui::Frame::new())
+                    .exact_height(theme::TITLE_BAR_HEIGHT)
+                    .show_separator_line(false)
+                    .show(c, |ui| app.title_bar(ui, CUSTOM))
+                    .inner;
+            })
+        };
+        let _ = run();
+        let out = run();
+        let icon = t::shapes(&out)
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+                _ => None,
+            })
+            .expect("the app icon is drawn");
+        assert!((icon.left() - theme::EDGE).abs() < 0.5, "{icon:?}");
+        assert!((icon.width() - theme::APP_ICON_SIZE).abs() < 0.5, "{icon:?}");
+        assert!((icon.center().y - rects.height / 2.0).abs() < 0.5, "{icon:?}");
+        assert!(icon.right() < rects.interactive[0].left(), "left of the first area tab");
     }
 
     /// Without the custom title bar (other systems, or subclassing failed) there are no window

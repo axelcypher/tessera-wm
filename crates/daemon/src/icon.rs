@@ -1,5 +1,5 @@
-//! The tray icon: the app symbol on its dark tile ([`tessera_common::symbol`]), readable on a
-//! light and a dark notification area.
+//! The tray icon: the app symbol as white lines on transparent ([`tessera_common::symbol`]),
+//! like every Latinum app icon.
 
 use tessera_common::symbol::{self, Look};
 
@@ -7,7 +7,7 @@ use tessera_common::symbol::{self, Look};
 /// grey.
 #[must_use]
 pub fn icon_pixels(size: usize, paused: bool) -> Vec<u32> {
-    symbol::argb(size, if paused { Look::PausedTile } else { Look::Tile })
+    symbol::argb(size, if paused { Look::PausedLines } else { Look::Lines })
 }
 
 #[cfg(test)]
@@ -15,12 +15,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_tray_icon_is_the_tile_with_transparent_corners() {
+    fn the_tray_icon_is_white_lines_on_transparent() {
         for size in [16, 20, 24, 32, 40, 48] {
             let px = icon_pixels(size, false);
             assert_eq!(px.len(), size * size);
-            assert_eq!(px[0], 0, "the rounded corner is clear at {size}px");
-            assert_eq!(px[(size / 2) * size + size / 2] >> 24, 255, "the middle is opaque at {size}px");
+            assert_eq!(px[0], 0, "the corner is clear at {size}px");
+            assert_eq!(px[(size / 2) * size + size / 2], 0, "no tile behind the lines at {size}px");
             assert!(px.iter().any(|p| p & 0x00ff_ffff == 0x00ff_ffff), "white lines at {size}px");
         }
     }
