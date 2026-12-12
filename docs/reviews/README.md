@@ -21,6 +21,7 @@ abgelegt und begründet die vergebene Note.
 | 1 – tessera-core (Nachtrag, kurz: eigene Layouts mit Zeilen, Resize eigener Layouts) | 12 | 8.9 | **bestanden** | [phase-1-attempt-12.md](phase-1-attempt-12.md) |
 | 1 – tessera-core (Nachtrag, kurz: Regel `scratchpad = true`) | 13 | 8.9 | **bestanden** | [phase-1-attempt-13.md](phase-1-attempt-13.md) |
 | 1 – tessera-core (Nachtrag, kurz: Minimieren erhält Stacks) | 14 | 8.9 | **bestanden** | [phase-1-attempt-14.md](phase-1-attempt-14.md) |
+| 1 – tessera-core (Nachtrag: Transparenz-Modi und Rahmen für vordere Fenster; mitgeprüft Phase 3) | 15 | 8.8 | **bestanden** | [phase-1-attempt-15.md](phase-1-attempt-15.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 2 | 8.0 | nicht bestanden | [phase-2-attempt-2.md](phase-2-attempt-2.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | vorläufig angenommen (Entscheidung des Auftraggebers) | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
@@ -83,11 +84,18 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung (Nachtrag, kurz: Layout Device layout, Auswahlkacheln, Apps-Seite scrollt getrennt) | 17 | 8.3 | nicht bestanden | [phase-6-attempt-17.md](phase-6-attempt-17.md) |
 | 6 – Einstellungsanwendung (Nachprüfung: P6v17-M1/N1) | 18 | 9.0 | **bestanden** | [phase-6-attempt-18.md](phase-6-attempt-18.md) |
 | 6 – Einstellungsanwendung (Nachtrag, kurz: Lyrics-Widget auf der Wallpaper-Seite) | 19 | 9.0 | **bestanden** | [phase-6-attempt-19.md](phase-6-attempt-19.md) |
+| 6 – Einstellungsanwendung (Nachtrag: Designsystem „Latinum Glas“, Lucide-Liniensymbole, App-Symbol T1) | 20 | 8.7 | **bestanden** | [phase-6-attempt-20.md](phase-6-attempt-20.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: P7v3-N1 bis N5) | 4 | 9.0 | **bestanden** | [phase-7-attempt-4.md](phase-7-attempt-4.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachprüfung: P7v4-N1/N2) | 5 | 9.2 | **bestanden** | [phase-7-attempt-5.md](phase-7-attempt-5.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachtrag: Buildnummer in der angezeigten Version) | 6 | 8.9 | **bestanden** | [phase-7-attempt-6.md](phase-7-attempt-6.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachprüfung: P7v6-N1 bis N3) | 7 | 9.0 | **bestanden** | [phase-7-attempt-7.md](phase-7-attempt-7.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachtrag: Release-Ablauf dev → main, Testbuilds, automatische Releases) | 8 | 8.7 | **bestanden** | [phase-7-attempt-8.md](phase-7-attempt-8.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachtrag: WiX-Installation im MSI-Schritt) | 9 | 9.0 | **bestanden** | [phase-7-attempt-9.md](phase-7-attempt-9.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachtrag: Signieren mit dem Latinum-Zertifikat, PR #29) | 10 | 8.8 | **bestanden** | [phase-7-attempt-10.md](phase-7-attempt-10.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachprüfung: P7v10-N1 bis N5) | 11 | 9.0 | **bestanden** | [phase-7-attempt-11.md](phase-7-attempt-11.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
 | 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
@@ -107,6 +115,18 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v7-N1 bis N4) | 8 | 8.8 | **bestanden** | [phase-9-attempt-8.md](phase-9-attempt-8.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: Lyrics als Wallpaper-Widget, gemeinsame Lyrics-Crate) | 9 | 8.9 | **bestanden** | [phase-9-attempt-9.md](phase-9-attempt-9.md) |
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v9-N1 bis N5) | 10 | 9.2 | **bestanden** | [phase-9-attempt-10.md](phase-9-attempt-10.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: letztes Wort bricht ab) | 11 | 8.9 | **bestanden** | [phase-9-attempt-11.md](phase-9-attempt-11.md) |
+| 9 – Wallpaper-Widgets (Nachprüfung: P9v11-N1 bis N3) | 12 | 9.1 | **bestanden** | [phase-9-attempt-12.md](phase-9-attempt-12.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: Homelab-Statuskacheln) | 13 | 8.4 | nicht bestanden | [phase-9-attempt-13.md](phase-9-attempt-13.md) |
+| 9 – Wallpaper-Widgets (Nachprüfung: P9v13-N1 bis N11) | 14 | 8.9 | **bestanden** | [phase-9-attempt-14.md](phase-9-attempt-14.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: Kacheln wie die Info-Leiste der Homepage, ohne Karte) | 15 | 8.9 | **bestanden** | [phase-9-attempt-15.md](phase-9-attempt-15.md) |
+| 9 – Wallpaper-Widgets (Nachprüfung P9v15-N1 bis N5; Nachtrag: Striche so hoch wie der Inhalt, Kacheln eines Monitors gleich hoch) | 16 | 9.0 | **bestanden** | [phase-9-attempt-16.md](phase-9-attempt-16.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: kurze Striche innerhalb einer Kachel, 24 px, mittig) | 17 | 9.1 | **bestanden** | [phase-9-attempt-17.md](phase-9-attempt-17.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: Zugangsdaten der Kacheln aus Standardpfaden, App-Liste für Castellan) | 18 | 9.1 | **bestanden** | [phase-9-attempt-18.md](phase-9-attempt-18.md) |
+| 9 – Wallpaper-Widgets (Nachprüfung: P9v18-N1 bis N5) | 19 | 9.3 | **bestanden** | [phase-9-attempt-19.md](phase-9-attempt-19.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: Zugangsdaten der Kacheln, `credman:`-Namen nach der Regel, Platzhalter mit Vault-Quelle, Abgleichstest) | 20 | 9.2 | **bestanden** | [phase-9-attempt-20.md](phase-9-attempt-20.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: k3s-Kachel ohne Namen, `credman:`-Namen unter `apps/` nur nach der Regel) | 21 | 9.2 | **bestanden** | [phase-9-attempt-21.md](phase-9-attempt-21.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: Vorschau neben den Einstellungen, alle Widgets, Überlappungen) | 22 | 8.7 | **bestanden** | [phase-9-attempt-22.md](phase-9-attempt-22.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
@@ -123,6 +143,8 @@ abgelegt und begründet die vergebene Note.
 | 12 – RGB-Canvas (Nachtrag: P12v2-N1..N3) | 3 | 9.1 | **bestanden** | [phase-12-attempt-3.md](phase-12-attempt-3.md) |
 | 12 – RGB-Canvas (Nachprüfung: P12v3-N1/N2) | 4 | 9.1 | **bestanden** | [phase-12-attempt-4.md](phase-12-attempt-4.md) |
 | 12 – RGB-Canvas (Nachprüfung: P12v4-N1) | 5 | 9.1 | **bestanden** | [phase-12-attempt-5.md](phase-12-attempt-5.md) |
+| 12 – RGB-Canvas (Nachtrag: WLED-Zonen aus Segmenten, Startecke für `ring`) | 6 | 8.7 | **bestanden** | [phase-12-attempt-6.md](phase-12-attempt-6.md) |
+| 12 – RGB-Canvas (Nachtrag: P12v6-M1, N1–N4, Rückgabe ohne Zonen, Weckruf am Ende von „aus“) | 7 | 9.0 | **bestanden** | [phase-12-attempt-7.md](phase-12-attempt-7.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (`stack`) | 1 | 8.7 | **bestanden** | [phase-13-attempt-1.md](phase-13-attempt-1.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13-M1, N1–N4) | 2 | 9.0 | **bestanden** | [phase-13-attempt-2.md](phase-13-attempt-2.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13v2-N1 bis N3) | 3 | 9.1 | **bestanden** | [phase-13-attempt-3.md](phase-13-attempt-3.md) |
@@ -130,15 +152,272 @@ abgelegt und begründet die vergebene Note.
 | 14 – Automatische Updates | 1 | 8.4 | nicht bestanden | [phase-14-attempt-1.md](phase-14-attempt-1.md) |
 | 14 – Automatische Updates (Nachprüfung: P14-H1, M1, N1–N4) | 2 | 8.8 | **bestanden** | [phase-14-attempt-2.md](phase-14-attempt-2.md) |
 | 14 – Automatische Updates (Nachtrag: P14v2-M1, N1, N2) | 3 | 8.8 | **bestanden** | [phase-14-attempt-3.md](phase-14-attempt-3.md) |
+| 14 – Automatische Updates (Nachtrag: privates Repository mit Token) | 4 | 8.9 | **bestanden** | [phase-14-attempt-4.md](phase-14-attempt-4.md) |
 | 15 – App-Regeln: Fenstervarianten und App-Seite | 1 | 8.75 | **bestanden** | [phase-15-attempt-1.md](phase-15-attempt-1.md) |
 | 15 – App-Regeln (Nachprüfung: P15-M1, P15-N1 bis N5) | 2 | 9.1 | **bestanden** | [phase-15-attempt-2.md](phase-15-attempt-2.md) |
 | 15 – App-Regeln (Nachtrag: ODER-Bedingungen, Pfad in Varianten, App-Icons) | 3 | 8.98 | **bestanden** | [phase-15-attempt-3.md](phase-15-attempt-3.md) |
 | 15 – App-Regeln (Nachprüfung: P15v3-M1, P15v3-N1/N2) | 4 | 8.83 | **bestanden** | [phase-15-attempt-4.md](phase-15-attempt-4.md) |
 | 15 – App-Regeln (Nachprüfung: P15v4-M1, P15v4-N1) | 5 | 9.35 | **bestanden** | [phase-15-attempt-5.md](phase-15-attempt-5.md) |
 | 15 – App-Regeln (Nachtrag: App-Gruppen) | 6 | 9.1 | **bestanden** | [phase-15-attempt-6.md](phase-15-attempt-6.md) |
+| 16 – Always on top in Fensterregeln (`always_on_top`) | 1 | 8.9 | **bestanden** | [phase-16-attempt-1.md](phase-16-attempt-1.md) |
+| 16 – Always on top (Nachtrag: Scratchpad-Optionen, App-Gruppen, aktueller dev-Stand) | 2 | 8.7 | **bestanden** | [phase-16-attempt-2.md](phase-16-attempt-2.md) |
+| 17 – Stream-Deck-Plugin | 1 | 8.30 | nicht bestanden | [phase-17-attempt-1.md](phase-17-attempt-1.md) |
+| 17 – Stream-Deck-Plugin (Nachprüfung: P17-M1, M2, N1 bis N4) | 2 | 8.91 | **bestanden** | [phase-17-attempt-2.md](phase-17-attempt-2.md) |
+| 17 – Stream-Deck-Plugin (Nachtrag: eigenständige Tasten) | 3 | 7.98 | nicht bestanden | [phase-17-attempt-3.md](phase-17-attempt-3.md) |
+| 17 – Stream-Deck-Plugin (Nachprüfung: P17v3-H1, N1 bis N5) | 4 | 8.90 | **bestanden** | [phase-17-attempt-4.md](phase-17-attempt-4.md) |
 
-## Offene Punkte (Stand 15.11.2026)
+## Offene Punkte (Stand 12.12.2026)
 
+- **Phase 12, Nachtrag WLED-Zonen und Ring-Startecke (Versuch 6, 8.7, bestanden; Versuch 7,
+  9.0, bestanden):** Mehrere Geräte mit demselben WLED-`host` und je einer `zone` (Segment des
+  Controllers, aus `/json/si`) teilen sich einen Streifen; `start_corner` für `ring`. Die Befunde
+  aus Versuch 6 sind behoben und in Versuch 7 nachgeprüft: P12v6-M1 (verliert ein Controller zur
+  Laufzeit alle Zonen, geht der Streifen mit Schwarz und Timeout 1 s an WLED zurück; „alles aus“
+  dunkelt ihn ab, nach dem Ende von „aus“ geht er wieder zurück, dafür weckt `clear_off` den
+  Worker einmal; eine zurückkehrende Zone holt ihn wieder), P12v6-N1 (2D über
+  `info.leds.matrix` abgelehnt, „Use main segment only“ und LED-Maps in `rgb.md`), P12v6-N2
+  (WLED-Text am Zonenfeld), P12v6-N3 (`Segment 1` als Nummer, Namen ohne Rücksicht auf Groß- und
+  Kleinschreibung auch außerhalb von ASCII), P12v6-N4 (Meldung beim Kopieren eines ganzen
+  Streifens). Die beiden niedrigen Befunde aus Versuch 7 danach behoben, nicht nachgeprüft:
+  P12v7-N1 (`tesserac check` prüft `led_count` einer WLED-Zone nicht mehr, wie der Plan) und
+  P12v7-N2 (ein schon zurückgegebener Streifen bekommt beim Beenden kein zweites Schwarz). Dazu
+  die Doku zum Streifen, dessen Zonen von Anfang an fehlen, und zwei zu lange Kommentarzeilen.
+  Offen ohne Abzug: Nach „aus“ → zurückgegeben kann bis zur nächsten Prüfung das alte Urteil
+  „Tessera sends its frames…“ stehen; beim Wechsel ganzer Streifen → Zonen zur Laufzeit gibt es
+  ein enges, nicht reproduziertes Zeitfenster für eine kurze Rückgabe. Die Tests beider Reviewer
+  sind als `review_p12a6` und `review_p12a7` in `tessera-rgb`, `tessera-config` und
+  `tessera-settings` übernommen. Am echten Gerät zu prüfen: Laufrichtung und erste LED an der
+  Lochwand, Verhalten beim Laden eines WLED-Presets mit anderen Segmenten.
+- **Phase 7, Nachtrag Signieren mit dem Latinum-Zertifikat (Versuch 10, 8.8, bestanden):** Keine
+  Befunde der Stufen Hoch oder Mittel. Danach behoben: P7v10-N2 (Modulkommentar des Updaters),
+  P7v10-N3 (SmartScreen warnt auch nach dem Vertrauen, `installation.md`), P7v10-N5 (CI-Job
+  „Signing certificate and docs“ mit `.github/scripts/check-signing.sh`, übernommen aus
+  `review-tests/phase-7-attempt-10.sh`). Zu P7v10-N4: `sign.ps1` nimmt `NotTrusted` (Zertifikat
+  ausdrücklich gesperrt) nicht mehr an, nur `Valid` und `UnknownError`; eine Kettenprüfung mit
+  `X509Chain` bringt bei einem fest eingetragenen Fingerabdruck eines selbst ausgestellten
+  Zertifikats nichts dazu. Teilweise P7v10-N1: Testbuilds bekommen das Zertifikat nur noch auf
+  `dev`; eine Umgebung (Environment) mit Branch-Regel für die Secrets ist eine Einstellung des
+  Repositorys und liegt beim Auftraggeber. Versuch 11 (9.0, bestanden) hat das nachgeprüft. Offen
+  (Niedrig): P7v11-N1 (ein Probelauf von *Release* von Hand auf einem beliebigen Branch bekommt
+  die Secrets und signiert; wirksam schließt das erst die Umgebung mit Branch-Regel) und P7v11-N2
+  (`releasing.md` nennt die Bindung an `dev` und dieses Restrisiko noch nicht).
+  `review-tests/phase-7-attempt-10.sh` erwartet den alten Secret-Ausdruck; seine Prüfung lebt in
+  `.github/scripts/check-signing.sh` weiter.
+- **Phase 17, Stream-Deck-Plugin (Versuch 4, 8.90, bestanden):** Alle Befunde aus Versuch 3 sind
+  behoben (Beleg im Bericht, mit Umgehungsversuchen der Bestätigung). Die drei neuen Befunde (alle
+  Niedrig) danach behoben, nicht nachgeprüft: P17v4-N1 (Einstellungen, die eine offene Seite von
+  außen erreichen, wurden mit der nächsten Änderung bestätigt; jetzt erst wieder nach erneutem
+  Eintragen der Adresse, wenn Art, Adresse oder ein Zugangsdatenfeld abweichen), P17v4-N2 (die
+  deutsche Taste kürzte „bestätigen“; jetzt „in Einstellungen bestätigen“, mit Test, dass die
+  Meldungen der Taste in beiden Sprachen ungekürzt passen) und P17v4-N3 (vor dem Bestätigen nennt
+  die Seite jetzt auch die Zugangsdaten, die mitgingen, als Verweise; Antwortfeld `sends`). Die
+  Tests des Reviewers sind in `crates/streamdeck/tests/confirmation.rs` und
+  `tests/pi/pi_page.test.js` übernommen. Rest ohne Befund: Das Ersetzen von Zwischenständen gilt
+  nur innerhalb eines Laufs; eine später umgebaute Taste lässt ihre alte Kachel bis zu 30 Tage in
+  der App-Liste. Am Gerät zu prüfen: Die globalen Einstellungen des Plugins dürfen nicht im
+  exportierten Profil liegen.
+- **Phase 17, Stream-Deck-Plugin (Versuch 3, Nachtrag eigenständige Tasten, 7.98, nicht
+  bestanden):** Behoben und in Versuch 4 nachgeprüft: P17v3-H1 (Tasten aus importierten Profilen
+  schickten Zugangsdaten an beliebige Adressen; jetzt fragt das Plugin nur Kacheln ab, die auf
+  diesem Rechner bestätigt sind: Adresse auf der Einstellungsseite eingetragen oder Host genannt
+  und „Bestätigen“ gedrückt; die Bestätigungen liegen in den globalen Einstellungen, nur
+  bestätigte Kacheln kommen in die App-Liste), P17v3-N1 (Zwischenstände beim Einrichten; eine
+  neu bestätigte Kachel ersetzt die zuvor von derselben Taste bestätigte, wenn keine andere Taste
+  sie zeigt), P17v3-N2 (dauerhaft sichtbare Tasten werden täglich vermerkt), P17v3-N3 (Felder
+  anderer Arten werden leer gespeichert), P17v3-N4 (Hinweise von `tessera validate` auf der
+  Einstellungsseite) und P17v3-N5 (Doc-Kommentar), dazu die beiden Kleinigkeiten aus der
+  Codequalität (`LEVEL_RANGE`, `MAX_NAME`). Die Tests des Reviewers sind umgedreht in
+  `crates/streamdeck/tests/trust_and_settings.rs` und `tests/pi/pi_page.test.js` übernommen.
+- **Phase 16, Nachtrag Scratchpad-Optionen und App-Gruppen (Versuch 2):** Auf die Wünsche des
+  Auftraggebers vom 01.12.2026 (Scratchpad „always on top“, an einen Monitor pinnen, bei
+  Fokusverlust ausblenden; `always_on_top` auch für App- und Gruppenregeln) mit 8.7 bestanden,
+  zusammen mit dem nie gemergten Stand von #16 auf dem aktuellen `dev`. P16-N1 bis P16-N3 sind
+  nachgeprüft und behoben, P16-N4 weitgehend. Die neuen Befunde sind danach behoben, nicht
+  nachgeprüft: P16v2-M1 (mittel: ein anderes Fenster desselben Prozesses hielt das Scratchpad
+  offen; jetzt zählen nur besitzte und nicht verwaltete Fenster des Prozesses als eigene, Desktop
+  und Taskleiste ausgenommen), P16v2-N1 und P16v2-N2 (ein Fokusbericht ohne Fenster bzw. ein
+  verspäteter Bericht nach doppeltem `toggle-scratchpad`; jetzt merkt sich der Kern, ob das
+  gezeigte Fenster seit dem Zeigen den Fokus hatte) und P16v2-N3 (Review-Tests samt Zufallstest
+  als `crates/core/src/wm/tests_p16v2.rs` übernommen, Desktop-Test ergänzt, die Daemon-Simulation
+  läuft mit `scratchpad.always_on_top` und `hide_on_focus_loss`, die Warnung bei fehlendem
+  gepinntem Monitor kommt einmal). Die Nachprüfung (im selben Bericht) bestätigt M1, N1 und N2
+  als behoben; ihre zwei neuen niedrigen Befunde sind danach bearbeitet, nicht nachgeprüft: Kommt
+  der Fokusbericht vor dem Wiederherstellen aus der Taskleiste oder vor der Rückkehr von einem
+  anderen Desktop, zählt das Fenster jetzt als fokussiert (Test
+  `scratchpad_options_hide_on_focus_loss_with_the_focus_report_first`); dass ein Dialog eines
+  anderen Fensters desselben Prozesses als eigenes zählt, ist als Grenze dokumentiert (lösbar nur
+  mit dem Wurzelbesitzer). Die Simulation schaltet die Scratchpad-Optionen nur noch in
+  Konfiguration 0 und Variante 4 ein, in 1 bis 3 gilt der Standard. Offen, niedrig: Die
+  Simulation kennt weiterhin kein `always_on_top = false`, und das Harness wendet `SetTopmost`
+  sofort an. Unter echtem Windows nicht geprüft (Checkliste in HANDOFF.md).
+- **Phase 16 (Always on top in Fensterregeln):** Versuch 1 (`always_on_top = true/false` in
+  `[[rules]]` und `[[rules.windows]]`, Wunsch des Auftraggebers vom 28.11.2026) mit 8.9 bestanden.
+  Die niedrigen Befunde sind danach behoben, nicht nachgeprüft: P16-N1 (Berichte kurz nach der
+  eigenen, asynchronen Anfrage verbrauchten Korrekturen; jetzt 0,4 s Schutzfrist, und der Start
+  nach einem Absturz gibt dem Kern den zurückgegebenen Zustand vor), P16-N2 (`false` für ein
+  besitztes Fenster pendelte mit seinem Besitzer; `false` gilt für Dialoge jetzt nicht, sie folgen
+  ihrem Fenster), P16-N3 (die erste Anfrage zählt nicht mehr als Korrektur, also vier Korrekturen
+  in 10 s wie dokumentiert; Doku zur Freigabe und zur Rückgabe präzisiert) und P16-N4 (die
+  Review-Tests samt Zufallstest mit `true`/`false` sind als `crates/core/src/wm/tests_p16v1.rs`
+  übernommen, dazu ein Daemon-Test für den Start nach Absturz und ein Rendertest der
+  Einstellungsanwendung). Offen, niedrig: Die Daemon-Simulation kennt weiterhin nur `true` an
+  `float.exe` und prüft nur nach Stopp und Absturz. Unter echtem Windows nicht geprüft: ob das
+  Fenster über einem fokussierten Fenster bleibt, ob Rahmen und Stapelleiste dahinter liegen und
+  wie schnell `SWP_ASYNCWINDOWPOS` ausgeführt wird.
+- **Phase 17, Stream-Deck-Plugin (Versuch 2, 8.91, bestanden):** Alle Befunde aus Versuch 1 sind
+  behoben (Beleg im Bericht). Die drei neuen Befunde (alle Niedrig) danach behoben, nicht
+  nachgeprüft: P17v2-N1 (die erste Antwort einer Kachel ging verloren, wenn sie bei verdeckter
+  Taste eintraf; jetzt behält das Plugin Ergebnisse aller Kacheln der Konfiguration), P17v2-N2
+  („nach zehn Minuten vergessen“ galt nur, wenn zwischendurch etwas geschah; jetzt vergisst
+  `set_plan` zuerst, und das Plugin zeigt ein Ergebnis nach mindestens `REST` außer Sicht nicht
+  mehr) und P17v2-N3 (Prüfpunkt in `HANDOFF.md` umformuliert: eine schon offene
+  Einstellungsseite bemerkt das Ende des Plugins nicht). Die Rust-Tests des Reviewers sind in
+  `crates/streamdeck/tests/connection_and_pages.rs` übernommen; der JS-Test zu P17v2-N3 nicht,
+  weil er nur den alten Prüfpunkt belegt. Am Gerät weiter nicht geprüft: Data-URL, Schrift,
+  Paket per Doppelklick, Übernahme der App-Liste durch Castellan.
+- **Phase 17, Stream-Deck-Plugin (Versuch 1, 8.30, nicht bestanden):** P17-M1 (lange Texte von
+  Fernsystemen wurden in quadratischer Zeit eingepasst; jetzt vor dem Einpassen auf 160 Zeichen
+  gekürzt), P17-M2 (ein Seitenwechsel verwarf Ergebnis, laufende Abfrage und „seit“; jetzt ruht
+  eine Abfrage außerhalb des Plans 10 Minuten in `TileThread`, und das Plugin behält die
+  Ergebnisse), P17-N1 (Einstellungsseite ohne Antwort des Plugins; jetzt Ladezustand, danach „Das
+  Plugin antwortet nicht“ mit dem Pfad des Logs), P17-N2 (U+FFFE/U+FFFF im SVG), P17-N3
+  (50-ms-Abfrage der Schleife; jetzt Lese-Thread und `select!`) und P17-N4 (Doku) behoben,
+  nachgeprüft in Versuch 2. Die Review-Tests sind in `crates/streamdeck/tests/behaviour.rs`
+  übernommen, die Einstellungsseite hat einen eigenen Test (`tests/pi_page.rs` mit node).
+- **Phase 1, Nachtrag Transparenz-Modi (Versuch 15):** Auf den Wunsch des Auftraggebers vom
+  28.11. (im Transparenzmodus scheinen überlappende Fenster durcheinander durch, ohne Blur lösen;
+  alle Varianten umschaltbar) mit 8.8 bestanden: `transparency.mode` (`uniform`, `overlap`,
+  `floating` mit `floating_alpha`) und `transparency.front_border` (`border.colors.front`).
+  P1v15-N1 (mittel: ein nativ maximiertes gekacheltes Fenster zählte mit seiner Kachel statt mit
+  dem Monitor), P1v15-N2 (niedrig: nie fokussierte überlappende ungekachelte Fenster hatten
+  denselben Rang; jetzt entscheidet die Reihenfolge, in der Tessera sie übernommen hat) und
+  P1v15-N4 (niedrig: `front_border` ohne `enabled` wirkungslos und undokumentiert; jetzt
+  dokumentiert, mit Warnung) danach behoben, nicht nachgeprüft. P1v15-N3 (niedrig: Verschiebungen
+  durch die Anwendung und zur Laufzeit umgeschaltetes Always-on-top erreichen den Kern nicht) und
+  P1v15-N5 (niedrig: Wiederherstellen ohne Aktivierung bei `window_hiding = "minimize"`) sind als
+  Grenzen der Schätzung in docs/configuration.md beschrieben, nicht behoben. Die Review-Tests sind
+  in `crates/core/src/wm/tests_transparency.rs` übernommen. Am echten Bildschirm nicht geprüft.
+- **Phase 7, Nachtrag Release-Ablauf (Versuch 8, bestanden):** P7v8-M1 (Updater-Texte versprachen
+  Testbuilds im Kanal `prerelease`) und P7v8-N1 (`<run number>` in der Versionstabelle) sind im selben PR
+  als Textkorrektur behoben. Offen (Niedrig): P7v8-N2 (Attestierung mit `--source-ref refs/tags/…` passt
+  nicht zu automatischen Releases aus `main`), P7v8-N3 (nach Abbruch von `publish` und „Re-run all jobs“
+  fehlt das Release), P7v8-N4 (Testbuild von Hand kann einen `dev`-Testbuild im Buildordner
+  überschreiben), P7v8-N5 (kein regulärer Test für `.github/scripts/release.sh`).
+- **Phase 7, Nachtrag WiX-Installation (Versuch 9, bestanden):** WiX kommt je Job aus nuget.org in den
+  temporären Ordner des Jobs, weil helen keine NuGet-Quelle hat. P7v9-N1 (Niedrig: Bedarf des Windows-Runners
+  nur im Workflow-Kommentar) danach in `HANDOFF.md` behoben, nicht nachgeprüft.
+- **Phase 9, Nachtrag Vorschau der Widgets (Versuch 22):** Auf die Rückmeldung des
+  Auftraggebers (zum Platzieren scrollen, dann keine Vorschau; andere Widgets und Überlappungen
+  nicht sichtbar) steht die Vorschau auf breiter Seite neben Liste und Einstellungen, zeigt alle
+  Widgets des Monitors, markiert Überlappungen (rot, ⚠ in der Liste, Zeile unter der Vorschau),
+  wählt per Klick und verschiebt per Ziehen; die Platzierungs-Regler stehen unter der Vorschau.
+  Mit 8.7 bestanden. Danach behoben, nicht nachgeprüft: P9v22-N1 (mittel: das Ziehen hielt den
+  Abstand zur gespeicherten Position, eine an den Rand geschobene Kachel folgte dem Zeiger erst
+  nach bis zu einer Kachelbreite, `nan` wurde zurückgeschrieben; jetzt hält es den Abstand zur
+  gezeichneten Stelle, `Footprint::at`, und schreibt nur endliche Werte), N2 (ein Klick auf das
+  gewählte Widget lässt es stehen), N3 (die Karten der Abschnitte schneiden an ihrem inneren
+  Rand, damit die Hilfezeilen sie nicht über die linke Spalte hinaus verbreitern), N4 (die
+  Vorschau zeichnet die Lyrics im in den Monitor geschobenen Block), N5 (das Band der Spur
+  enthält den Schein der Linie), N6 (Kommentar an `Scene::selected`). Die Review-Tests sind als
+  `crates/settings/tests/review_p9a22_area.rs` und
+  `crates/settings/src/ui/widget_editor/review_p9a22_ui.rs` übernommen; die Tests zu N1 bis N3
+  prüfen jetzt die Behebung. Der Bericht entstand als Versuch 21 gleichzeitig mit Versuch 21
+  der Zugangsdaten (PR #23); abgelegt als Versuch 22, Nummer und IDs (P9v21 → P9v22) angepasst,
+  sonst unverändert.
+- **Phase 9, Nachtrag Homelab-Statuskacheln (Versuche 13/14):** Sieben Kacheln (`kubernetes`,
+  `glances`, `crontab-ui`, `backup-ui`, `gatus`, `argocd`, `komodo`) als freie Wallpaper-Widgets,
+  mit 8.4 nicht bestanden. Danach behoben: P9v13-N1 (mittel: `source_error` nannte die Adresse;
+  jetzt Pfad und Grund), P9v13-N2 (mittel: eine fehlgeschlagene Aufgabe nach den nächsten drei war
+  unsichtbar; jetzt stehen Probleme vorn), P9v13-N3 (eine Adresse, die der Transport nicht
+  zerlegen kann, ist ein Fehler der Prüfung; die Kachel wird nicht gezeichnet), N4 (Farbe nach dem
+  gerundeten Wert), N5 (backup-ui-Zeit als Text statt erfundener Uhrzeit), N6 (ein geleertes Feld
+  entfernt den Schlüssel; „Open nothing“ für keinen Link), N7 (Doku: 32 Widgets, Standardtitel,
+  Zeitlimit je Schritt), N8 (Desktop-Prüfung auch beim Drücken), N9 (Header und Secret werden
+  gelöscht), N10 (Kommentar und Doku zu Vollbild auf einem anderen Monitor), N11 (`opacity = 0`
+  zählt als unsichtbar). Die Review-Tests sind als `crates/fx/src/review_p9a13.rs` übernommen und
+  prüfen jetzt die Korrekturen. In Versuch 14 mit 8.9 nachgeprüft, alle Befunde behoben.
+  P9v14-N1 bis N5 (alle niedrig: Tabelle der Anfragen durch einen Absatz geteilt; eine Kachel mit
+  `opacity = 0` wurde weiter abgefragt und als `drawing` gemeldet; Schema nannte noch „the next
+  three jobs“; Kommentar zu `ago_en`; Host in Fehlern nur in gleicher Schreibweise entfernt)
+  danach behoben, nicht nachgeprüft; die Tests sind als `crates/fx/src/review_p9a14.rs`
+  übernommen. Am echten Bildschirm und gegen die echten Systeme nicht geprüft.
+- **Phase 9, Nachtrag Kacheln wie die Info-Leiste (Versuch 15):** Auf die Rückmeldung des
+  Auftraggebers („sieht nicht aus wie in dem Dashboard“, „nie von Hintergrundkarten die Rede“,
+  Trennstriche einheitlich) zeichnen die Kacheln die Gruppen der Homepage-Info-Leiste nach: keine
+  Karte, Spalten von 104 px, Wert, Tag, Mini-Icon und Balken, jeder Trennstrich zwei Zeilen hoch.
+  Mit 8.9 bestanden. P9v15-N1 bis N5 (alle niedrig: fehlendes Longhorn ließ die Spalte wortlos
+  wegfallen; Trennstrich nicht auf ganzen Pixeln; Vorschau mit dunkler Schrift kaum sichtbar;
+  englische Wochentage zu breit für die Zeitspalte; Doku „two or three rows“ und Höhe der
+  Crontab-Liste) danach behoben, nicht nachgeprüft; die Tests sind als
+  `crates/fx/src/review_p9a15.rs` übernommen und prüfen die Korrekturen. In Versuch 16 mit 9.0
+  nachgeprüft, alle Befunde behoben. Versuch 16 prüft auch den Nachtrag nach Homelabs Änderung
+  der Info-Leiste (gitops-homelab #129): jeder Strich so hoch wie der Körper, die Kacheln einer
+  Oberfläche teilen die Körperhöhe der höchsten. P9v16-N1 und N2 (niedrig: Doku „gleich lang“
+  ohne „bei gleicher `scale`“; veraltete Kommentare zu `BODY` und `MAX_BODY`, zwei lange
+  Doku-Zeilen) danach behoben, nicht nachgeprüft; die Tests sind als
+  `crates/fx/src/review_p9a16.rs` übernommen. Versuch 17 prüft den Nachtrag nach Homelabs
+  nächster Änderung (gitops-homelab #144): die Striche innerhalb einer Kachel sind fest 24 px
+  hoch und mittig zum Körper. Mit 9.1 bestanden. P9v17-N1 (niedrig: veraltete Doku von
+  `layout_in`, „half of two rows“) danach behoben, nicht nachgeprüft; die Tests sind als
+  `crates/fx/src/review_p9a17.rs` übernommen. Offen, niedrig und optional: P9v17-N2 (y und Höhe
+  des Strichs nicht gerundet, bei 125 % und 150 % liegen die Enden zwischen zwei Pixeln). Der
+  Direct2D-Renderer ist nur gebaut, nicht am echten Bildschirm geprüft.
+- **Phase 9, Nachtrag Zugangsdaten aus Standardpfaden (Versuch 18):** Leere Zugangsfelder der
+  Kacheln lesen den Standard-Eintrag im Windows-Tresor, den Castellan aus Vault füllt;
+  `vault:`-Verweis, App-Liste `tessera.json` (Daemon), Einstellungsseite „Credentials“. Mit 9.1
+  bestanden. P9v18-N1 bis P9v18-N5 (alle niedrig) danach behoben und in Versuch 19 mit 9.3
+  nachgeprüft:
+  N1 (ein allein geschriebener `username` oder `password` braucht den Standard-Eintrag der
+  anderen Hälfte; fehlt er, nennt die Kachel ihn, statt still ohne Anmeldung zu fragen; nur bei
+  zwei leeren Feldern bleibt es beim Fragen ohne Anmeldung), N2 (die Liste gilt erst nach
+  erfolgreichem Schreiben als geschrieben; ein Fehlschlag wird nach 5 s einmal und bei der
+  nächsten Veröffentlichung erneut versucht, keine Schleife), N3 (eine Regel
+  `tessera_homelab::credential_value` für Kachel und Seite: leerer Wert, auch nur Zeilenende,
+  ist „Missing“), N4 (der lange Text bleibt nur auf Englisch im Status, wie der ganze Status;
+  die ungenutzte deutsche Fassung `TileError::missing_text` ist entfernt, begründet in
+  `docs/wallpapers.md`), N5 (das maskierte Feld hat keinen Undo-Speicher mehr, sein Zustand wird
+  beim Schließen entfernt; Doku von `SecretValue` auf „best effort“ angepasst). Die
+  Review-Tests sind als `crates/homelab/src/review_p9a18.rs` übernommen; der Test zu N1 prüft
+  jetzt die Behebung. P9v19-N1 (niedrig: Enter speicherte im Dialog „Store value“ nicht, weil
+  der Dialog den Fokus zurückholte, bevor er Enter las) danach behoben, nicht nachgeprüft; die
+  Review-Tests aus Versuch 19 sind als `crates/homelab/src/review_p9a19.rs`,
+  `crates/daemon/src/review_p9a19.rs` und `crates/settings/src/ui/review_p9a19_ui.rs` übernommen
+  (der Enter-Test prüft jetzt die Behebung). Windows-Laufzeit (echter Tresor) nur gebaut.
+- **Phase 9, Nachtrag Zugangsdaten-Regel der Latinum-Apps (Versuch 20):** `credman:`-Namen nach
+  der Regel (`apps/<pfad>/<FELD>`) gelten als `vault:`-Verweis, leere Felder zeigen die
+  Vault-Quelle (`apps/<pfad>#<FELD>`), Abgleichstest über den Leser. Mit 9.2 bestanden. Danach
+  behoben, nicht nachgeprüft: P9v20-N1 (niedrig: der Abgleichstest prüft jetzt auch Felder ohne
+  Standard; Test `fields_without_a_standard_are_listed_as_read` aus
+  `review-tests/tessera-phase-9-attempt-20/homelab_review_p9a20.rs` in `crates/homelab/src/app_list_match.rs`
+  übernommen) und P9v20-N2 (niedrig: Regel bei `password`, `api_key`/`api_secret` in
+  configuration.md, in den Feld-Kommentaren und im Schema). Im selben Zug, auf die Rückmeldung des
+  Auftraggebers („Komodo kommt aus Vault, k3s nicht“): eine `kubernetes`-Kachel ohne `name` liest
+  den Standard unter dem Namen, den sie aus dem Host ihrer Adresse zeigt (nur eine IP braucht
+  weiter einen Namen), und ein `credman:`-Name unter `apps/`, der der Regel nicht folgt (etwa der
+  abgetippte Platzhalter `apps/<pfad>#<FELD>`), ist ein Fehler mit beiden richtigen
+  Schreibweisen. Nachtrags-Review dazu: Versuch 21 (unten).
+- **Phase 9, Nachtrag k3s-Kachel ohne Namen und `credman:`-Namen unter `apps/` (Versuch 21):**
+  Geprüft `9c3b2cc`, mit 9.2 bestanden; P9v20-N1 und N2 bestätigt behoben. Danach erledigt:
+  P9v21-N2 (niedrig: der Host-Rückfall läuft jetzt durch den Leser; die Reviewer-Tests aus
+  `review-tests/tessera-phase-9-attempt-21/homelab_review_p9a21.rs` sind als
+  `crates/homelab/src/review_p9a21.rs` übernommen) und P9v21-N3 (niedrig: der Halbsatz „another
+  name under `apps/` is refused“ steht jetzt auch in der Modul-Doku von `secret.rs`, der Hilfe im
+  Editor, settings.md und den Zeilen `password` und `api_key`/`api_secret` von configuration.md).
+  Offen bleibt P9v21-N1 (niedrig: Platzhalter und Warnung bei fehlendem Kubernetes-Standard
+  unterscheiden nicht zwischen „kein Name“, „Name ist kein Pfadsegment“ und „Host ist kein
+  Pfadsegment“), dazu Hinweis H1 (ein Host in Großbuchstaben neben einem gleich lautenden Namen
+  in Kleinbuchstaben ist ein Konflikt; bei Bedarf mit Homelab klären).
+- **Phase 9, Nachtrag letztes Wort bricht ab (Versuche 11/12):** Auf den Wunsch des Auftraggebers
+  (das letzte Wort jeder Zeile des Lyrics-Widgets soll nach dem Singen „vom Satz abbrechen“) mit
+  8.9 bestanden. P9v11-N1 (mittel: endet eine Zeile erst mit dem Beginn der nächsten, wie in
+  Enhanced-LRC üblich, brach das Wort nie ab), P9v11-N2 (niedrig: dieselbe Zeile zweimal
+  hintereinander, das jüngere Wort mit der Pose des älteren) und P9v11-N3 (niedrig: ein RTL-Wort
+  am Ende einer LTR-Zeile kippte von der Zeile weg) behoben; die Review-Tests sind als
+  `crates/fx/src/win/review_p9a11.rs` übernommen und prüfen jetzt die Korrekturen. In Versuch 12
+  mit 9.1 nachgeprüft. P9v12-N1 (niedrig: endete eine Zeile knapp vor der nächsten, galt sie nur
+  für den Rest der Lücke als vorbei, oft wenige Millisekunden) danach behoben, nicht nachgeprüft;
+  die Tests sind als `review_p9a12.rs` übernommen. Am echten Bildschirm und mit einem echten Player
+  nicht geprüft.
 - **Phase 9, Nachtrag Lyrics als Wallpaper-Widget (Versuche 9/10):** Auf die Rückmeldung zu 0.4.0
   („unter Look > Wallpaper > Widgets sehe ich nur Heartbeat“; gewünscht war am 12.11. ein
   Audio-Widget fürs Wallpaper) mit 8.9 bestanden. P9v9-N1 (mittel: Überhang der Glyphen nicht im
@@ -148,6 +427,22 @@ abgelegt und begründet die vergebene Note.
   (niedrig: schlugen Linie und Text im selben Bild fehl, ging der Fehler der Linie verloren) danach
   behoben, nicht nachgeprüft. Die Review-Tests sind als `crates/fx/src/win/review_p9a9.rs` und
   `review_p9a10.rs` übernommen. Am echten Bildschirm und mit einem echten Player nicht geprüft.
+- **Phase 6, Nachtrag Designsystem „Latinum Glas“, Liniensymbole und App-Symbol T1 (Versuch 20):**
+  Mit 8.7 bestanden. Nur das Einstellungsfenster ist neu gestaltet: Bar, Stackbar, Rahmen, fx,
+  Widgets und Konfiguration sind unverändert. P6v19-N1 ist nachgeprüft und behoben. Offen ist
+  P6v20-M1 (mittel): Das Fenster behält `WS_SYSMENU`, und der DWM-Rahmen ist ganz ausgedehnt. So
+  könnten die nativen Fensterknöpfe hinter dem Schleier durchscheinen, die bekannte Falle aus den
+  Tokens. Das ist am Gerät zu prüfen und dann zu beheben oder zu vermerken. Offen und niedrig:
+  - P6v20-N1: Dunkelmodus des Acryls nicht selbst gesetzt.
+  - P6v20-N2: Kommentar „darker“ falsch, Kontrast von `#9a9a9a` mit Glas ohne Spielraum.
+  - P6v20-N3: Menüeinträge 26/Ecken 6 und Bildlaufleisten nicht nach Token und nicht vermerkt.
+  - P6v20-N4: CHANGELOG ohne Glas und T1.
+  - P6v20-N5: transparente Fläche auch ohne mögliches Glas.
+  - P6v20-N6: Ecken der Symbole nicht rund, Endpunkte bei halber Deckkraft.
+
+  Die Review-Tests (Parser-Fuzz, Bögen, Zeichnen, App-Symbol in allen Größen) liegen in
+  `review-tests/phase-6-attempt-20.rs`. Glas, Titelleiste und Schärfe der Symbole unter Windows
+  sind nicht geprüft.
 - **Phase 6, Nachtrag Lyrics-Widget auf der Wallpaper-Seite (Versuch 19):** Mit 9.0 bestanden.
   P6v19-N1 (niedrig: die Zeile „New widget“ brach nicht um, **Add widget** fiel bei schmalem
   oder vergrößertem Fenster heraus) danach behoben, nicht nachgeprüft. Die Review-Tests sind als
@@ -201,13 +496,16 @@ abgelegt und begründet die vergebene Note.
   korrigiert, Gerät bleibt bei kurz unlesbarem Namen) danach behoben, nicht nachgeprüft; die
   Review-Tests laufen als `crates/fx/tests/review_p9a7.rs` und `review_p9a8.rs`. Live-Test mit
   echtem Loopback-Audio und echten Geräten steht aus.
-- **Phase 14 (Automatische Updates):** Bestanden (Versuch 2: 8.8, Nachtrag Versuch 3: 8.8).
-  P14-H1, N1–N3, P14v2-M1, N1, N2 behoben und nachgeprüft. P14-N4 teilweise (ohne Test:
-  `WinHttp::download`, Balloon-Klick, CLI-Ablauf). P14-M1: das Repository ist privat; die Doku
-  nennt die Voraussetzung, ein 404 wird erklärt; ob es öffentlich wird, entscheidet der
-  Auftraggeber. Aus Versuch 3 nach dem Review direkt behoben, nicht nachgeprüft: P14v3-N1 (auch
-  der Unterordner `updates` des Maschinenordners darf kein Link sein; Test mit `mklink /J`),
-  P14v3-N2 (`elevated` in `docs/ipc.md`).
+- **Phase 14 (Automatische Updates):** Bestanden (Versuch 2: 8.8, Nachträge Versuch 3: 8.8 und
+  Versuch 4: 8.9). P14-H1, N1–N3, P14v2-M1, N1, N2 und P14v3-N1, N2 behoben und nachgeprüft.
+  P14-M1 in Versuch 4 nachgeprüft: Mit einem Lese-Token im Eintrag `latinum/github/releases` der
+  Anmeldeinformationsverwaltung liest Tessera das private Repository (Entscheidung des
+  Auftraggebers vom 28.11.2026). P14-N4 teilweise (ohne Test: `WinHttp::download`, Balloon-Klick,
+  CLI-Ablauf, `credential_token`, Abschalten der Redirects, `Location`). Aus Versuch 4 nach dem
+  Review direkt behoben, nicht nachgeprüft: P14v4-N1 (abgelehnter Datei-Download erklärt das
+  Token), P14v4-N2 (umgezogenes Repository wird erklärt) und P14v4-N3 (`cmdkey … /pass` fragt das
+  Token verdeckt ab). Die Tests des Reviewers stehen in `crates/daemon/src/updater/tests.rs`
+  (`p14v4_*`). Ein echter Lauf gegen GitHub mit Token steht aus.
 - **Phase 1:** Mit 8.5 bestanden. Die niedrigen Befunde sind nach dem Review in `4bcea24`
   behoben, nicht nachgeprüft: RV5-1 (nach Neustart oder Reload blieb ein nativ maximiertes,
   verstecktes Fenster in Kachelgröße maximiert), RV5-2 (Parken + App-Hide im Minimize-Modus),
@@ -579,6 +877,24 @@ abgelegt und begründet die vergebene Note.
   Alle drei in `9ebf1d0` behoben, nachgeprüft in Versuch 5 (9.2; die Einstellungen können beim
   Abmelden oder Herunterfahren nicht hängen bleiben, der Ablauf Ablehnung → Speichern → neuer
   Versuch ist über echte Frames belegt), ohne neue Befunde.
+
+  Nachtrag Versuch 6 (Buildnummer in der angezeigten Version, `a80ce4d`; Anlass: der
+  Auftraggeber sah nach der Installation von 0.6.0.25 nur „0.6.0“) mit 8.9 bestanden. Tray,
+  `--version`, `tesserac update status` und die Seite Updates zeigen `0.6.0 (build 25)`;
+  `UpdateStatus` hat dafür das Feld `build`. Behoben in `ea8149b`, nachgeprüft in Versuch 7
+  (9.0):
+  - P7v6-N1 (Mittel): `pong` meldete die Version ohne Buildnummer, die Titelleiste der
+    Einstellungen und `tesserac ping` zeigten weiter „0.6.0“. Jetzt antworten Daemon und fx mit
+    `display_version()`.
+  - P7v6-N2 (Niedrig): Der Update-Dialog des Trays nennt die Buildnummer.
+  - P7v6-N3 (Niedrig): `build` ist in `docs/ipc.md` beschrieben.
+
+  Die Review-Tests laufen als `crates/common/src/review_p7a6.rs`. Die niedrigen Befunde aus
+  Versuch 7 sind danach behoben, nicht nachgeprüft: P7v7-N1 (Aufzählung der Stellen in
+  `releasing.md` und CHANGELOG), P7v7-N2 (doppelte Klammern im Status-Badge der Einstellungen,
+  jetzt „Tessera is running: 0.6.0 (build 25)“), P7v7-N3 (die fx-Tests zu `ping` prüfen die
+  Version; die Review-Tests prüfen den Text an `confirm` und laufen als
+  `crates/daemon/src/updater/review_p7a7.rs`).
 - **Phase 8:** Versuch 2 mit 8.6 bestanden, Versuch 3 (Korrekturen `682d9c1`) mit 8.7.
   P8v2-M1 (Release-Bedingung), N2 und N3 sind behoben, N1 weitgehend. Die Befunde P8v3-N1 bis
   N6 sind in `7d197cb` behoben, nachgeprüft in Versuch 4 (8.9; `overridden_by` für die

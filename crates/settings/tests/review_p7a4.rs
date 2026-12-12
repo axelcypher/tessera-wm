@@ -14,6 +14,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(windows)]
 use std::time::Duration;
 
 use tessera_common::end_session::{EndSession, RESTART_MAX_CMD_LINE, restart_command_line, restart_line_fits};

@@ -11,6 +11,8 @@ members = [
     "crates/fx",
     "crates/rgb",
     "crates/lyrics",
+    "crates/homelab",
+    "crates/streamdeck",
     "crates/settings",
     "crates/build",
 ]
@@ -25,12 +27,14 @@ default-members = [
     "crates/fx",
     "crates/rgb",
     "crates/lyrics",
+    "crates/homelab",
+    "crates/streamdeck",
     "crates/settings",
     "crates/build",
 ]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
@@ -47,6 +51,7 @@ tessera-ipc = { path = "crates/ipc" }
 tessera-common = { path = "crates/common" }
 tessera-rgb = { path = "crates/rgb" }
 tessera-lyrics = { path = "crates/lyrics" }
+tessera-homelab = { path = "crates/homelab" }
 tessera-build = { path = "crates/build" }
 
 serde = { version = "1.0", features = ["derive"] }
@@ -72,6 +77,9 @@ notify = "8.2"
 parking_lot = "0.12"
 windows = "0.62"
 proptest = "1.5"
+# The WebSocket client of the Stream Deck plugin (plain `ws://` to the Stream Deck application on
+# 127.0.0.1; no TLS).
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

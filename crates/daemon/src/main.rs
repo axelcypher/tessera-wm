@@ -30,7 +30,7 @@ struct Args {
 }
 
 fn tessera_common_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+    tessera_common::display_version()
 }
 
 fn main() -> ExitCode {

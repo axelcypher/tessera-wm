@@ -2,10 +2,11 @@ name: CI
 
 # Actions are pinned to commit SHAs (the comment names the release); Dependabot updates them.
 
-# `main` is the release channel, `dev` the development branch (CLAUDE.md, "Branches und
-# Releases"). Every pull request runs all jobs, against the merge result with its base: also one
-# from a branch of this repository (dev -> main, Dependabot), whose checks must not pass as
-# "skipped". Other branches are checked through a pull request or a manual run.
+# `main` is the release channel, `dev` the development branch (docs/releasing.md). Every pull
+# request runs all jobs, against the merge result with its base: also one from a branch of this
+# repository (dev -> main, Dependabot), whose checks must not pass as "skipped". A pull request
+# into `main` also runs the release check (job `release-check`, skipped otherwise). Other
+# branches are checked through a pull request or a manual run.
 on:
   push:
     branches: [main, dev]
@@ -29,6 +30,38 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  release-check:
+    name: Release check
+    # Only for a pull request into `main` (a release, docs/releasing.md): it comes from `dev`,
+    # its version is valid, greater than the latest tag v* and not tagged yet, and CHANGELOG.md
+    # has its section. Skipped for everything else.
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The tags, to compare the version with them.
+          fetch-depth: 0
+      - name: Check the release
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: ./.github/scripts/release.sh check-pr
+
+  signing:
+    name: Signing certificate and docs
+    # packaging/latinum-codesign.cer, the thumbprint in installation.md and releasing.md and the
+    # secrets the callers pass to package.yml agree; otherwise only the first signed build after
+    # the merge would notice (docs/releasing.md, "Code signing").
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Check
+        run: ./.github/scripts/check-signing.sh
+
   format:
     name: Format
     runs-on: ubuntu-latest
@@ -63,7 +96,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          foreach ($exe in 'tessera', 'tesserac', 'tessera-bar', 'tessera-fx', 'tessera-settings') {
+          foreach ($exe in 'tessera', 'tesserac', 'tessera-bar', 'tessera-fx', 'tessera-settings', 'tessera-streamdeck') {
             $path = "target/release/$exe.exe"
             if (-not (Test-Path $path)) { throw "$path was not built" }
             $p = Start-Process -FilePath $path -ArgumentList '--version' -NoNewWindow -Wait -PassThru
@@ -84,6 +117,7 @@ jobs:
             target/release/tessera-bar.exe
             target/release/tessera-fx.exe
             target/release/tessera-settings.exe
+            target/release/tessera-streamdeck.exe
           retention-days: 14
 
   linux:

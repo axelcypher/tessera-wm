@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::color::Color;
 use crate::geometry::Sides;
 use crate::layout::{CustomLayout, Flip, Layout};
-use crate::rules::{Length, Rule};
+use crate::rules::{Length, MonitorRef, Rule};
 
 /// How windows on inactive workspaces are hidden.
 ///
@@ -228,6 +228,9 @@ pub struct BorderColors {
     pub floating: Color,
     /// Unfocused windows (system implementation only).
     pub unfocused: Color,
+    /// Unfocused windows that lie in front of another window, with `transparency.front_border`
+    /// (system implementation only).
+    pub front: Color,
 }
 
 impl Default for BorderColors {
@@ -239,6 +242,7 @@ impl Default for BorderColors {
             monocle: Color::rgb(0xf3, 0x8b, 0xa8),
             floating: Color::rgb(0xf9, 0xe2, 0xaf),
             unfocused: Color::rgb(0x45, 0x47, 0x5a),
+            front: Color::rgb(0xcb, 0xa6, 0xf7),
         }
     }
 }
@@ -276,6 +280,22 @@ impl Default for BorderSettings {
     }
 }
 
+/// Which unfocused windows become transparent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum TransparencyMode {
+    /// Every unfocused window gets `alpha`.
+    #[default]
+    Uniform,
+    /// An unfocused window that lies in front of another visible window stays opaque; the others
+    /// get `alpha`. Which window lies in front is estimated from always-on-top windows and the
+    /// order in which windows had the focus.
+    Overlap,
+    /// Unfocused untiled windows (floating, sticky, scratchpad, windows of workspaces without
+    /// tiling) get `floating_alpha`, tiled ones `alpha`.
+    Floating,
+}
+
 /// Transparency of unfocused windows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -284,11 +304,19 @@ pub struct TransparencySettings {
     pub enabled: bool,
     /// Opacity of unfocused windows (0-255).
     pub alpha: u8,
+    /// Which unfocused windows become transparent: `uniform`, `overlap` or `floating`.
+    pub mode: TransparencyMode,
+    /// Opacity of unfocused untiled windows in the mode `floating` (0-255, `255` = opaque).
+    pub floating_alpha: u8,
+    /// Give unfocused windows that lie in front of another window the border colour
+    /// `border.colors.front`, in every mode (needs `enabled = true`; system border implementation
+    /// only, Windows 11).
+    pub front_border: bool,
 }
 
 impl Default for TransparencySettings {
     fn default() -> Self {
-        Self { enabled: false, alpha: 230 }
+        Self { enabled: false, alpha: 230, mode: TransparencyMode::Uniform, floating_alpha: 255, front_border: false }
     }
 }
 
@@ -531,7 +559,7 @@ pub struct MonitorSettings {
     pub workspaces: Vec<WorkspaceSettings>,
 }
 
-/// Scratchpad window size.
+/// The scratchpad: size, monitor and behaviour of its window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct ScratchpadSettings {
@@ -539,11 +567,27 @@ pub struct ScratchpadSettings {
     pub width: Length,
     /// Height of the scratchpad window (pixels or percent of the work area, default 60%).
     pub height: Length,
+    /// The monitor the scratchpad window is shown on (index or configured monitor name). Not set:
+    /// the focused monitor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<MonitorRef>,
+    /// Keep the windows of the scratchpad above all other windows (default `false`). An
+    /// `always_on_top` rule of the window wins.
+    pub always_on_top: bool,
+    /// Hide the scratchpad window as soon as another window gets the focus; its own dialogs and
+    /// popups keep it shown (default `false`: it stays where it is, behind the focused window).
+    pub hide_on_focus_loss: bool,
 }
 
 impl Default for ScratchpadSettings {
     fn default() -> Self {
-        Self { width: Length::Percent(60.0), height: Length::Percent(60.0) }
+        Self {
+            width: Length::Percent(60.0),
+            height: Length::Percent(60.0),
+            monitor: None,
+            always_on_top: false,
+            hide_on_focus_loss: false,
+        }
     }
 }
 
@@ -568,7 +612,7 @@ pub struct WmSettings {
     pub monitors: Vec<MonitorSettings>,
     /// Window rules (`[[rules]]`).
     pub rules: Vec<Rule>,
-    /// Scratchpad window size (`[scratchpad]`).
+    /// The scratchpad (`[scratchpad]`).
     pub scratchpad: ScratchpadSettings,
 }
 

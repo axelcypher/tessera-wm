@@ -63,10 +63,14 @@ stack = "#a6e3a1"
 monocle = "#f38ba8"
 floating = "#f9e2af"
 unfocused = "#45475a"
+front = "#cba6f7"             # unfocused window in front of another (transparency.front_border)
 
 [transparency]
 enabled = false
 alpha = 230
+mode = "uniform"              # uniform | overlap (windows in front stay opaque) | floating (floating_alpha)
+floating_alpha = 255          # opacity of unfocused untiled windows in the mode "floating"
+front_border = false          # border colour border.colors.front for unfocused windows in front
 
 [animation]
 enabled = false

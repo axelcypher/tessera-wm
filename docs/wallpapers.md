@@ -955,7 +955,8 @@ choose, at the monitor's full resolution. The first kind is the **audio trace**:
 draws a line while music plays, like a heart monitor: the line jumps with the beat, travels
 away from the dot and out over the edge of the screen, goes flat in silence and stops a few
 seconds later. The second kind shows the **lyrics** of the playing song, word by word as they
-are sung ([below](#widgets-lyrics)). Every `[[wallpaper.widgets]]` entry names its `kind`.
+are sung ([below](#widgets-lyrics)); seven more are **status tiles** of homelab systems
+([below](#widgets-homelab-status-tiles)). Every `[[wallpaper.widgets]]` entry names its `kind`.
 
 ```toml
 [wallpaper]
@@ -1213,6 +1214,7 @@ font_size = 32                    # pixels at 100 % scaling (8-160), grows with 
 max_width = 0.6                   # the widest line, as a fraction of the monitor width (0.1-1.0)
 color = "#ffffff"
 shadow = true                     # a soft dark shadow, readable on bright wallpapers
+last_word = "stay"                # "break-off": once sung, the last word breaks off and falls away
 opacity = 1.0
 offset_ms = 0                     # positive: every word later; negative: earlier (-10000-10000)
 online = true                     # look lyrics up on LRCLIB (sends title, artist, album, length)
@@ -1233,6 +1235,16 @@ warns about them.
   words are drawn, so every word appears where it stays and the line does not move while it
   builds up. `offset_ms` corrects players whose reported position is ahead of or behind what you
   hear. Without word time stamps in the lyrics the word times are estimated.
+* With `last_word = "break-off"`, the last word of every line breaks off once it has been sung
+  (when its time is over, for lyrics with word time stamps their end stamp; a line that ends less
+  than 0.25 s before the next one, or only where it starts, breaks 0.25 s before it, but not
+  before half of its last word's time): it tips over at the corner where it joined the line (on the side the rest of the line
+  is, the right one in right-to-left text), sags, comes loose and
+  falls away turning, fading out within 1.2 seconds, while the rest of the line stays until the
+  next one. A word that is still falling when the next line comes keeps falling. The last word is
+  what follows the line's last space, so a line of one word, like `♪` and artist and title, stays
+  whole. A line that is already over when the widget starts showing it (after a pause or a
+  change of the settings) shows without its last word, nothing falls.
 * `♪` in a music break (before the first line, on empty lines, and once a line is sung and the
   next is still far away) and for an instrumental track.
 * While a song has no synchronized lyrics, while they are looked up and when they cannot be
@@ -1264,7 +1276,10 @@ uses an answer the other one has cached meanwhile).
   blurred on the CPU, only when it changes (a word, a line, a setting, the monitor's scale); the
   picture is uploaded as a texture of its own size. Every frame draws it as one textured
   rectangle over the wallpaper; a still wallpaper (an image, the fallback colour) draws one new
-  frame per word and nothing in between. Lyrics never make a monitor composite like a scene.
+  frame per word and nothing in between. Lyrics make a monitor composite like a scene only while
+  a word that broke off falls (`last_word = "break-off"`, 1.2 seconds per line, at
+  `[wallpaper] fps`): the word is rasterized once, as a picture of its own, and every frame draws
+  it turned and moved.
 * After a device loss the pictures are rasterized and uploaded again; on the WARP software
   rasterizer they look the same.
 
@@ -1274,6 +1289,233 @@ that run ahead or behind: set `offset_ms`. `tesserac fx status` lists a lyrics w
 `kind = "lyrics"` and `state` = `drawing` (it shows text), `idle`, `paused` or `unavailable`
 (the text cannot be drawn; `problem` says why, for example a missing text shader or a picture
 that could not be made).
+
+## Widgets: homelab status tiles
+
+Seven kinds of widget show a system of the homelab as a small tile, the way the info bar of the
+homepage does: `kubernetes` (a cluster), `glances` (a host), `crontab-ui` (cron jobs),
+`backup-ui` (backups), `gatus` (uptime), `argocd` (Argo CD) and `komodo` (Docker stacks). Every
+tile is a widget of its own: each has its own `position`, `monitors`, size and colour, so the
+tiles can sit anywhere on any monitor, in any order. A click on a tile opens the system in the
+browser.
+
+**Look.** A tile looks like a group of the info bar, straight on the wallpaper with no card
+behind it: the icon of the system on the left, the figures in columns of two to four rows (a
+value, a grey tag at the right such as the mount or *synced*, and a thin bar under figures with
+a share), and the name centred below. Columns are 104 pixels wide; between two columns of a tile
+runs a short thin line (24 pixels at 1.0, centred), so that it reads as a part of the tile and
+not as the border between two tiles. As on the homepage, the tiles of a monitor (of all monitors
+when one wallpaper spans them) are all as tall as the tallest one (a host with three disks:
+three rows) and centre their figures in that height, so that the names line up; with two rows a
+tile is 78 pixels tall at 1.0. The preview in the settings app lays every tile out with example
+figures of two rows. `crontab-ui` lists its jobs in one wider column (time, then name). Without an answer
+from Longhorn, `kubernetes` says *no data* in yellow there. Bars and values turn yellow or red
+at `warn_at` and `critical_at`; names of what is down or failed are red.
+
+```toml
+# The cluster: CPU, memory and Longhorn storage, nodes that are not ready.
+[[wallpaper.widgets]]
+kind = "kubernetes"
+name = "k3s"                                    # the title of the tile (default: see below)
+url = "https://k3s.example.internal:6443"       # the API server
+# token: empty reads apps/server/k3s/api-tessera/TOKEN (from the name; without one from the
+# host of url), a service account that may read nodes and metrics
+monitors = ["primary"]
+position = [0.02, 0.05]                         # fractions of the monitor
+anchor = "top-left"                             # which point of the tile sits at position
+
+# A Docker host with Glances (API v4): CPU, memory and its disks.
+[[wallpaper.widgets]]
+kind = "glances"
+name = "vm-docker-01"
+url = "http://vm-docker-01.example.internal:61208"
+mounts = ["/", "/data"]                         # omitted: every real disk (at most four)
+position = [0.02, 0.17]
+
+[[wallpaper.widgets]]
+kind = "backup-ui"
+url = "https://backup.example.internal"         # basic authentication from the standard entries, if they exist
+position = [0.98, 0.05]
+anchor = "top-right"
+
+[[wallpaper.widgets]]
+kind = "argocd"
+url = "https://argocd.example.internal"         # token: apps/server/argocd/api-tessera/TOKEN
+
+[[wallpaper.widgets]]
+kind = "komodo"
+url = "https://komodo.example.internal"
+api_key = "vault:apps/server/komodo/api-reader#API_KEY"   # another Vault field than the standard one
+api_secret = "vault:apps/server/komodo/api-reader#API_SECRET"
+```
+
+The other keys and their defaults:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | Crontab, Backups, Gatus, Argo CD, Komodo; `kubernetes`, `glances`: the first part of the host of `url` (`vm-docker-01`) | The title of the tile. |
+| `link` | the `url` (`kubernetes`, `glances`: none) | The page a click opens; `""` opens nothing. |
+| `refresh` | `15` | Seconds between two requests (5–3600). |
+| `warn_at`, `critical_at` | `85`, `95` | From this load in percent on, bars and values turn yellow or red (`kubernetes`, `glances`, `backup-ui`). |
+| `scale` | `1.0` | The size on top of the monitor's scaling (0.5–3.0); at 1.0 and 100 % a tile with one column is 136 pixels wide, with two 252 (`crontab-ui` 214). |
+| `color`, `opacity` | `#e2e8f0`, `1.0` | The colour of text, icons and bars (bars at half, their tracks at a fifth of it), light like the info bar on a dark wallpaper; a dark one such as `#1e293b` suits a light wallpaper. Yellow and red stay as they are. `opacity` is that of the whole tile. |
+| `language` | `"auto"` | The labels: German when Windows shows German, else English; `"de"` or `"en"`. |
+| `username`, `password` | none (`backup-ui`, `crontab-ui`: the standard entries) | HTTP basic authentication, for a tile behind a proxy that asks for it. |
+| `longhorn` | `true` | `kubernetes`: the free space of Longhorn on the right. |
+
+**Credentials.** The configuration never holds a secret. A credential field is left empty (the
+usual case: the tile reads its *standard entry*) or names where the secret is kept:
+
+| Reference | Read from |
+|---|---|
+| empty | the standard entry of the kind (table below) |
+| `"vault:<mount>/<path>#<FIELD>"` | the Credential Manager entry `<mount>/<path>/<FIELD>`: the field of Vault that Castellan copies there (`vault:apps/server/argocd/api-tessera#TOKEN` reads `apps/server/argocd/api-tessera/TOKEN`) |
+| `"credman:<name>"` | any generic credential of the Windows Credential Manager, by its name; a name under the naming rule, `apps/<path>/<FIELD>` (first segment exactly `apps`, at least three segments, the parts valid as for `vault:`), counts as `"vault:apps/<path>#<FIELD>"` (below) |
+| `"env:<NAME>"` | an environment variable |
+
+Tessera never asks Vault itself: every reference is read from the Windows Credential Manager of
+the user (or the environment), at every request. The names follow the rule all Latinum
+applications share: the Vault field `<mount>/<path>#<FIELD>` is the generic credential
+`<mount>/<path>/<FIELD>` with the user `latinum` and the value as the password (UTF-16LE, read
+as UTF-16LE or UTF-8; a line ending at the end is dropped). Mount, path segments and field are
+letters, digits, `_`, `.` and `-` (path: 1–8 segments; field: at most 64 characters).
+
+The standard entries (Vault mount `apps`):
+
+| Kind | Field → entry | Without the entry |
+|---|---|---|
+| `argocd` | `token` → `apps/server/argocd/api-tessera/TOKEN` | the tile shows *entry "…" missing* |
+| `kubernetes` | `token` → `apps/server/<name>/api-tessera/TOKEN` (`<name>`: the `name` written for the tile, else the name it shows from its address, the first part of the host of `url`; with an IP address and no name, or a name that is not a single path segment, there is no standard entry: the tile asks without a token, the configuration check warns and the empty field says *give the tile a name*) | the tile shows *entry "…" missing* |
+| `komodo` | `api_key` → `apps/server/komodo/api-tessera/API_KEY`, `api_secret` → `…/API_SECRET` | the tile shows *entry "…" missing* |
+| `gatus` | `token` → `apps/server/gatus/api-tessera/TOKEN` | asked without authentication |
+| `backup-ui`, `crontab-ui` | `username` → `apps/server/<kind>/api-tessera/USERNAME`, `password` → `…/PASSWORD` (a user written in the file as plain text is used as it is) | asked without authentication while both fields are empty; with one of them written, the tile shows *entry "…" missing* for the other |
+| `glances` | none | — |
+
+A written field always wins: a `token`, or a `username` with a `password`, replaces the
+standard authentication of the kind. A `username` or a `password` written alone takes the other
+half from its standard entry, and then that entry is needed: without it the tile names it
+instead of dropping the written field and asking without authentication. Empty fields are never
+filled in the file; the settings show the Vault field of the standard entry as the placeholder of
+the empty field (*Default: apps/server/argocd/api-tessera#TOKEN*; the entry's name with `/`
+appears only under **System › Credentials**). An entry whose value is empty (or only white space or a line ending) counts as
+missing, on the tiles as in the settings.
+
+When an entry is missing that a tile needs, the tile says *entry "…" missing* with its name (in
+the tile's language), and `tesserac fx status` gives the uniform text of the Latinum
+applications, in English like the rest of the status: *The entry
+"apps/server/argocd/api-tessera/TOKEN" is missing from the Windows Credential Manager. Castellan
+creates it from Vault (apps/server/argocd/api-tessera#TOKEN); without Castellan, store it by hand
+under Settings › Credentials.* Tessera has this long text in English only: the status, the log
+and the settings are English throughout, and a tile has room only for the short form, which
+follows its `language`.
+
+**The app list for Castellan.** So that Castellan knows which entries to create, Tessera keeps
+its app list in `%LOCALAPPDATA%\Latinum\credentials\tessera.json` (format 1, app `tessera`,
+UTF-8 without byte order mark): one entry for each credential that the enabled tiles read from a
+standard entry, a `vault:` reference or a `credman:` name under the naming rule (on a wallpaper
+that is switched on), and always the token of the automatic updates (`latinum/github/releases`
+from `apps/extern/github/latinum-releases-read#TOKEN`). A `credman:` name under the rule
+(`credman:apps/server/k3s/api-reader/TOKEN`) counts like the `vault:` reference it stands for
+(`vault:apps/server/k3s/api-reader#TOKEN`): it is read from that entry, listed with that Vault
+field, a missing entry gets the same text, and it conflicts like a `vault:` reference; one that
+is exactly the field's standard entry counts as the empty field. Another name under `apps/`
+(another case, too few segments, or the Vault field as the empty field shows it,
+`apps/<path>#<FIELD>`) is refused with a message that names both forms that work: it would name
+an entry Castellan never fills. Other `credman:` names and `env:` references are not listed: Tessera cannot know where their values come from. The daemon writes the list at its start
+and after every configuration it applies (a refused configuration leaves it as it is), only when
+its content changes, atomically (a temporary file in the same folder, then a rename; one more
+attempt after a failure); errors are only logged. A list that still could not be written is
+tried once more after 5 seconds and again after the next configuration the daemon applies, even
+when its content is the same; there is no loop of attempts. The entries are sorted by name (ordinal), at
+most 128 entries and 64 KB (the entries at the end are left out and logged, never the update
+token). Two fields whose entries differ only in upper and lower case are refused by the
+configuration check (the Credential Manager does not tell them apart), and so is a field that
+names the update token's entry. Castellan creates the entries from Vault when its automatic sync
+is switched on there; without Castellan, store a value under **System › Credentials** in the
+settings (see [settings.md](settings.md#credentials)). The list holds names and Vault paths,
+never values; it needs no protection of its own, because whoever can change it runs as the same
+user and could read the Credential Manager directly, and what Castellan copies stays limited by
+the Vault policy of its role ([SECURITY.md](../SECURITY.md#credentials)). The Stream Deck plugin,
+whose tiles are set up on its keys, keeps a list of its own, `tessera-streamdeck.json` beside it
+([streamdeck.md](streamdeck.md#credentials)).
+
+Configurations that use `credman:` or `env:` keep working unchanged. An address with a user and
+password in it (`https://user:pw@…`) is refused, for `url` and for `link`. Tessera never logs a
+secret and never shows it in an error or in `tesserac fx status`; a request never follows a
+redirect, so a token cannot reach another server.
+
+**What each tile asks.** All requests only read:
+
+| Kind | Requests | What it shows |
+|---|---|---|
+| `kubernetes` | `/api/v1/nodes`, `/apis/metrics.k8s.io/v1beta1/nodes`, the Longhorn nodes | CPU of all nodes and free memory (bars: CPU and memory in use); right: free Longhorn space and nodes not ready (red) |
+| `glances` | `/api/4/cpu`, `/api/4/mem`, `/api/4/fs` | CPU and free memory; right: the free space of each disk with its mount (*no data* in yellow without disks) |
+| `crontab-ui` | `/api/upcoming?limit=50` | three jobs with their time: those that failed or were missed first (in red, however late they run next), then the next ones, sorted by time |
+| `backup-ui` | `/api/summary` | jobs on schedule of all (like backup-ui: red with an overdue job, yellow with a warning or a job without data) and the overdue jobs or the last success; right: the fullest target and the warnings, with the sources without documentation as the tag |
+| `gatus` | `/api/v1/endpoints/statuses` | endpoints up; the names of those down in red, else *all ok* with the mean response time |
+| `argocd` | `/api/v1/applications` (names, sync and health only) | applications synced and healthy, each with a bar (red when one is degraded or missing) |
+| `komodo` | `POST /read` with `GetStacksSummary` | stacks running; the stacks down or unhealthy in red, else *all ok*, with the stopped ones as the tag |
+
+backup-ui names the last success as a relative German text (*vor 1 Stunde*). The tile shows it
+as it is with German labels and in English as the same length of time (*1 hour ago*; *vor 7
+Tagen* reads *1 week ago*); a time of day only when backup-ui sends a real time, never one worked
+out from the rounded text.
+
+For `kubernetes`, the service account needs `get` and `list` on `nodes`, on
+`nodes.metrics.k8s.io` and, with `longhorn`, on `nodes.longhorn.io` in `longhorn-system`.
+
+**Certificates.** HTTPS uses the certificates Windows trusts; there is no switch to accept any
+certificate. For a cluster with a certificate of its own (k3s), import its authority
+(`/var/lib/rancher/k3s/server/tls/server-ca.crt`) into *Trusted Root Certification
+Authorities* of your user (`certmgr.msc`, or `certutil -user -addstore Root server-ca.crt`).
+Until then the tile says *certificate refused*.
+
+**What a tile shows when it has no figures.** *…* until the first answer; when a request
+fails, a red *–* with *Error* and below it the reason (*no answer*, *certificate refused*, *access denied*, *HTTP 503*, *unreadable
+answer*, *entry "…" missing* for a standard entry, a `vault:` reference or a `credman:` name under
+the naming rule, *credential missing* for other `credman:` names and `env:`) and since when. The last figures are not kept on the tile while
+the system does not answer, so a stale figure never looks current. A tile whose `url` cannot be
+used (no host, a port outside 1–65535, another scheme) is refused by the configuration check and,
+should it reach the service anyway, is neither asked nor drawn.
+
+Colours follow the figure the tile shows: with the default levels a load shown as *85 %* is
+yellow and one shown as *95 %* red, even when the exact value is a little lower.
+
+**Clicks.** The wallpaper lies behind the desktop icons and gets no mouse input of its own, so
+the wallpaper service watches the mouse buttons (Windows raw input) while a tile with a link is
+visible, and only then. A click (pressed and released within 0.6 s, moved at most 4 pixels)
+opens the tile's link when the desktop itself is under the pointer both when the button goes
+down and when it comes up: a window over the tile, a menu or a close button that disappears with
+the click, and a desktop icon over the tile keep the click (the icon check asks Explorer through
+UI Automation; nothing runs in Explorer). A double click opens the page once. The page opens in
+the default browser. A tile with `opacity = 0` counts as hidden: it is not drawn, takes no
+clicks and its system is not asked.
+
+**Resource use.**
+
+* One source runs in the wallpaper service while at least one enabled tile with a usable `url`
+  is planned. It asks every distinct system once per `refresh`, even when several tiles on
+  several monitors show it, and pauses with the tiles' monitors (fullscreen, lock screen,
+  battery, covered, `tesserac fx pause`). Each step of a request (finding the host, connecting,
+  sending, receiving) has a timeout of 10 seconds of its own, so one request can take longer than
+  10 seconds, and `kubernetes` and `glances` ask three times one after the other. Answers are read
+  up to 4 MiB.
+* A tile is laid out and rasterized with Direct2D only when what it shows changes (a new
+  answer, a setting, the time it names: once a minute at most) and drawn from its texture
+  otherwise; a still wallpaper draws one new frame for a change and nothing in between.
+* While no tile with a link is visible, the mouse is not watched at all. Only tiles on monitors
+  that are not paused count: a fullscreen game on the tile's monitor stops the watching. A
+  fullscreen game on another monitor does not; then every mouse movement reaches the service as
+  a small message that it reads and drops (no request, no drawing).
+
+**Problems.** `tesserac fx status` lists a tile with its `kind`, `state` = `idle` (no answer
+yet), `drawing`, `paused` or `unavailable` (`problem` says why, for example a missing text
+shader; `the tile has no usable url` for a tile that is neither asked nor drawn, `opacity is 0`
+for a hidden tile), and
+`source_error` while its system does not answer: the path that failed and the reason in words,
+for example `/api/v1/endpoints/statuses?page=1&pageSize=1: receiving the answer: The operation
+timed out`, never the address of the
+system or a secret (the full address is in the service log at debug level).
 
 ## Commands and configuration
 

@@ -164,6 +164,40 @@ impl NativeDevice {
     }
 }
 
+/// Why `spec` cannot join the devices `specs` of the WLED controller `key`, if it cannot: the
+/// devices of one controller must each have a zone (a segment of its strip), and different ones.
+/// Zones that name the same segment differently (its name and its number) or segments that
+/// overlap are found once the segments are known ([`crate::wled::derive`]).
+fn wled_conflict(key: &WorkerKey, specs: &[DeviceSpec], spec: &DeviceSpec) -> Option<String> {
+    let label = key.label();
+    let first = specs.first().map_or("", |s| s.name.as_str());
+    match &spec.zone {
+        None => Some(match specs.iter().find(|s| s.zone.is_none()) {
+            Some(other) => format!(
+                "{label} is already driven as a whole by device '{}': to split the strip, give both devices a \
+                 zone (a segment of the controller)",
+                other.name
+            ),
+            None => format!(
+                "{label} is split into zones (device '{first}' drives one): give this device a zone as well, a \
+                 segment of the controller"
+            ),
+        }),
+        Some(zone) => {
+            if let Some(whole) = specs.iter().find(|s| s.zone.is_none()) {
+                return Some(format!(
+                    "{label} is driven as a whole by device '{}': give it a zone as well to split the strip",
+                    whole.name
+                ));
+            }
+            specs
+                .iter()
+                .find(|s| s.zone.as_deref().is_some_and(|z| crate::wled::same_zone(z, zone)))
+                .map(|other| format!("zone '{zone}' of {label} is already driven by device '{}'", other.name))
+        }
+    }
+}
+
 /// `vid:pid` in hex.
 fn parse_ids(text: &str) -> Option<(u16, u16)> {
     let (v, p) = text.trim().split_once(':')?;
@@ -442,7 +476,9 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
                     plan.statuses.push((index, failed(d, "WLED devices need a host".into())));
                     continue;
                 };
-                if let Some(n) = d.led_count
+                // With a zone the segment tells the LEDs and `led_count` is not used.
+                if spec.zone.is_none()
+                    && let Some(n) = d.led_count
                     && !(1..=MAX_WLED_LEDS).contains(&n)
                 {
                     let message = format!("led_count must be between 1 and {MAX_WLED_LEDS}, not {n}");
@@ -450,12 +486,16 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
                     continue;
                 }
                 let key = WorkerKey::Wled { host, port: d.port.unwrap_or(WLED_DEFAULT_PORT) };
-                if let Some(other) = wled.iter().find(|w| w.key == key) {
-                    let message = format!("{} is already driven by device '{}'", key.label(), other.specs[0].name);
+                let Some(worker) = wled.iter_mut().find(|w| w.key == key) else {
+                    wled.push(WorkerPlan { key, specs: vec![spec], settings: settings(false) });
+                    continue;
+                };
+                // One controller, several devices: each drives a zone (segment) of the strip.
+                if let Some(message) = wled_conflict(&worker.key, &worker.specs, &spec) {
                     plan.statuses.push((index, failed(d, message)));
                     continue;
                 }
-                wled.push(WorkerPlan { key, specs: vec![spec], settings: settings(false) });
+                worker.specs.push(spec);
             }
             RgbBackend::Razer => {
                 let Some(category) = d.razer_device else {
@@ -692,11 +732,51 @@ mod tests {
         let errors: Vec<(usize, String)> =
             plan.statuses.iter().map(|(i, s)| (*i, s.error.clone().unwrap_or_default())).collect();
         assert_eq!(errors.len(), 5);
-        assert!(errors[0].1.contains("already driven by device 'a'"), "{errors:?}");
+        assert!(errors[0].1.contains("already driven as a whole by device 'a'"), "{errors:?}");
         assert_eq!(errors[1], (2, "WLED devices need a host".into()));
         assert!(errors[2].1.contains("led_count"));
         assert!(errors[3].1.contains("keyboard is already driven by device 'k'"));
         assert!(errors[4].1.contains("razer_device"));
+        assert!(plan.statuses.iter().all(|(_, s)| s.state == ConnectionState::Failed));
+    }
+
+    /// Devices with a zone each share one worker per WLED controller; a device without a zone
+    /// next to zones, and a zone named twice, fail. `led_count` is not looked at with a zone.
+    #[test]
+    fn wled_zones_share_one_controller() {
+        let plan = plan(&config(
+            r#"{ "enabled": true, "openrgb": { "enabled": false }, "devices": [
+                { "name": "bottom", "backend": "wled", "host": "10.0.0.2", "zone": "Zone 1" },
+                { "name": "top", "backend": "wled", "host": "10.0.0.2", "zone": " 1 ", "led_count": 0 },
+                { "name": "whole", "backend": "wled", "host": "10.0.0.2" },
+                { "name": "again", "backend": "wled", "host": "10.0.0.2", "zone": "zone 1" },
+                { "name": "other port", "backend": "wled", "host": "10.0.0.2", "port": 4048 },
+                { "name": "strip", "backend": "wled", "host": "10.0.0.3" },
+                { "name": "zone of strip", "backend": "wled", "host": "10.0.0.3", "zone": "0" },
+                { "name": "copy of strip", "backend": "wled", "host": "10.0.0.3" },
+                { "name": "ü", "backend": "wled", "host": "10.0.0.2", "zone": "ZONE Ü" },
+                { "name": "ü again", "backend": "wled", "host": "10.0.0.2", "zone": "zone ü" }
+            ] }"#,
+        ));
+        assert_eq!(keys(&plan), ["WLED 10.0.0.2:21324", "WLED 10.0.0.2:4048", "WLED 10.0.0.3:21324"]);
+        let names = |w: &WorkerPlan| w.specs.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&plan.workers[0]), ["bottom", "top", "ü"]);
+        assert_eq!(plan.workers[0].specs[1].zone.as_deref(), Some("1"));
+        assert_eq!(names(&plan.workers[2]), ["strip"]);
+        let errors: Vec<(usize, String)> =
+            plan.statuses.iter().map(|(i, s)| (*i, s.error.clone().unwrap_or_default())).collect();
+        assert_eq!(errors.len(), 5, "{errors:?}");
+        assert_eq!(errors[0].0, 2);
+        assert!(errors[0].1.contains("split into zones (device 'bottom' drives one)"), "{errors:?}");
+        assert_eq!(errors[1].0, 3);
+        assert!(errors[1].1.contains("zone 'zone 1' of WLED 10.0.0.2:21324 is already driven by device 'bottom'"));
+        assert_eq!(errors[2].0, 6);
+        assert!(errors[2].1.contains("driven as a whole by device 'strip'"), "{errors:?}");
+        // A copy of a whole strip is told that both devices need a zone.
+        assert_eq!(errors[3].0, 7);
+        assert!(errors[3].1.contains("as a whole by device 'strip': to split the strip, give both devices a zone"));
+        // Zone names ignore case beyond ASCII as well.
+        assert_eq!(errors[4], (9, "zone 'zone ü' of WLED 10.0.0.2:21324 is already driven by device 'ü'".into()));
         assert!(plan.statuses.iter().all(|(_, s)| s.state == ConnectionState::Failed));
     }
 

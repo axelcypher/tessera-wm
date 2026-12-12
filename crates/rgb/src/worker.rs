@@ -277,8 +277,9 @@ pub(crate) enum Sink {
     /// `zone` is set when the device is restricted to that zone (index in the controller); such
     /// devices are updated with `UPDATEZONELEDS`, leaving the controller's other zones alone.
     OpenRgb { controller: usize, offset: usize, zone: Option<u32> },
-    /// The whole WLED strip.
-    Wled,
+    /// LEDs `start..start + led_count` of a WLED strip of `strip` LEDs: the whole strip, or one
+    /// zone (segment) of it.
+    Wled { start: usize, strip: usize },
     /// One Razer device category.
     Razer(RazerDevice),
     /// All panels of a Nanoleaf controller.
@@ -354,8 +355,8 @@ pub(crate) enum Discovered {
     Nothing,
     /// The controllers of the last OpenRGB enumeration (kept while reconnecting).
     OpenRgb(Arc<[Controller]>),
-    /// LED count reported by WLED's `/json/info`.
-    Wled(u32),
+    /// The LED count WLED reported (`/json/info`), with zones also its segments (`/json/si`).
+    Wled(crate::wled::Strip),
     /// Razer devices whose last update failed, with the reason.
     Razer(Vec<(RazerDevice, String)>),
     /// The panels of a Nanoleaf controller (in LED order).
@@ -611,8 +612,11 @@ impl Shared {
     }
 
     /// Leaves the "off" state without a frame (for workers that are not rendered right now).
+    /// The worker wakes once, so that a backend can react to it in its `tick` (WLED hands a strip
+    /// without zones back).
     pub(crate) fn clear_off(&self) {
         lock(&self.inner).off = false;
+        self.wake.notify_one();
     }
 
     /// Replaces the device specs and settings (no reconnect).
@@ -964,6 +968,11 @@ impl Ctx {
         self.shared.targets()
     }
 
+    /// Whether "all off" is asked for right now.
+    pub(crate) fn off_requested(&self) -> bool {
+        lock(&self.shared.inner).off
+    }
+
     /// The current device specs.
     pub(crate) fn specs(&self) -> Arc<[DeviceSpec]> {
         lock(&self.shared.inner).specs.clone()
@@ -999,7 +1008,10 @@ impl Ctx {
     fn wait(&self, deadline: Option<Instant>, accept_frames: bool) {
         let mut inner = lock(&self.shared.inner);
         loop {
-            let content = inner.fresh || (inner.off && self.seen_off != Some((inner.off_seq, inner.topo_gen)));
+            // Also once when "off" ended without a frame (`seen_off` is cleared by `take`).
+            let content = inner.fresh
+                || (inner.off && self.seen_off != Some((inner.off_seq, inner.topo_gen)))
+                || (!inner.off && self.seen_off.is_some());
             let reopen = inner.reopen_seq != self.seen_reopen || inner.retry_seq != self.seen_retry;
             if inner.stop || inner.specs_gen != self.seen_specs || reopen || (accept_frames && content) {
                 return;

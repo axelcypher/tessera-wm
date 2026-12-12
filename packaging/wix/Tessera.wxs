@@ -8,8 +8,8 @@
     wix build packaging/wix/Tessera.wxs -arch x64 -d Version=0.1.0.0 -d FullVersion=0.1.0 -d BinDir=target\release -d RootDir=. -d NoticesFile=target\THIRD-PARTY-NOTICES.html -o Tessera.msi
 
   Version is numeric (major.minor.patch.build, at most 255.255.65535.65535); FullVersion is the
-  version of Cargo.toml, prerelease label included. The release workflow passes the run number
-  as the build field.
+  version of Cargo.toml, prerelease label included. The workflows pass the build number (the
+  commit count, docs/releasing.md) as the build field.
 
   Installs per machine into "Program Files\Tessera", adds the folder to the system PATH (for
   tesserac), creates Start menu entries and the protected machine configuration folder

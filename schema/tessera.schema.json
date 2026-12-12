@@ -73,6 +73,7 @@
       "default": {
         "colors": {
           "floating": "#f9e2af",
+          "front": "#cba6f7",
           "monocle": "#f38ba8",
           "single": "#89b4fa",
           "stack": "#a6e3a1",
@@ -235,7 +236,9 @@
       "description": "`[scratchpad]`: the scratchpad window.",
       "$ref": "#/$defs/ScratchpadSettings",
       "default": {
+        "always_on_top": false,
         "height": "60%",
+        "hide_on_focus_loss": false,
         "width": "60%"
       }
     },
@@ -262,7 +265,10 @@
       "$ref": "#/$defs/TransparencySettings",
       "default": {
         "alpha": 230,
-        "enabled": false
+        "enabled": false,
+        "floating_alpha": 255,
+        "front_border": false,
+        "mode": "uniform"
       }
     },
     "update": {
@@ -899,6 +905,11 @@
           "$ref": "#/$defs/Color",
           "default": "#f9e2af"
         },
+        "front": {
+          "description": "Unfocused windows that lie in front of another window, with `transparency.front_border`\n(system implementation only).",
+          "$ref": "#/$defs/Color",
+          "default": "#cba6f7"
+        },
         "monocle": {
           "description": "Focused window on a workspace in monocle mode.",
           "$ref": "#/$defs/Color",
@@ -946,6 +957,7 @@
           "$ref": "#/$defs/BorderColors",
           "default": {
             "floating": "#f9e2af",
+            "front": "#cba6f7",
             "monocle": "#f38ba8",
             "single": "#89b4fa",
             "stack": "#a6e3a1",
@@ -1130,6 +1142,31 @@
           "description": "At least one condition must match. In a rule this concerns its `class`, `title` and\n`path`; its `exe` must match in any case.",
           "type": "string",
           "const": "any"
+        }
+      ]
+    },
+    "Corner": {
+      "description": "A corner of a device rectangle: where a `ring` starts.",
+      "oneOf": [
+        {
+          "description": "The top-left corner.",
+          "type": "string",
+          "const": "top-left"
+        },
+        {
+          "description": "The top-right corner.",
+          "type": "string",
+          "const": "top-right"
+        },
+        {
+          "description": "The bottom-right corner.",
+          "type": "string",
+          "const": "bottom-right"
+        },
+        {
+          "description": "The bottom-left corner.",
+          "type": "string",
+          "const": "bottom-left"
         }
       ]
     },
@@ -1692,6 +1729,21 @@
         }
       ]
     },
+    "LastWord": {
+      "description": "What the last word of every line of a lyrics widget does once it has been sung.",
+      "oneOf": [
+        {
+          "description": "It stays in the line.",
+          "type": "string",
+          "const": "stay"
+        },
+        {
+          "description": "It breaks off the line, tips over and falls away.",
+          "type": "string",
+          "const": "break-off"
+        }
+      ]
+    },
     "Layout": {
       "description": "Layout name: bsp, columns, rows, vertical-stack, right-main-vertical-stack, horizontal-stack, ultrawide-vertical-stack, grid, scrolling or custom:<name>",
       "type": "string",
@@ -1818,7 +1870,7 @@
           "const": "vertical"
         },
         {
-          "description": "Around the edge of the rectangle (e.g. a monitor backlight), clockwise from top-left.",
+          "description": "Around the edge of the rectangle (e.g. a monitor backlight), clockwise from the corner\n`start_corner` (default: top-left).",
           "type": "string",
           "const": "ring"
         },
@@ -2627,7 +2679,7 @@
           ]
         },
         "led_count": {
-          "description": "WLED: number of LEDs (queried from the controller when omitted). Govee: number of\npoints sampled and averaged into the light's single colour (default 1, the centre).\nGigabyte Fusion 2 D_LED zones: the number of LEDs on the strip (at most 1024 on the ITE\n8297, 256 on the 5702, 5711 and 8950).",
+          "description": "WLED: number of LEDs (queried from the controller when omitted; not used with `zone`,\nwhose LEDs come from the segment). Govee: number of\npoints sampled and averaged into the light's single colour (default 1, the centre).\nGigabyte Fusion 2 D_LED zones: the number of LEDs on the strip (at most 1024 on the ITE\n8297, 256 on the 5702, 5711 and 8950).",
           "type": [
             "integer",
             "null"
@@ -2719,6 +2771,10 @@
           "maxItems": 2,
           "minItems": 2
         },
+        "start_corner": {
+          "description": "`layout = \"ring\"`: the corner of the rectangle where the first LED sits; the LEDs run\nclockwise from it (`reverse` makes them run counter-clockwise).",
+          "$ref": "#/$defs/Corner"
+        },
         "token": {
           "description": "Nanoleaf: the auth token of the local OpenAPI (see docs/rgb.md for pairing).",
           "type": [
@@ -2756,7 +2812,7 @@
           "minimum": -1.0
         },
         "zone": {
-          "description": "OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device\ndrives, `D_LED1`–`D_LED4` (an addressable header) or `LED1`–`LED8` (a fixed zone of the\nboard, one colour); without it the board's fixed zones.",
+          "description": "OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device\ndrives, `D_LED1`–`D_LED4` (an addressable header) or `LED1`–`LED8` (a fixed zone of the\nboard, one colour); without it the board's fixed zones. WLED: one segment of the\ncontroller, by its name or its number (`0`, `1`, …); its LEDs are read from the\ncontroller. Several devices with the same `host` and a zone each split one strip, and each\nis placed on its own.",
           "type": [
             "string",
             "null"
@@ -2807,6 +2863,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "always_on_top": {
+          "description": "Keep the window above all other windows (`true`), or take that away from it (`false`,\nalso when its application makes it always on top itself), while Tessera manages it. Not\nset: left to the application. Dialogs follow their window: `false` does not apply to them.",
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "apps": {
@@ -3055,13 +3118,34 @@
       ]
     },
     "ScratchpadSettings": {
-      "description": "Scratchpad window size.",
+      "description": "The scratchpad: size, monitor and behaviour of its window.",
       "type": "object",
       "properties": {
+        "always_on_top": {
+          "description": "Keep the windows of the scratchpad above all other windows (default `false`). An\n`always_on_top` rule of the window wins.",
+          "type": "boolean",
+          "default": false
+        },
         "height": {
           "description": "Height of the scratchpad window (pixels or percent of the work area, default 60%).",
           "$ref": "#/$defs/Length",
           "default": "60%"
+        },
+        "hide_on_focus_loss": {
+          "description": "Hide the scratchpad window as soon as another window gets the focus; its own dialogs and\npopups keep it shown (default `false`: it stays where it is, behind the focused window).",
+          "type": "boolean",
+          "default": false
+        },
+        "monitor": {
+          "description": "The monitor the scratchpad window is shown on (index or configured monitor name). Not set:\nthe focused monitor.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MonitorRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "width": {
           "description": "Width of the scratchpad window (pixels or percent of the work area, default 60%).",
@@ -3070,6 +3154,11 @@
         }
       },
       "additionalProperties": false
+    },
+    "SecretRef": {
+      "description": "Where a secret is kept: \"vault:<mount>/<path>#<FIELD>\" (read from the Windows Credential Manager entry <mount>/<path>/<FIELD>, which Castellan fills from that field in Vault), \"credman:<name>\" (a generic credential of the Windows Credential Manager; a name apps/<path>/<FIELD> counts as \"vault:apps/<path>#<FIELD>\", another name under apps/ is refused) or \"env:<NAME>\" (an environment variable). Never the secret itself; leave the key out to read the standard entry.",
+      "type": "string",
+      "pattern": "^\\s*(?i:vault|credman|env):\\s*\\S.*$"
     },
     "Sides": {
       "description": "Insets or offsets for the four sides of a rectangle.",
@@ -3244,6 +3333,76 @@
         }
       ]
     },
+    "TileAnchor": {
+      "description": "Which point of a status tile sits at its `position`.",
+      "oneOf": [
+        {
+          "description": "The top left corner.",
+          "type": "string",
+          "const": "top-left"
+        },
+        {
+          "description": "The middle of the top edge.",
+          "type": "string",
+          "const": "top"
+        },
+        {
+          "description": "The top right corner.",
+          "type": "string",
+          "const": "top-right"
+        },
+        {
+          "description": "The middle of the left edge.",
+          "type": "string",
+          "const": "left"
+        },
+        {
+          "description": "The centre.",
+          "type": "string",
+          "const": "center"
+        },
+        {
+          "description": "The middle of the right edge.",
+          "type": "string",
+          "const": "right"
+        },
+        {
+          "description": "The bottom left corner.",
+          "type": "string",
+          "const": "bottom-left"
+        },
+        {
+          "description": "The middle of the bottom edge.",
+          "type": "string",
+          "const": "bottom"
+        },
+        {
+          "description": "The bottom right corner.",
+          "type": "string",
+          "const": "bottom-right"
+        }
+      ]
+    },
+    "TileLanguage": {
+      "description": "The language of the labels of a status tile.",
+      "oneOf": [
+        {
+          "description": "German when Windows shows German, English otherwise.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "German (\"frei\", \"im Plan\", \"Fehler\").",
+          "type": "string",
+          "const": "de"
+        },
+        {
+          "description": "English (\"free\", \"on schedule\", \"Error\").",
+          "type": "string",
+          "const": "en"
+        }
+      ]
+    },
     "TimeOfDay": {
       "description": "A local time of day, \"HH:MM\" (00:00 to 24:00)",
       "type": "string",
@@ -3314,6 +3473,26 @@
         }
       ]
     },
+    "TransparencyMode": {
+      "description": "Which unfocused windows become transparent.",
+      "oneOf": [
+        {
+          "description": "Every unfocused window gets `alpha`.",
+          "type": "string",
+          "const": "uniform"
+        },
+        {
+          "description": "An unfocused window that lies in front of another visible window stays opaque; the others\nget `alpha`. Which window lies in front is estimated from always-on-top windows and the\norder in which windows had the focus.",
+          "type": "string",
+          "const": "overlap"
+        },
+        {
+          "description": "Unfocused untiled windows (floating, sticky, scratchpad, windows of workspaces without\ntiling) get `floating_alpha`, tiled ones `alpha`.",
+          "type": "string",
+          "const": "floating"
+        }
+      ]
+    },
     "TransparencySettings": {
       "description": "Transparency of unfocused windows.",
       "type": "object",
@@ -3330,6 +3509,24 @@
           "description": "Make unfocused windows transparent (default `false`).",
           "type": "boolean",
           "default": false
+        },
+        "floating_alpha": {
+          "description": "Opacity of unfocused untiled windows in the mode `floating` (0-255, `255` = opaque).",
+          "type": "integer",
+          "format": "uint8",
+          "default": 255,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "front_border": {
+          "description": "Give unfocused windows that lie in front of another window the border colour\n`border.colors.front`, in every mode (needs `enabled = true`; system border implementation\nonly, Windows 11).",
+          "type": "boolean",
+          "default": false
+        },
+        "mode": {
+          "description": "Which unfocused windows become transparent: `uniform`, `overlap` or `floating`.",
+          "$ref": "#/$defs/TransparencyMode",
+          "default": "uniform"
         }
       },
       "additionalProperties": false
@@ -3358,7 +3555,7 @@
           "const": "stable"
         },
         {
-          "description": "Releases and prereleases (release candidates, test builds).",
+          "description": "Releases and release candidates (prereleases such as `0.3.0-rc.1`). Test builds are never\noffered.",
           "type": "string",
           "const": "prerelease"
         }
@@ -3369,7 +3566,7 @@
       "type": "object",
       "properties": {
         "channel": {
-          "description": "Which releases are offered: `stable` (releases only) or `prerelease` (also release\ncandidates and test builds).",
+          "description": "Which releases are offered: `stable` (releases only) or `prerelease` (also release\ncandidates). Test builds are never offered.",
           "$ref": "#/$defs/UpdateChannel",
           "default": "stable"
         },
@@ -3730,13 +3927,39 @@
           "format": "float",
           "default": 0.11999999731779099
         },
+        "anchor": {
+          "description": "Status tiles: which point of the tile sits at `position`: `\"top-left\"`, `\"top\"`,\n`\"top-right\"`, `\"left\"`, `\"center\"`, `\"right\"`, `\"bottom-left\"`, `\"bottom\"` or\n`\"bottom-right\"`.",
+          "$ref": "#/$defs/TileAnchor"
+        },
+        "api_key": {
+          "description": "`komodo`: the API key (`X-Api-Key`), as `\"vault:<mount>/<path>#<FIELD>\"`,\n`\"credman:<name>\"` (a name `apps/<path>/<FIELD>` counts as `\"vault:apps/<path>#<FIELD>\"`)\nor `\"env:<NAME>\"`. Without the key, the standard entry\n`apps/server/komodo/api-tessera/API_KEY`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "api_secret": {
+          "description": "`komodo`: the API secret (`X-Api-Secret`), as `\"vault:<mount>/<path>#<FIELD>\"`,\n`\"credman:<name>\"` (a name `apps/<path>/<FIELD>` counts as `\"vault:apps/<path>#<FIELD>\"`)\nor `\"env:<NAME>\"`. Without the key, the standard entry\n`apps/server/komodo/api-tessera/API_SECRET`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "band": {
           "description": "`audio-trace`: which part of the spectrum drives the line: `\"all\"` (the overall loudness\nand the beat detection of the audio analysis), `\"bass\"`, `\"mid\"` or `\"treble\"` (that\nband's level; in `\"beat\"` mode every clear rise of the band is a beat, so `\"bass\"` pulses\non kick drums, `\"treble\"` on hi-hats; for the treble a `sensitivity` of 0.7-0.8 is\nrecommended).",
           "$ref": "#/$defs/TraceBand",
           "default": "all"
         },
         "color": {
-          "description": "Colour (with alpha). `audio-trace`: of the line and the dot (default a heart monitor\ngreen, `#3dff8b`). `lyrics`: of the text (default white).",
+          "description": "Colour (with alpha). `audio-trace`: of the line and the dot (default a heart monitor\ngreen, `#3dff8b`). `lyrics`: of the text (default white). Status tiles: of the text and\nthe icons; tags, bars and rules are lighter shades of it (default `#e2e8f0`; a dark one\nsuch as `#1e293b` suits a bright wallpaper). A tile has no card behind it.",
           "anyOf": [
             {
               "$ref": "#/$defs/Color"
@@ -3745,6 +3968,11 @@
               "type": "null"
             }
           ]
+        },
+        "critical_at": {
+          "description": "Status tiles: from this load in percent on, bars and values turn red (1–100).",
+          "type": "number",
+          "format": "float"
         },
         "direction": {
           "description": "`audio-trace`: where the line travels: `\"left\"`, `\"right\"`, `\"up\"`, `\"down\"` or an angle in\ndegrees (counterclockwise from right).",
@@ -3799,6 +4027,26 @@
           "$ref": "#/$defs/WidgetKind2",
           "default": "audio-trace"
         },
+        "language": {
+          "description": "Status tiles: the language of the labels: `\"auto\"` (German when Windows shows German),\n`\"de\"` or `\"en\"`.",
+          "$ref": "#/$defs/TileLanguage"
+        },
+        "last_word": {
+          "description": "`lyrics`: what the last word of every line does once it has been sung: `\"stay\"` or\n`\"break-off\"` (it breaks off the line, tips over and falls away while the rest of the\nline stays; a line of one word stays whole).",
+          "$ref": "#/$defs/LastWord",
+          "default": "stay"
+        },
+        "link": {
+          "description": "Status tiles: the page a click on the tile opens (`http://` or `https://`; `\"\"` = none).\nWithout the key, `crontab-ui`, `backup-ui`, `gatus`, `argocd` and `komodo` open their `url`;\n`kubernetes` and `glances` open nothing.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "longhorn": {
+          "description": "`kubernetes`: show the free space of Longhorn on the right (read from the Longhorn nodes\nof the cluster, `nodes.longhorn.io` in `longhorn-system`).",
+          "type": "boolean"
+        },
         "lyrics_dir": {
           "description": "`lyrics`: a folder with `.lrc` files named `Artist - Title.lrc` or `Title.lrc`; they win\nover the cache and LRCLIB (empty = none).",
           "type": "string"
@@ -3819,6 +4067,13 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/BarMonitor"
+          }
+        },
+        "mounts": {
+          "description": "`glances`: the mount points to show, in this order (empty = every real disk of at least\n1 GiB, without bind mounts; a `/rootfs` prefix is removed).",
+          "type": "array",
+          "items": {
+            "type": "string"
           }
         },
         "name": {
@@ -3844,6 +4099,17 @@
           "format": "float",
           "default": 1.0
         },
+        "password": {
+          "description": "Status tiles: the password of HTTP basic authentication (with `username`), as\n`\"vault:<mount>/<path>#<FIELD>\"`, `\"credman:<name>\"` (a name `apps/<path>/<FIELD>` counts\nas `\"vault:apps/<path>#<FIELD>\"`) or `\"env:<NAME>\"`. Without the key,\n`backup-ui` and `crontab-ui` read their standard entry\n(`apps/server/<kind>/api-tessera/PASSWORD`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "position": {
           "description": "Where the widget sits, `[x, y]` as fractions of the monitor (`[0.5, 0.5]` is the\ncentre). `audio-trace`: the dot (default `[0.75, 0.5]`, right of the centre). `lyrics`:\nthe anchor of the text: the vertical centre of its lines and, per `align`, where they\nstart, their centre or where they end (default `[0.5, 0.82]`).",
           "type": [
@@ -3857,10 +4123,20 @@
           "maxItems": 2,
           "minItems": 2
         },
+        "refresh": {
+          "description": "Status tiles: seconds between two fetches (5–3600).",
+          "type": "number",
+          "format": "float"
+        },
         "reveal": {
           "description": "`lyrics`: `\"word\"` builds the line up word by word as it is sung, `\"line\"` shows each\nline whole from its start.",
           "$ref": "#/$defs/LyricsReveal",
           "default": "word"
+        },
+        "scale": {
+          "description": "Status tiles: the size of the tile, on top of the monitor's scaling (0.5–3.0).",
+          "type": "number",
+          "format": "float"
         },
         "sensitivity": {
           "description": "`audio-trace`: 0.0–1.0. Higher values react to weaker beats and make the pulses (or the\nlevel) taller.",
@@ -3902,6 +4178,30 @@
           "type": "number",
           "format": "float",
           "default": 2.5
+        },
+        "token": {
+          "description": "Status tiles: a token sent as `Authorization: Bearer` (`kubernetes`, `argocd`, `gatus`; any\ntile behind a proxy that takes one), as `\"vault:<mount>/<path>#<FIELD>\"`,\n`\"credman:<name>\"` (a name `apps/<path>/<FIELD>` counts as\n`\"vault:apps/<path>#<FIELD>\"`) or `\"env:<NAME>\"`, never the token itself. Without the key,\n`argocd`, `gatus` and `kubernetes` read their standard entry of the Windows Credential\nManager (`apps/server/argocd/api-tessera/TOKEN`, `apps/server/gatus/api-tessera/TOKEN`,\n`apps/server/<name>/api-tessera/TOKEN`; `<name>` is the `name`, else the first part of the\nhost of `url`, none for an IP address).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "description": "Status tiles: the address of the system, `http://` or `https://` with host and optional\nport and path (`kubernetes`: the API server; `glances`: the web server, for example\n`http://host:61208`; the others: the address of their web interface or API).",
+          "type": "string"
+        },
+        "username": {
+          "description": "Status tiles: the user name of HTTP basic authentication (with `password`). Empty,\n`backup-ui` and `crontab-ui` read it from their standard entry\n(`apps/server/<kind>/api-tessera/USERNAME`).",
+          "type": "string"
+        },
+        "warn_at": {
+          "description": "Status tiles: from this load in percent on, bars and values turn yellow (1–100).",
+          "type": "number",
+          "format": "float"
         }
       },
       "additionalProperties": false
@@ -4603,6 +4903,41 @@
           "description": "The current line of the playing song (Windows media session), built up word by word as\nit is sung, with the synchronized lyrics of a local `.lrc` file, the cache or LRCLIB.\nHidden while nothing plays.",
           "type": "string",
           "const": "lyrics"
+        },
+        {
+          "description": "Status tile of a Kubernetes cluster: CPU and memory of all nodes (metrics API), nodes\nthat are not ready, and the free space of Longhorn (`longhorn`).",
+          "type": "string",
+          "const": "kubernetes"
+        },
+        {
+          "description": "Status tile of a host running Glances (API v4): CPU, memory and its disks.",
+          "type": "string",
+          "const": "glances"
+        },
+        {
+          "description": "Status tile of crontab-ui (`/api/upcoming`): three jobs, those that failed or were missed\nfirst (in red), then the next ones.",
+          "type": "string",
+          "const": "crontab-ui"
+        },
+        {
+          "description": "Status tile of backup-ui (`/api/summary`): jobs on schedule, overdue jobs or the last\nsuccess, the fullest target and warnings.",
+          "type": "string",
+          "const": "backup-ui"
+        },
+        {
+          "description": "Status tile of Gatus (`/api/v1/endpoints/statuses`): endpoints up, the names of those\ndown or the mean response time.",
+          "type": "string",
+          "const": "gatus"
+        },
+        {
+          "description": "Status tile of Argo CD (`/api/v1/applications`): applications synced and healthy.",
+          "type": "string",
+          "const": "argocd"
+        },
+        {
+          "description": "Status tile of Komodo (`GetStacksSummary`): stacks running, unhealthy and stopped.",
+          "type": "string",
+          "const": "komodo"
         }
       ]
     },
@@ -4619,6 +4954,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "always_on_top": {
+          "description": "Keep the window above all other windows, or take that away from it (see the rule's\n`always_on_top`).",
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "border": {

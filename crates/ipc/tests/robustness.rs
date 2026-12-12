@@ -42,7 +42,7 @@ fn start(name: &str, options: ServeOptions, notifications: broadcast::Sender<Not
             options,
             |req: Request, peer: Peer| async move {
                 match req {
-                    Request::Ping => Reply::Response(Response::pong()),
+                    Request::Ping => Reply::Response(Response::pong(env!("CARGO_PKG_VERSION"))),
                     Request::Subscribe => Reply::Subscribe,
                     Request::Command { command } if command == "panic" => panic!("handler panic (test)"),
                     Request::Command { command } if command == "sleep" => {

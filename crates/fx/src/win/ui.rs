@@ -4,6 +4,8 @@
 //!   `WM_DISPLAYCHANGE`, `WM_SETTINGCHANGE`, `WM_POWERBROADCAST`), session notifications, timers
 //!   and the messages other threads post to this one (see [`super::util::msg`]). It is not a
 //!   message-only window because those do not receive broadcasts.
+//! * The control window also receives the raw mouse input while a status tile with a link is
+//!   drawn, to open the link on a click (see [`super::click`]).
 //! * One **wallpaper window** per monitor (or one spanning all monitors) is created as a child
 //!   of the desktop host (see [`crate::host`]). The render thread presents into them.
 //!
@@ -47,13 +49,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     QS_ALLINPUT, RegisterClassExW, RegisterWindowMessageW, SPI_SETDESKWALLPAPER, SPI_SETWORKAREA, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos,
     TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST,
+    WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_INPUT, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST,
     WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_CHILD,
     WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
     WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::{PCWSTR, PWSTR, w};
 
+use super::click::{Button, ClickWatch, TileHits, primary_button};
 use super::desktop::{
     Host, acquire_host, covering_rects, fullscreen_monitors, monitor_of, notification_state, repaint_desktop,
     window_facts,
@@ -134,6 +137,10 @@ enum UiEvent {
     Bitblt(isize),
     /// The system time or time zone changed.
     ClockChanged,
+    /// Status tiles with a link are drawn (`true`) or none any more.
+    Tiles(bool),
+    /// The primary mouse button went down or up (raw input).
+    Button(Button),
 }
 
 thread_local! {
@@ -204,6 +211,14 @@ fn control_message(_hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
         // The loop handles queued events after every message.
         msg::WAKE => {}
         msg::BITBLT => push(UiEvent::Bitblt(wparam.0 as isize)),
+        msg::TILES => push(UiEvent::Tiles(wparam.0 != 0)),
+        WM_INPUT => {
+            if let Some(button) = primary_button(lparam) {
+                push(UiEvent::Button(button));
+            }
+            // DefWindowProc cleans up after the input.
+            return None;
+        }
         WM_TIMECHANGE => push(UiEvent::ClockChanged),
         WM_CLOSE => push(UiEvent::Shutdown(EXIT_OK)),
         WM_QUERYENDSESSION => return Some(LRESULT(1)),
@@ -498,6 +513,9 @@ pub(crate) struct Ui {
     /// Session locked, displays off or suspending: nothing is visible, so polling stops.
     idle: (bool, bool, bool),
     exit: Option<i32>,
+    /// The drawn status tiles with a link (from the render thread) and the mouse watch.
+    hits: TileHits,
+    clicks: ClickWatch,
 }
 
 impl std::fmt::Debug for Ui {
@@ -537,6 +555,7 @@ impl Ui {
         render: RenderSender,
         render_done: Arc<Event>,
         handle: UiHandle,
+        hits: TileHits,
     ) -> Result<Self, String> {
         // SAFETY: the module handle of our own executable.
         let module = unsafe { GetModuleHandleW(None) }.map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
@@ -618,6 +637,8 @@ impl Ui {
             sent_desktop: None,
             idle: (false, false, false),
             exit: None,
+            hits,
+            clicks: ClickWatch::default(),
         };
         ui.refresh_monitors(true);
         // A restart while the session is locked would otherwise render (and light the LEDs)
@@ -724,6 +745,8 @@ impl Ui {
                 tracing::debug!("system time changed");
                 let _ = self.control_tx.send(ControlEvent::Input(Input::Tick));
             }
+            UiEvent::Tiles(on) => self.clicks.watch(self.control, on),
+            UiEvent::Button(button) => self.clicks.button(button, &self.hits),
         }
     }
 

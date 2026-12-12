@@ -29,7 +29,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::desktop_space::{DesktopRect, nearest_point};
-use crate::fx::{LedLayout, RazerDevice, RgbBackend, RgbDevice};
+use crate::fx::{Corner, LedLayout, RazerDevice, RgbBackend, RgbDevice};
 
 /// Canvas aspect ratio (width / height) assumed until the caller sets the real one. Only some
 /// layouts depend on it: a `ring` spreads its LEDs evenly along the *physical* perimeter, so a
@@ -121,6 +121,8 @@ pub struct Placement {
     pub leds: Arc<[[f32; 2]]>,
     /// `layout = "matrix"`: LEDs per row (0 = about square).
     pub columns: u32,
+    /// `layout = "ring"`: the corner the first LED sits at.
+    pub start_corner: Corner,
 }
 
 impl Placement {
@@ -137,6 +139,7 @@ impl Placement {
             rotation: 0.0,
             leds: Arc::new([]),
             columns: 0,
+            start_corner: Corner::TopLeft,
         }
     }
 
@@ -158,6 +161,7 @@ impl Placement {
             rotation,
             leds: d.leds.iter().map(|&[x, y]| [finite_or(x, 0.5), finite_or(y, 0.5)]).collect(),
             columns: d.columns.unwrap_or(0),
+            start_corner: d.start_corner,
         }
     }
 
@@ -391,7 +395,7 @@ fn layout_points(placement: &Placement, count: usize, auto: &AutoGeometry, aspec
     let mut out = match placement.layout {
         LedLayout::Horizontal => horizontal(r, count),
         LedLayout::Vertical => vertical(r, count),
-        LedLayout::Ring => ring(r, count, aspect),
+        LedLayout::Ring => ring(r, count, aspect, placement.start_corner),
         LedLayout::Circle => circle(r, count, circle_start),
         LedLayout::Custom => custom(r, count, &placement.leds),
         LedLayout::Matrix => matrix(r, count, placement.columns),
@@ -496,9 +500,9 @@ fn vertical(r: Rect, n: usize) -> Vec<[f32; 2]> {
     (0..n).map(|i| [r.x + r.w / 2.0, r.y + along(i, n, r.h)]).collect()
 }
 
-/// Clockwise around the rectangle edge, starting at the top-left corner, evenly spaced along
-/// the physical perimeter.
-fn ring(r: Rect, n: usize, aspect: f32) -> Vec<[f32; 2]> {
+/// Clockwise around the rectangle edge, starting at `start` (the top-left corner by default),
+/// evenly spaced along the physical perimeter.
+fn ring(r: Rect, n: usize, aspect: f32, start: Corner) -> Vec<[f32; 2]> {
     let aspect = sane_aspect(aspect);
     // Edge lengths in units of the y axis.
     let top = r.w * aspect;
@@ -507,9 +511,19 @@ fn ring(r: Rect, n: usize, aspect: f32) -> Vec<[f32; 2]> {
     if perimeter <= 0.0 {
         return vec![[r.x, r.y]; n];
     }
+    // How far along the perimeter (clockwise from the top-left corner) the start corner lies.
+    let offset = match start {
+        Corner::TopLeft => 0.0,
+        Corner::TopRight => top,
+        Corner::BottomRight => top + side,
+        Corner::BottomLeft => 2.0 * top + side,
+    };
     (0..n)
         .map(|i| {
-            let d = along(i, n, perimeter);
+            let mut d = along(i, n, perimeter) + offset;
+            if d >= perimeter {
+                d -= perimeter;
+            }
             if d < top {
                 [r.x + d / aspect, r.y]
             } else if d < top + side {
@@ -758,6 +772,44 @@ mod tests {
                 [0.0, 0.25],
             ],
         );
+    }
+
+    /// A ring can start at any corner; it keeps running clockwise, and `reverse` makes it run
+    /// counter-clockwise from the same corner.
+    #[test]
+    fn ring_starts_at_its_start_corner() {
+        let ring = |corner: Corner, reverse: bool| {
+            let mut p = place(0.0, 0.0, 1.0, 1.0, LedLayout::Ring, reverse);
+            p.start_corner = corner;
+            positions(&p, 8, &AutoGeometry::Line, 1.0)
+        };
+        let top_left = ring(Corner::TopLeft, false);
+        // The default is the top-left corner, as before.
+        assert_close(&ring(Corner::default(), false), &top_left);
+        // Each corner further clockwise moves the first LED by one edge (two LEDs here).
+        for (k, corner) in Corner::ALL.into_iter().enumerate() {
+            let mut expected = top_left.clone();
+            expected.rotate_left(2 * k);
+            assert_close(&ring(corner, false), &expected);
+            assert_eq!(usize::from(corner.clockwise_edges()), k);
+        }
+        // Top-right: down the right edge first.
+        assert_close(&ring(Corner::TopRight, false)[..2], &[[1.0, 0.25], [1.0, 0.75]]);
+        // Reversed from the top-right corner: along the top edge to the left first, then down
+        // the left edge.
+        assert_close(&ring(Corner::TopRight, true)[..4], &[[0.75, 0.0], [0.25, 0.0], [0.0, 0.25], [0.0, 0.75]]);
+        // On a wide canvas the corners lie at the physical edge lengths: 16 + 9 LEDs before the
+        // bottom-right corner.
+        let mut wide = place(0.0, 0.0, 1.0, 1.0, LedLayout::Ring, false);
+        let all = positions(&wide, 50, &AutoGeometry::Line, 16.0 / 9.0);
+        wide.start_corner = Corner::BottomRight;
+        let from_bottom_right = positions(&wide, 50, &AutoGeometry::Line, 16.0 / 9.0);
+        assert_close(&from_bottom_right[..25], &all[25..]);
+        assert_close(&from_bottom_right[25..], &all[..25]);
+        // The configured corner reaches the placement.
+        let d = device(serde_json::json!({ "layout": "ring", "start_corner": "bottom-left" }));
+        assert_eq!(Placement::from_device(&d).start_corner, Corner::BottomLeft);
+        assert_eq!(Corner::BottomLeft.name(), "bottom-left");
     }
 
     #[test]

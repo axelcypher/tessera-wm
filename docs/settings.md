@@ -14,7 +14,7 @@ tessera-settings.exe [--config <file>] [--page <page>]
 | Option | Meaning |
 |---|---|
 | `--config <file>` | Edit this file instead of `%USERPROFILE%\.config\tessera\tessera.toml`. The tray menu passes the file the daemon uses. |
-| `--page <page>` | Open a page: `general`, `layout`, `monitors`, `rules`, `hotkeys`, `appearance`, `bar`, `wallpaper`, `rgb` (lighting), `devices`, `device-layout`, `daemon` (System › Tessera), `updates`, `all`, `advanced` (text editor), `other`. |
+| `--page <page>` | Open a page: `general`, `layout`, `monitors`, `rules`, `hotkeys`, `appearance`, `bar`, `wallpaper`, `rgb` (lighting), `devices`, `device-layout`, `daemon` (System › Tessera), `updates`, `credentials`, `all`, `advanced` (text editor), `other`. |
 | `--help`, `--version` | Print help or the version (to the terminal it was started from). |
 
 The settings window does not stay attached to the terminal it was started from: only `--help`,
@@ -61,7 +61,7 @@ opening every page). With a hardware OpenGL driver the amount depends on the dri
   | Windows | General · Layout & gaps · Monitors · App rules · Hotkeys |
   | Look | Borders & effects · Bar · Wallpaper |
   | RGB | Lighting · Devices · Device layout |
-  | System | Tessera (the process: start, sign-in, logs, session, tray, companions) · Updates |
+  | System | Tessera (the process: start, sign-in, logs, session, tray, companions) · Updates · Credentials |
   | File | All settings · Text editor · Other settings (only when there are any) |
 
   An area's tab opens the page of it you looked at last. Every page starts with its title, one
@@ -185,28 +185,44 @@ height.
 
 ### Look
 
-The settings use a monochrome scheme: a near-black page, cards and tiles one step lighter with a
-faint edge, white as the only accent and muted colours for errors, warnings and success. The
-light theme (when Windows uses the light mode) mirrors it: white cards on a light grey page and
-black as the accent. The colours and the sizes of the controls and of the spaces between them
-are defined in `crates/settings/src/ui/theme.rs`; the building blocks of the pages (header,
-quick-choice tiles, tiles, cards, switches, links) in `crates/settings/src/ui/kit.rs`. Only the
-previews (scene, widgets, device layout) draw their content with colours of their own.
+The settings use the design system **Latinum Glas** (released by the client, tokens as of
+12.12.2026): on Windows 11 the window is glass, a veil of `#161616` at 72 % over the blurred
+desktop; cards, fields and everything under the pointer lie on it as steps of white; white is the
+only accent (there is no accent colour to choose) and errors, warnings and success have muted
+colours. The light theme (when Windows uses the light mode) mirrors it opaque: white cards on a
+light grey page and black as the accent, with the same sizes. Only the settings window looks like
+this; the bar, the stackbar, the borders, the wallpaper and the widgets keep their own defaults.
+The colours and the sizes of the controls and of the spaces between them are defined in
+`crates/settings/src/ui/theme.rs`; the building blocks of the pages (header, quick-choice tiles,
+tiles, cards, switches, links) in `crates/settings/src/ui/kit.rs`. Only the previews (scene,
+widgets, device layout) draw their content with colours of their own.
 
-* **Text levels**: the page title (20 px, semibold), section titles (15 px, semibold), labels
-  and values in the normal text colour (14 px), help lines and summaries in the secondary colour
-  (12 px), values that are not set and placeholders in grey italics, and links in light grey,
-  underlined, with an arrow (→). Everything that can be clicked looks like it: tiles get a
-  lighter fill and edge under the pointer and have a chevron (›), tabs an underline.
+* **Glass**: on Windows 11 from build 22621 the window gets the Windows backdrop *acrylic*
+  (`DWMWA_SYSTEMBACKDROP_TYPE` = 3, the frame extended over the client area) and egui paints the
+  page as the veil over a transparent window surface (the OpenGL renderer asks for a surface with
+  alpha). On an older Windows, when Windows refuses the backdrop, in the light theme or with the
+  environment variable `TESSERA_SETTINGS_NO_GLASS=1` the window stays opaque `#161616`. The
+  decision is `crates/settings/src/platform/backdrop.rs` (tested without a window). Glass only in
+  the dark theme: a light veil over a dark desktop would lose its contrast.
+* **Text levels**: the page title (18 px, semibold), section and card titles (14 px, semibold),
+  tile titles (14 px), labels and values in the normal text colour (13 px), help lines and
+  summaries in the secondary colour (12 px), values that are not set and placeholders in grey
+  italics, and links in white, underlined, with an arrow (→). Everything that can be clicked looks
+  like it: tiles get a lighter fill and edge under the pointer and have a chevron (›), tabs an
+  underline.
 * **Font**: Segoe UI Variable Text (else Segoe UI), titles in Segoe UI Semibold, monospace text
   (the text editor, commands, keys) in Cascadia Mono. The fonts are read once at the start from
   the Windows font folder and are not part of Tessera; without them egui's built-in fonts are
   used. A font file that egui cannot read (for example damaged) is skipped: it is checked with
   the parser egui uses and tried on a separate drawing context first, so it never stops the
   window.
+* **Sizes**: buttons, fields and combo boxes 26 px high with corners of 6 px (12 px inside, a
+  field 8 px); check boxes 16 px, switches 32 × 18 px; the title bar 36 px with window buttons of
+  44 × 36 px and the 16 px app icon; the tab row 30 px with a 2 px underline; cards, tiles,
+  menus, notices and dialogs with corners of 8 px; 16 px around the page and 12 px between cards.
 * **Rows**: inside the cards of a subpage, the label left in a column of 200 px, the field right,
-  a help line below the field, a line between rows. Rows have fixed heights, so that they line up
-  on every page: a row is 32 px high, a row with a help line 48 px; only lists and nested
+  a help line below the field, a fine line between rows. Rows have fixed heights, so that they
+  line up on every page: a row is 40 px high, a row with a help line 56 px; only lists and nested
   conditions are taller. The help line stays on one line (up to 560 px wide; a longer one ends in
   "…" and shows in full when you point at it). Lists (bar widgets, rules, monitors, bindings) are
   cards with the actions at the right end of their header; nested tables are groups with an edge.
@@ -217,25 +233,41 @@ previews (scene, widgets, device layout) draw their content with colours of thei
   the normal colour. Switches are the exception: they show the value that applies the same way
   whether your file sets it or not; **Reset** after them says that it is set. A field that must
   be set has a small red **\*** after its label.
-* **Controls**: switches for true/false settings (white when on), opaque combo boxes with an
-  arrow, opaque text fields, check boxes and radio buttons for lists and choices, **Save** as the
-  white button, **Discard changes** without a fill, and the buttons that drop changes (*Close
-  without saving*, *Reload (discard my changes)*) with red text. The control with the keyboard
-  focus has a 2 px outline in the accent colour.
+* **Controls**: switches for true/false settings (white with a dark knob when on, outlined with a
+  grey knob when off), combo boxes with an arrow, text fields, check boxes and radio buttons for
+  lists and choices, **Save** as the white button with dark text, **Discard changes** without a
+  fill, and the buttons that drop changes (*Close without saving*, *Reload (discard my changes)*)
+  with red text. The chosen quick-choice tile has a 2 px white outline. The control with the
+  keyboard focus has a 2 px outline in the accent colour. Menus, the lists of combo boxes,
+  tooltips, notices and dialogs are almost black (`#0c0c0c` at 95 %) with an edge; a notice has
+  its edge in the colour of its kind.
+
+Translucent colours are given as white (or the colour) with its opacity; in brackets the opaque
+equivalent over `#161616`, against which the contrast is checked.
 
 | Colour | Dark | Light |
 |---|---|---|
-| page, title bar, tab rows | `#161616` | `#f5f5f5` |
-| cards and tiles / their edge | `#1d1d1d` / `#2a2a2a` | `#ffffff` / `#e3e3e3` |
-| under the pointer, selected | `#242424` | `#eeeeee` |
-| strong lines (tile under the pointer) | `#333333` | `#cccccc` |
-| accent: outline of a chosen tile, switch on, open tab, **Save** | `#e6e6e6` | `#1f1f1f` |
-| text | `#ededed` | `#161616` |
-| secondary text (help, summaries) | `#9a9a9a` | `#5c5c5c` |
-| values not set, placeholders (italics) | `#8b8b8b` | `#6a6a6a` |
-| links (underlined, →) | `#d4d4d4` | `#2b2b2b` |
+| window without glass / veil with glass | `#161616` / `#161616` at 72 % | `#f5f5f5` (no glass) |
+| cards and tiles | white 4 % (`#1f1f1f`) | `#ffffff` |
+| edge of tiles, menus, dialogs / of cards, lines between rows | white 10 % (`#2e2e2e`) / white 8 % | `#e3e3e3` / `#e8e8e8` |
+| fields, buttons, combo boxes, icon squares / their edge | white 8 % (`#292929`) / white 14 % | `#ffffff` (icon squares `#f0f0f0`) / `#cfcfcf` |
+| under the pointer, selected entries | white 12 % (`#323232`) | `#eeeeee` |
+| pressed | white 16 % | `#e3e3e3` |
+| strong lines (switch off, empty check box, tab under the pointer) | white 35 % | `#8a8a8a` |
+| menus, lists of combo boxes, tooltips, notices, dialogs | `#0c0c0c` at 95 % | `#ffffff` |
+| accent: outline of a chosen tile, switch on, open tab, **Save** | `#f2f2f2` | `#1f1f1f` |
+| **Save** under the pointer / its text | `#d9d9d9` / `#161616` | `#3a3a3a` / `#ffffff` |
+| text | `#f2f2f2` | `#161616` |
+| secondary text (help, summaries) | `#a6a6a6` | `#5c5c5c` |
+| values not set, placeholders (italics) | `#9a9a9a` | `#6a6a6a` |
+| links (underlined, →) | `#ffffff` | `#161616` |
 | errors / warnings / success / information | `#e07a7a` / `#d6b25e` / `#7fbf8f` / `#8fa8c8` | `#b33a3a` / `#85600e` / `#2e7442` / `#3b5d8a` |
-| fields, lists of combo boxes / their edge | `#1a1a1a` / `#383838` | `#ffffff` / `#cfcfcf` |
+| close button under the pointer | `#c42b1c` (Windows) | `#c42b1c` |
+
+Deviations from the tokens, for contrast: values not set use `#9a9a9a` instead of Text.Schwach
+`#8b8b8b` (4.27:1 on a field, 3.8:1 under the pointer); selected entries use white 12 % like the
+active entry of a menu instead of Auswahl 16 % (the settings have no navigation bar, and the grey
+of unset values would fall below 4.5:1 on 16 %).
 
 Every text colour has a contrast of at least 4.5:1 against every background it is drawn on in
 both themes (the tests check it), the edges of switches and check boxes at least 3:1, and
@@ -263,12 +295,29 @@ Lists the policy adds entries to (`[policy] append`, e.g. mandatory rules) show 
 below your own as "added by your administrator"; they are read-only and are never written to
 your file.
 
+### Symbols
+
+The symbols of the window (tiles, title bar, buttons, signs before messages) are line symbols in
+the style of [Lucide](https://lucide.dev): drawn on a 24 × 24 grid with a stroke of 1.75, round
+ends and corners, at 16 points (tiles, title bar, buttons) or 14 points (small buttons, signs next
+to text), in the colour of the text around them. They are vector shapes drawn by the window
+itself (`crates/settings/src/ui/icons.rs`: the path data of the Lucide SVG files and a small
+parser), so they stay sharp at every scaling and need no font with emoji. The shapes are
+Lucide's, under the ISC license ([`crates/settings/LICENSE-LUCIDE`](../crates/settings/LICENSE-LUCIDE),
+also in `THIRD-PARTY-NOTICES.html`). Only the settings window uses them; the bar keeps its icon
+fonts (`bar.icon_font_family`).
+
+This document writes the symbols as characters: **⋯** is the menu button with three dots,
+**➕** the plus of *Add* buttons, ▾ and ⏷ the arrow down that opens a list, ✖ close or remove,
+ⓘ information, ⚠ and ⛔ a warning and an error, ⏺ the record button and → the arrow of a link.
+The marks 🔒 (locked) and 🏢 (admin default) and the coloured dots of a status are drawn as text.
+
 ## Pages
 
 | Page | What it edits |
 |---|---|
 | **General** (Windows) | A switch tile **Focus follows the mouse**, then tiles for the groups of `[general]`, each a subpage: *Focus and mouse* (mouse follows focus, following windows that activate themselves, switching back with the same workspace key), *New windows* (tile or stack, position, monitor), *Floating windows*, *Moving, resizing and hiding*; **More options**: the space kept free on every monitor, the delay for slow-starting applications, window commands while a dialog has the focus, and settings newer than the page. The default workspace names are on **Monitors** (a link leads there). |
-| **Layout & gaps** (Windows) | The default layout as a quick choice (**BSP**, **Columns**, **Rows**, **Scrolling**; every other layout, also the custom ones, in the list below the tiles), then tiles: *Gaps* (around each window, at the monitor edges, smart gaps, scaling with the monitor), *Layout cycle*, *Scrolling layout*, *Scratchpad* (its size), and the link **Edit custom layouts** to the custom layouts (`[layouts.<name>]`: a choice of *Columns* or *Rows*, then the list of columns with their width or of rows with their height). |
+| **Layout & gaps** (Windows) | The default layout as a quick choice (**BSP**, **Columns**, **Rows**, **Scrolling**; every other layout, also the custom ones, in the list below the tiles), then tiles: *Gaps* (around each window, at the monitor edges, smart gaps, scaling with the monitor), *Layout cycle*, *Scrolling layout*, *Scratchpad* (its size, the monitor it is pinned to, always on top, hiding when it loses the focus; the tile names what is set), and the link **Edit custom layouts** to the custom layouts (`[layouts.<name>]`: a choice of *Columns* or *Rows*, then the list of columns with their width or of rows with their height). |
 | **Monitors** (Windows) | The monitors connected right now (from the running Tessera: index, name, device id, resolution, scaling, workspaces) in a card, then the tile *Default workspaces* (the names for monitors without an entry) and a tile per `[[monitors]]` entry with how it is matched, its number of workspaces and which connected monitor it is now. An entry's subpage has its name and work area offset, how it is matched (pick a connected monitor to match it by device id; *Now:* says which connected monitor the entry is for with the values shown, assigned like Tessera does), and the table of workspaces (name, layout — the built-in and the custom layouts, *not set* for the default —, tiling, paddings; layout rules and mirroring below); its ⋯ menu moves or removes the entry. **Add monitor** and **Add the connected monitors** (one entry per connected monitor; monitors of the same model get distinct names, `dell-u2720q`, `dell-u2720q-2`) are on the page. |
 | **App rules** (Windows) | The fixed places of applications (`[[rules]]`): the list of apps and groups on the left, the selected one on the right with *What happens with its windows* as a quick choice (the list and the app scroll on their own, each down to the bottom of the window); the community rules (`[community_rules]`) on a subpage opened by the tile below the list. See [Rules](#rules). |
 | **Hotkeys** (Windows) | A switch tile for the built-in hotkeys, tiles for the key bindings, the application-specific bindings and one per binding mode, each a subpage; see [Hotkeys](#hotkeys). |
@@ -279,7 +328,8 @@ your file.
 | **Devices** (RGB) | A tile per device with its backend and its status (a coloured dot and a few words: working, not reachable, …), and **New device**: it asks for the backend first (and a name, the backend's name if none is typed), then **Add device** adds it and opens it. A device's subpage shows its status with the cause and **Retry now**, its name, backend and switch, the fields of its backend (`host` and `port` for WLED, `match` for the USB devices, …), its LEDs and placement (a link opens it on the Device layout page), its colour correction, and the keys that it does not use but that are set under *Set, but not used* with the reason and **Remove** (`tesserac check` warns about them too). A QMK keyboard's layout file has **Browse…**. When a device uses OpenRGB, the page asks the FX service once for the controllers it found, so that `match` offers them. Its ⋯ menu moves or removes the device. |
 | **Device layout** (RGB) | The devices on a canvas of the monitors, see below. |
 | **Tessera** (System) | Whether Tessera is running, with **Start**, **Stop** and the log folder; tiles for *Start at sign-in* (the switch **Start Tessera when I sign in**, see [Start at sign-in](#start-at-sign-in)), and the groups of `[daemon]`, each a subpage: *Logs* (level and retention), *Session* (session restore, configuration watching), *Tray and notifications*, *Companion programs* (starting the bar and the FX service); **More options** for newer settings, and *Machine configuration* (which machine files apply) when there are any. |
-| **Updates** (System) | Which new versions Tessera offers as a quick choice: **Off**, **Releases**, **Prereleases** (`[update] enabled` and `channel`; choosing the default removes the value from the file), the status (the installed version, a new one, **Check now**, **Install …**) and how often Tessera looks. |
+| **Updates** (System) | Which new versions Tessera offers as a quick choice: **Off**, **Releases**, **Prereleases** (`[update] enabled` and `channel`; choosing the default removes the value from the file), the status (the installed version with the build number of a numbered build, a new one, **Check now**, **Install …**, whether the token for the private repository is used and how to store it) and how often Tessera looks. |
+| **Credentials** (System) | The entries of the Windows Credential Manager that Tessera reads, see [Credentials](#credentials). |
 | **Other settings** (File) | Shown only when the configuration has sections without a dedicated page (for example after an update). |
 | **All settings** (File) | Every key of the file, generated from the configuration schema. Nothing is missing here, even keys that are newer than the pages above. |
 | **Text editor** (File) | The complete file as text, see [Text editor](#text-editor). |
@@ -327,34 +377,66 @@ kept) and the wallpaper service shows the result a moment later.
 ### Widgets
 
 The **Widgets** subpage of the Wallpaper page edits `[[wallpaper.widgets]]`: widgets drawn over the
-wallpaper on chosen monitors. There are two kinds: the **audio trace** that jumps with the music
-like a heart monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monitor))
-and **lyrics**, the current line of the playing song built up word by word as it is sung (like
+wallpaper on chosen monitors. The kinds: the **audio trace** that jumps with the music
+like a heart monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monitor)),
+**lyrics**, the current line of the playing song built up word by word as it is sung (like
 the bar's [lyrics widget](bar.md#lyrics-05-s), see [wallpapers.md](wallpapers.md#widgets-lyrics);
-hidden while nothing plays or the song is paused).
-The description of the subpage names both.
+hidden while nothing plays or the song is paused), and seven **status tiles** of homelab systems
+(Kubernetes cluster, host with Glances, cron jobs, backups, Gatus, Argo CD, Komodo; each tile is
+a widget of its own, see [wallpapers.md](wallpapers.md#widgets-homelab-status-tiles)).
+The description of the subpage names them.
+
+The subpage has two columns when the page is wide enough (about 1070 pixels beside the
+navigation): the list and the settings on the left, scrolling on their own, and the preview on
+the right, which stays in view while they scroll. On a narrower page the preview sits below the
+list in one column.
 
 * **List**: one line per widget (its name, or kind and number, and its monitors). Click a line to
-  edit the widget below; its **⋯** menu duplicates it, moves it up or down or removes it.
+  edit the widget; its **⋯** menu duplicates it, moves it up or down or removes it. A widget that
+  overlaps another on one of its monitors has a red **⚠** in its line; the tooltip names the
+  others (and the monitors when there are several).
 * **New widget** row: choose the kind and the monitor (or all monitors), then **Add widget**.
-  The list of kinds shows below each kind, in grey, what it shows (also its tooltip), and the
-  line below the row repeats it for the chosen kind. The widget starts with just its `kind` (and
+  The list of kinds shows below the audio trace and lyrics, in grey, what they show (also their
+  tooltip); the status tiles follow under a heading of their own, with what they show as their
+  tooltip. The line below the row repeats it for the chosen kind. The widget starts with just its `kind` (and
   the monitor) and is selected; everything else, position and colour included, uses the
   defaults of its kind.
-* **Preview** of an audio trace: a stand-in monitor (the size of the first monitor the widget is on, or 1920×1080)
-  with the widget, driven by a made-up beat: 9 seconds of music at 112 beats per minute, then 9
+* **Preview**: one monitor with every widget shown there (the same rules as the wallpaper:
+  **Show** and the monitors; a widget that is off is not drawn). A selector picks the monitor when the widget is on
+  several, or there are several to choose from; without a running window manager the monitors are
+  stand-ins of 1920×1080 at 100 % (monitor 0 and every number the widgets name). The selected
+  widget is drawn at full strength, the others dimmed; tiles have a solid outline, the lyrics
+  block and the band the trace sweeps a dashed one. Where two widgets overlap the area is red and
+  both outlines turn red; the line below the preview names the overlaps (*Overlaps Gatus on this
+  monitor.*), or says there are none, or which other widgets overlap each other. The areas are
+  worked out like on the wallpaper: a tile is its rectangle laid out with example figures (a
+  real tile can be taller: a host with three disks, a long list of jobs), the lyrics take two
+  lines of their max width at their font size, the trace the band from the dot to the edge in
+  its direction, as high as its height plus the line with its glow. Click another widget to edit
+  it; drag a widget to move it (it keeps the point where it was grabbed, also when it was pushed
+  against the edge; one step in the undo history); click or drag on the free area to put the
+  selected widget there. A click on the selected widget leaves it where it is. A locked position
+  (the config file sets it) is not moved. Right below the preview are the rows that place the widget:
+  dot position, direction and height of a trace; position, alignment and max width of the
+  lyrics; position, anchor and size of a tile.
+* **Preview** of an audio trace: the selected trace is driven by a made-up beat: 9 seconds of
+  music at 112 beats per minute, then 9
   seconds of silence, so the line goes flat, stops after the timeout and runs out. It runs the
   same simulation as the wallpaper service and shows the phase (drawing, silent, stopped, idle).
   Line, glow and dot are as large relative to the monitor as on its wallpaper: they grow with
   the monitor's DPI scale like in the renderer (100 % without a running window manager) and
-  shrink with the preview. Click or drag in it to place the dot. It animates while it is
-  visible and the window has the focus.
-* **Preview** of a lyrics widget: the same stand-in monitor with a made-up line, fully sung, at
+  shrink with the preview. It animates while it is visible and the window has the focus; the
+  other traces stand still.
+* **Preview** of a lyrics widget: a made-up line, fully sung, at
   the widget's position (a small ring marks it) in its alignment, colour and opacity, about its
   font size (grown with the DPI scale and shrunk with the preview like the trace, in the font of
   the settings app), wrapped at its max width onto two lines and drawn smaller when it does not
-  fit, with the shadow when it is on. Click or drag in it to place the text. It does not
-  animate.
+  fit, with the shadow when it is on. It does not animate.
+* **Preview** of a status tile: the tile at its position (a small
+  ring marks the position, `anchor` says which point of the tile sits there), laid out with
+  example figures like on the wallpaper (the same layout, drawn in the font of the settings
+  app), and below the placement rows the tile at its real size on a dark ground. It asks no
+  system: the settings app never connects to the homelab.
 * **Warnings** above the preview: wallpapers are off (`[wallpaper] enabled = false`), or audio
   capture is off (`[wallpaper] audio = false`, the audio trace never draws a line; only for an
   audio trace).
@@ -378,13 +460,29 @@ The description of the subpage names both.
   monitor of the **New widget** row lists the connected monitors only. The explanation of
   **Reacts to** suggests the
   loudness for music whose pulses do not match the beat (trap, trance with an off-beat bass).
+* **Settings of a status tile** in two groups. *Tile* (position, anchor and size are below the
+  preview): colour (text, icons and bars), opacity, language of the labels and, for the cluster,
+  the host and the backups, the levels for yellow and red. *Source*: the address, the page a
+  click opens (empty: the address, or nothing for the cluster and the host; **Open nothing** for
+  no page), the interval, and
+  the credentials: the token, or user and password, and for Komodo the API key and secret. An
+  empty field reads the kind's standard entry and shows its field in Vault as its placeholder
+  (*Default: apps/server/argocd/api-tessera#TOKEN*; the cluster's under its name, else the first
+  part of the host of its address, and an IP address needs a name); a field can
+  also hold a reference (`vault:<mount>/<path>#<FIELD>`, `credman:<name>` or `env:<NAME>`; a
+  `credman:` name under the naming rule, `apps/<path>/<FIELD>`, counts as
+  `vault:apps/<path>#<FIELD>`, another name under `apps/` is refused; the help
+  explains them and points to [Credentials](#credentials)). An emptied field removes its key,
+  so the tile reads the standard entry again; then **Longhorn** for the
+  cluster and the disks (`mounts`) for the host.
 * **Settings of a lyrics widget** in two groups. *Text*: the position (x and y like the dot of a
   trace; unset they show the default, the lower centre), the alignment (the lines start at the
   position, are centred on it or end there), the font (a text field with *Segoe UI* in grey
   while it is empty and ▾ with the fonts that come with Windows; any installed font can be
   typed), the size (8–160 px at 100 % scaling), the colour (unset: white, in grey), the max width
   (0.1–1.0 of the monitor width; a longer line wraps onto a second line, then gets smaller), the
-  shadow and the opacity. *Lyrics*: the same rows as the bar's lyrics widget: the offset (a
+  shadow, **Last word** (it *stays in the line* or *breaks off and falls away* once it has been
+  sung) and the opacity. *Lyrics*: the same rows as the bar's lyrics widget: the offset (a
   slider from −10000 to 10000 ms), **Look up online (LRCLIB)** (with the note that title, artist,
   album and length go to lrclib.net), the lyrics folder, how a line appears (word by word or
   whole) and what it shows without lyrics (artist and title, muted, or nothing).
@@ -429,18 +527,19 @@ the first LED of a device is ringed, so its direction shows.
   move the selected device by a pixel (with Shift by the grid step) while the pointer is over
   the canvas.
 * **Inspector** (below): the exact position and size in desktop pixels, the rotation, mirroring
-  (left ↔ right, top ↕ bottom), the LED shape (as on the device, line, ring, circle, matrix with
-  its columns, one point, custom), the LED order, and which monitor the device is near. Below,
-  for every device (also one not placed yet), the fields of its backend and no others, as on the
-  device's subpage on the Devices page and with the same choices: the controller of an OpenRGB device, the USB device of
-  a QMK, Roccat, Corsair, HyperX or Fusion 2 device (the devices recognised on this PC), the zone
-  (OpenRGB; the headers and fixed zones of a Gigabyte board, also before one is set), the LED
-  count (not for a fixed zone of a board), the address of a network device, the layout file of a
-  QMK keyboard (with **Browse…**); keys of another backend that are set are listed as not used,
-  with **Remove**. **Duplicate for another zone** (⋯ menu, OpenRGB and Fusion 2) copies the device
-  with its own name for the same controller, so the zones of a graphics card or a mainboard and
-  two identical RAM sticks are placed one by one. **Remove from the canvas** returns a device to
-  canvas coordinates.
+  (left ↔ right, top ↕ bottom), the LED shape (as on the device, line, ring with its start
+  corner, circle, matrix with its columns, one point, custom), the LED order, and which monitor
+  the device is near. Below, for every device (also one not placed yet), the fields of its
+  backend and no others, as on the device's subpage on the Devices page and with the same
+  choices: the controller of an OpenRGB device, the USB device of a QMK, Roccat, Corsair, HyperX
+  or Fusion 2 device (the devices recognised on this PC), the zone (OpenRGB; the headers and
+  fixed zones of a Gigabyte board, also before one is set; a segment of a WLED controller), the
+  LED count (not for a fixed zone of a board or a WLED zone), the address of a network device,
+  the layout file of a QMK keyboard (with **Browse…**); keys of another backend that are set are
+  listed as not used, with **Remove**. **Duplicate for another zone** (⋯ menu, OpenRGB, Fusion 2
+  and WLED) copies the device with its own name for the same controller, so the zones of a
+  graphics card or a mainboard, two identical RAM sticks and the segments of one WLED strip are
+  placed one by one. **Remove from the canvas** returns a device to canvas coordinates.
 * **Live colours**: while the FX service runs with RGB on, every LED shows the colour the service
   gives it, from its current canvas image, sampled exactly like the devices are, and the canvas
   image is shown faintly where it lies on the desktop. A device moved but not saved yet shows the
@@ -501,8 +600,8 @@ many open windows it matches. Then the essentials:
   stack group for Tile and Tessera decides; Ignore shows nothing else. A key that is set but has
   no effect with the behaviour is listed with the reason (for example *no effect with Float*) and
   a **Remove** button.
-* **More options** (collapsed; its title says how many are set): title bar, focus border,
-  transparency when unfocused, **Also take windows Tessera normally skips** (`action =
+* **More options** (collapsed; its title says how many are set): **Always on top**
+  (`always_on_top`: on, off or not set), title bar, focus border, transparency when unfocused, **Also take windows Tessera normally skips** (`action =
   "manage"`; for Float only with a fixed position and size or On every workspace), the
   compatibility options, the app's own extra conditions (class, title, path) and, with window
   variants, whether all matching variants apply in order or only the first (`windows_match`).
@@ -535,8 +634,8 @@ executables of the open windows and of the listed apps and starts `{ name = "New
 or remove it, and *Conditions* under a fold for its class, title and path, which makes the plain
 executable a table; it is a plain string again once only the executable is left), **➕ Add app**
 (from the open windows or the list, or empty), the live check and then the same editor as an app:
-behaviour, where they go, more options and window variants. A group without apps is shown as an
-error.
+behaviour, where they go, more options (with **Always on top** for the windows of all its apps)
+and window variants. A group without apps is shown as an error.
 
 An app's own rule wins over its groups wherever it stands; its page says *Also in group Chat —
 its own rule wins* with **Show group**. Its **⋯** menu has **Add to group…** (it appends the
@@ -634,6 +733,35 @@ amber dot while there is such text):
 
 If `tessera.toml` cannot be parsed when the settings open, only this page is available until
 the syntax error is fixed.
+
+### Credentials
+
+**System › Credentials** lists the entries of the Windows Credential Manager that Tessera
+needs: *Tessera needs these entries in the Windows Credential Manager. Castellan creates them
+from Vault when its automatic sync is on. Without Castellan you can store a value here by hand.*
+The list is Tessera's app list for Castellan
+([wallpapers.md](wallpapers.md#widgets-homelab-status-tiles)) of the saved configuration: one
+row per credential that an enabled status tile reads from its standard entry, a `vault:`
+reference or a `credman:` name under the naming rule (`apps/<path>/<FIELD>`), and the token of
+the automatic updates. Only this page shows the entry's name with `/`; the empty credential fields
+of a tile show the field in Vault (*Default: apps/server/argocd/api-tessera#TOKEN*). Each row shows what the entry is for, its
+name (monospace), its field in Vault (dimmed, `<mount>/<path>#<FIELD>`) and its state:
+**Present** (accent colour) or **Missing** (warning colour; *Unknown* with the reason when the
+Credential Manager cannot be asked or the value is not text). An entry whose value is empty, or
+only white space or a line ending, is **Missing**, by the same rule as the tiles, which say
+*entry "…" missing* for it. Values are never shown.
+
+**Store value…** opens a dialog with a masked field: **Store** writes the generic credential
+with that name, the user `latinum` and the value in UTF-16LE (a line ending at the end of a
+pasted value is dropped), for this Windows user on this computer. Only names of the current
+list are written; the check is in the code that writes, against the list of the saved file.
+Castellan overwrites the value with the one from Vault at its next sync when its automatic sync
+is on. The field keeps no undo history (Ctrl+Z does nothing there), so the settings hold no
+earlier states of the value, and they forget the field when the dialog closes; the typed value
+is overwritten in memory when it is stored or the dialog is cancelled (best effort: buffers left
+behind while the value grew and copies egui makes while drawing the field are freed without
+being overwritten; nothing reaches the disk). **Check again** reads the states again; they are also read when the page opens, after a
+value was stored and after the configuration was saved.
 
 ### Import settings
 

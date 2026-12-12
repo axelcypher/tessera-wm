@@ -30,6 +30,7 @@ pub const PAGE_DEVICES: &str = "Devices";
 pub const PAGE_DEVICE_LAYOUT: &str = "Device layout";
 pub const PAGE_DAEMON: &str = "Tessera";
 pub const PAGE_UPDATES: &str = "Updates";
+pub const PAGE_CREDENTIALS: &str = "Credentials";
 pub const PAGE_OTHER: &str = "Other settings";
 pub const PAGE_ALL: &str = "All settings";
 pub const PAGE_ADVANCED: &str = "Text editor";
@@ -46,7 +47,6 @@ pub const STATUS_RUNNING: &str = "Running";
 pub const STATUS_STOPPED: &str = "Not running";
 pub const STATUS_UNREACHABLE: &str = "Not responding";
 pub const STATUS_CHECKING: &str = "Checking…";
-pub const MORE_MENU: &str = "⋯";
 pub const MORE_MENU_HINT: &str = "Folders, import, reload, quit";
 pub const EDITED_FILE: &str = "The edited configuration file:";
 pub const WINDOW_MINIMIZE: &str = "Minimize";
@@ -55,12 +55,10 @@ pub const WINDOW_RESTORE: &str = "Restore down";
 pub const WINDOW_CLOSE: &str = "Close";
 
 // The page layout.
-pub const CRUMB_SEPARATOR: &str = "›";
 pub const BACK_HINT: &str = "Back to the page (Alt+Left)";
 pub const ONE_CHANGED: &str = "1 changed";
 pub const CHANGED_HINT: &str = "Values that differ from the saved file:";
 pub const SUMMARY_SEPARATOR: &str = " · ";
-pub const LINK_ARROW: &str = "→";
 pub const SETTINGS_SECTION: &str = "Settings";
 
 // Start at sign-in: the scheduled task of "Running elevated" ({task}: its path, {tasks}: a list).
@@ -85,9 +83,7 @@ pub const SAVE_BLOCKED: &str = "Fix the errors listed below before saving.";
 pub const DISCARD: &str = "Discard changes";
 pub const DISCARD_HINT: &str =
     "Reload the file from disk and drop all unsaved changes (Undo brings them back; typed text is dropped).";
-pub const UNDO: &str = "⟲";
 pub const UNDO_HINT: &str = "Undo the last change (Ctrl+Z)";
-pub const REDO: &str = "⟳";
 pub const REDO_HINT: &str = "Redo (Ctrl+Y)";
 pub const OPEN_CONFIG_FOLDER: &str = "Open config folder";
 pub const OPEN_LOGS: &str = "Open logs";
@@ -105,8 +101,8 @@ pub const DAEMON_RUNNING: &str = "Tessera is running";
 pub const DAEMON_NOT_RUNNING: &str = "Tessera is not running";
 pub const DAEMON_UNKNOWN: &str = "Checking Tessera…";
 pub const DAEMON_UNREACHABLE: &str = "Tessera does not respond";
-pub const START: &str = "▶ Start";
-pub const STOP: &str = "■ Stop";
+pub const START: &str = "Start";
+pub const STOP: &str = "Stop";
 pub const START_HINT: &str = "Start tessera.exe (next to this program) in the background.";
 pub const STOP_HINT: &str = "Stop Tessera; all windows are restored.";
 
@@ -132,7 +128,6 @@ pub const MACHINE: &str = "🏢";
 pub const MACHINE_HINT: &str = "Default set by your administrator";
 pub const RESET: &str = "Reset";
 pub const RESET_HINT: &str = "Remove from tessera.toml (use the default)";
-pub const ROW_MENU: &str = "⋯";
 pub const ROW_MENU_HINT: &str = "More actions";
 pub const DEFAULT_SUFFIX: &str = "(default)";
 pub const NOT_SET: &str = "not set";
@@ -157,7 +152,7 @@ pub const NOT_LISTED: &str = "not in the list";
 pub const NOT_USED: &str = "Set, but not used:";
 pub const NOT_USED_REMOVE_HINT: &str = "Remove it from tessera.toml (it has no effect)";
 pub const SUGGESTIONS_HINT: &str = "Pick a known value";
-pub const ADD: &str = "➕ Add";
+pub const ADD: &str = "Add";
 pub const REMOVE: &str = "Remove";
 pub const MOVE_UP: &str = "Move up";
 pub const MOVE_DOWN: &str = "Move down";
@@ -175,12 +170,16 @@ pub const EDIT_AS_TOML: &str = "Edit as TOML";
 pub const STACK_GROUP: &str = "Stack group";
 pub const STACK_GROUP_HELP: &str = "Tiled windows of the same group share one stack on a workspace: a new window joins the \
                                     stack of the group instead of getting a tile of its own.";
+// App rules: always on top.
+pub const ALWAYS_ON_TOP: &str = "Always on top";
+pub const ALWAYS_ON_TOP_HELP: &str = "On keeps the window above all others while Tessera manages it; off takes that away, also \
+                                      when the app puts itself on top (dialogs follow their window). Not set: up to the app.";
 // App rules: conditions.
 pub const ADD_CONDITION_HINT: &str = "Another condition on the same property; all of them must match";
 // App rules: app groups.
 pub const GROUPS: &str = "Groups";
-pub const ADD_APP: &str = "➕ Add app";
-pub const NEW_GROUP: &str = "➕ New group";
+pub const ADD_APP: &str = "Add app";
+pub const NEW_GROUP: &str = "New group";
 pub const NEW_GROUP_NAME: &str = "New group";
 pub const MAKE_GROUP: &str = "Make a group";
 pub const ADD_TO_GROUP: &str = "Add to group…";
@@ -188,7 +187,7 @@ pub const SHOW_GROUP: &str = "Show group";
 
 // Problems.
 pub const PROBLEMS: &str = "Problems";
-pub const NO_PROBLEMS: &str = "✔ No problems";
+pub const NO_PROBLEMS: &str = "No problems";
 pub const ERRORS: &str = "error(s)";
 pub const WARNINGS: &str = "warning(s)";
 
@@ -228,10 +227,10 @@ pub const RAW_INTRO: &str = "The complete tessera.toml. Changes made here replac
                              apply them; saving applies typed text first and keeps exactly this text.";
 pub const RAW_APPLY: &str = "Apply text";
 pub const RAW_REVERT: &str = "Revert text";
-pub const RAW_SYNTAX_OK: &str = "✔ Valid TOML";
+pub const RAW_SYNTAX_OK: &str = "Valid TOML";
 pub const RAW_IN_SYNC: &str = "The text shows the current values.";
 pub const RAW_UNAPPLIED: &str = "Not applied yet: Apply text, or save (saving applies it first).";
-pub const RAW_STALE: &str = "⚠ Values were changed on other pages after you started typing here. Applying this text \
+pub const RAW_STALE: &str = "Values were changed on other pages after you started typing here. Applying this text \
                              replaces those changes; Revert text shows the current values.";
 
 // Saving with text in the TOML editor.
@@ -281,14 +280,13 @@ pub const IMPORT_LOADED: &str = "The imported configuration was loaded into the 
 
 // Hotkeys.
 pub const RECORD_HINT: &str = "Record: press the key combination";
-pub const CHOOSE_COMMAND: &str = "⏷";
 pub const CHOOSE_COMMAND_HINT: &str = "Choose a command from the list";
 pub const NEW_BINDING: &str = "New binding:";
 pub const ADD_BINDING: &str = "Add binding";
 pub const NEW_BINDING_KEYS: &str = "keys, e.g. alt+shift+h";
 pub const NEW_BINDING_HINT: &str = "Type or record a key combination, type or choose a command, then Add binding.";
 pub const NEW_BINDING_NEEDS_KEYS: &str = "Type or record a key combination.";
-pub const NEW_BINDING_NEEDS_COMMAND: &str = "Type a command or choose one with ⏷.";
+pub const NEW_BINDING_NEEDS_COMMAND: &str = "Type a command or choose one with the arrow button next to it.";
 
 // Scene editor.
 pub const NEW_LAYER: &str = "New layer:";
@@ -309,7 +307,7 @@ pub const RESTORE_BINDING: &str = "Restore the default binding";
 
 // Pages without daemon.
 pub const NEEDS_DAEMON: &str = "Start Tessera to list the monitors and open windows.";
-pub const REFRESH: &str = "⟳ Refresh";
+pub const REFRESH: &str = "Refresh";
 
 /// Labels in everyday words and short help lines for settings whose key name alone does not
 /// explain them: (key, label, help). The key is shown on hover and in the search results.
@@ -449,6 +447,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
         "The window goes to the scratchpad when it opens; toggle-scratchpad shows it (with the geometry, if set).",
     ),
     ("rules[].titlebar", "Title bar", "Off removes the title bar while Tessera manages the window."),
+    ("rules[].always_on_top", ALWAYS_ON_TOP, ALWAYS_ON_TOP_HELP),
     ("rules[].border", "Focus border", "Draw a focus border around this window."),
     ("rules[].transparency", "Transparent when unfocused", "Allow the transparency of unfocused windows for it."),
     ("rules[].options", "Compatibility options", "For applications with unusual windows, e.g. ones that start slowly."),
@@ -459,6 +458,17 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ),
     ("scratchpad.width", "Width", "In pixels or percent of the work area's width (px / % next to it)."),
     ("scratchpad.height", "Height", "In pixels or percent of the work area's height (px / % next to it)."),
+    ("scratchpad.monitor", "Monitor", "The monitor the scratchpad window is shown on. Not set: the focused monitor."),
+    (
+        "scratchpad.always_on_top",
+        ALWAYS_ON_TOP,
+        "Keeps the windows of the scratchpad above all others. An app rule's \"Always on top\" wins.",
+    ),
+    (
+        "scratchpad.hide_on_focus_loss",
+        "Hide when it loses the focus",
+        "Hides the scratchpad window as soon as another window gets the focus (its own dialogs and popups do not count); toggle-scratchpad shows it again.",
+    ),
     ("rules[].geometry.width", "Width", "In pixels or percent of the work area's width (px / % next to it)."),
     ("rules[].geometry.height", "Height", "In pixels or percent of the work area's height (px / % next to it)."),
     (
@@ -481,6 +491,7 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("rules[].windows[].sticky", "On every workspace", "The window floats and stays visible on all workspaces."),
     ("rules[].windows[].scratchpad", "Send to the scratchpad", "The window goes to the scratchpad when it opens."),
     ("rules[].windows[].titlebar", "Title bar", "Off removes the title bar while Tessera manages the window."),
+    ("rules[].windows[].always_on_top", ALWAYS_ON_TOP, ALWAYS_ON_TOP_HELP),
     ("rules[].windows[].border", "Focus border", "Draw a focus border around this window."),
     ("rules[].windows[].transparency", "Transparent when unfocused", "Allow the transparency of unfocused windows."),
     ("rules[].windows[].options", "Compatibility options", "In addition to the app's options."),
@@ -526,6 +537,21 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ),
     ("border.style", "Corners of overlay borders", "Rounded, square, or as Windows draws them."),
     ("transparency.alpha", "Opacity of unfocused windows", "0 is invisible, 255 opaque."),
+    (
+        "transparency.mode",
+        "Which windows become transparent",
+        "All unfocused windows, all except those in front of another window, or floating windows with their own opacity.",
+    ),
+    (
+        "transparency.floating_alpha",
+        "Opacity of floating windows",
+        "Used in the mode \"floating\"; 255 keeps unfocused floating windows opaque.",
+    ),
+    (
+        "transparency.front_border",
+        "Border for windows in front",
+        "Colours the frame of unfocused windows that lie in front of another window (with transparency on; Windows 11 system border).",
+    ),
     ("stackbar.mode", "Show the tabs", "When the tabs above stacked windows are shown."),
     ("stackbar.tab_width", "Tab width (px)", "The largest width of each tab above a stack; tabs get narrower to fit."),
     ("stackbar.gap", "Space between tabs (px)", "The gap between two tabs; clicks in it reach the window behind."),
@@ -603,7 +629,8 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
         "rgb.devices[].zone",
         "Zone",
         "OpenRGB: one zone of the controller (not set: all of it). Gigabyte Fusion 2: an LED strip header or a fixed \
-         zone of the board (not set: the fixed zones).",
+         zone of the board (not set: the fixed zones). WLED: a segment of the controller, by its name or number (not \
+         set: the whole strip).",
     ),
     ("rgb.devices[].led_count", "LED count", "The number of LEDs (or, for Govee, the sampled points)."),
     (
@@ -613,6 +640,11 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ),
     ("rgb.devices[].razer_device", "Razer device", "Which kind of Razer Chroma device this is."),
     ("rgb.devices[].layout", "LED shape", "How the LEDs are spread over the device's rectangle."),
+    (
+        "rgb.devices[].start_corner",
+        "Start corner",
+        "Ring shape: the corner of the first LED; the LEDs run clockwise from there (not set: top left).",
+    ),
     ("rgb.devices[].reverse", "Reverse the LED order", "The last LED first (a strip that runs the other way)."),
     (
         "rgb.devices[].flip_x",

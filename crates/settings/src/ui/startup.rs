@@ -8,6 +8,7 @@ use eframe::egui::{Response, RichText, Ui};
 use crate::autostart::{Autostart, Request, State};
 use crate::strings as s;
 
+use super::icons::{self, Symbol};
 use super::widgets::{self, Action, Ctx};
 
 /// The controls of the group (the tests click them).
@@ -19,6 +20,11 @@ pub(crate) struct Controls {
     pub fix: Option<Response>,
     /// The note about the elevated scheduled task (shown when there is one).
     pub task: Option<Response>,
+}
+
+/// A warning sign with `text` in the warning colour.
+fn warning_label(ui: &mut Ui, text: impl Into<String>) -> Response {
+    icons::label(ui, Symbol::TriangleAlert, widgets::warning(), RichText::new(text).color(widgets::warning()))
 }
 
 pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>, autostart: &Autostart) -> Controls {
@@ -52,7 +58,7 @@ pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>, autostart: &Autostart) -> 
     let mut fix = None;
     match state {
         State::Different { .. } => {
-            ui.label(RichText::new(format!("⚠ {}", autostart.status_text())).color(widgets::warning()));
+            warning_label(ui, autostart.status_text());
             let button = ui.button(s::AUTOSTART_FIX).on_hover_text(s::AUTOSTART_FIX_HINT);
             if button.clicked() {
                 ctx.act(Action::Autostart(Request::Fix));
@@ -60,20 +66,16 @@ pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>, autostart: &Autostart) -> 
             fix = Some(button);
         }
         State::Unreadable(_) => {
-            ui.label(RichText::new(format!("⚠ {}", autostart.status_text())).color(widgets::warning()));
+            warning_label(ui, autostart.status_text());
         }
         State::Off | State::On(_) | State::Unavailable => {
             ui.label(RichText::new(autostart.status_text()).weak());
         }
     }
     // Found by the worker thread when the page was opened; nothing is looked up here.
-    let task = autostart.task_text().map(|text| {
-        if state.is_on() {
-            ui.label(RichText::new(format!("⚠ {text}")).color(widgets::warning()))
-        } else {
-            ui.label(RichText::new(text).weak())
-        }
-    });
+    let task = autostart
+        .task_text()
+        .map(|text| if state.is_on() { warning_label(ui, text) } else { ui.label(RichText::new(text).weak()) });
     Controls { toggle, fix, task }
 }
 

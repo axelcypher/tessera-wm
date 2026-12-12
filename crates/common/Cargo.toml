@@ -18,6 +18,10 @@ tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+# Writes and reads the PNG images of the icon files (`tests/symbol_files.rs`).
+png = "0.18"
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",

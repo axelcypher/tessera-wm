@@ -65,6 +65,9 @@ pub enum BorderKind {
     Floating,
     /// Window that does not have the focus (only drawn by the system border implementation).
     Unfocused,
+    /// Window without the focus that lies in front of another window (`transparency.front_border`,
+    /// only drawn by the system border implementation).
+    Front,
 }
 
 /// One tab of a [`Stackbar`].
@@ -157,6 +160,15 @@ pub enum Effect {
         window: WindowId,
         /// Whether the title bar is shown.
         visible: bool,
+    },
+    /// Make a window always on top (`topmost: true`) or take that away from it, without moving,
+    /// showing or activating it (`always_on_top` rules). Taking it away places the window above
+    /// the windows that are not always on top.
+    SetTopmost {
+        /// The window to change.
+        window: WindowId,
+        /// Whether the window is always on top.
+        topmost: bool,
     },
     /// Set (or clear with `None`) the border state of a window.
     SetBorder {

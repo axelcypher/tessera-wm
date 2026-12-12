@@ -5,7 +5,10 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 
 use tessera_common::app_icon::IconImage;
-use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_NOT_FOUND, ERROR_SUCCESS, HANDLE, HWND, LPARAM};
+use windows::Win32::Security::Credentials::{
+    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW, CredWriteW,
+};
 use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, FreeConsole, GetConsoleWindow};
 use windows::Win32::System::Registry::{
@@ -22,6 +25,63 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
 
 use super::PathMap;
+
+/// Whether the generic credential `target` holds a value, by the rule of the tiles
+/// ([`crate::credentials::presence`]: an empty value counts as missing). The value is in memory of
+/// the system for a moment (`CredReadW` returns it); it is checked, then wiped and freed.
+pub(super) fn credential_exists(target: &str) -> Result<bool, String> {
+    let name: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
+    // SAFETY: NUL-terminated target name; on success `credential` points to memory owned by the
+    // system, freed with `CredFree` below.
+    match unsafe { CredReadW(PCWSTR(name.as_ptr()), CRED_TYPE_GENERIC, None, &raw mut credential) } {
+        Ok(()) => {
+            // SAFETY: `CredReadW` succeeded, so `credential` is valid until `CredFree`; the blob
+            // has `CredentialBlobSize` bytes (or is null when empty), wiped before it is freed.
+            unsafe {
+                let c = &*credential;
+                let blob = if c.CredentialBlob.is_null() || c.CredentialBlobSize == 0 {
+                    &mut [][..]
+                } else {
+                    std::slice::from_raw_parts_mut(c.CredentialBlob, c.CredentialBlobSize as usize)
+                };
+                let present = crate::credentials::presence(blob);
+                for b in blob.iter_mut() {
+                    std::ptr::write_volatile(b, 0);
+                }
+                CredFree(credential.cast_const().cast());
+                present
+            }
+        }
+        Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(false),
+        Err(e) => Err(e.message()),
+    }
+}
+
+/// Writes the generic credential `target` (persisted for this user on this computer) with the
+/// user `latinum` and `value` as UTF-16LE, replacing an existing one.
+pub(super) fn write_credential(target: &str, value: &crate::credentials::SecretValue) -> Result<(), String> {
+    let mut name: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut user: Vec<u16> =
+        tessera_config::credentials::CREDMAN_USER.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut blob = value.utf16le();
+    let size = u32::try_from(blob.len()).map_err(|_| "the value is too long".to_owned())?;
+    let credential = CREDENTIALW {
+        Type: CRED_TYPE_GENERIC,
+        TargetName: PWSTR(name.as_mut_ptr()),
+        CredentialBlobSize: size,
+        CredentialBlob: blob.as_mut_ptr(),
+        Persist: CRED_PERSIST_LOCAL_MACHINE,
+        UserName: PWSTR(user.as_mut_ptr()),
+        ..CREDENTIALW::default()
+    };
+    // SAFETY: every pointer in `credential` points to a live, NUL-terminated buffer of this
+    // function (the blob has `size` bytes); `CredWriteW` copies them and keeps no reference.
+    let result = unsafe { CredWriteW(&raw const credential, 0) };
+    blob.fill(0);
+    std::hint::black_box(&blob);
+    result.map_err(|e| e.message())
+}
 
 /// The bit mask of the drive letters in use (bit 0: `A:`), without touching the drives.
 pub(super) fn logical_drives() -> u32 {
@@ -512,4 +572,35 @@ pub(super) fn activate_window(title: &str, exe: &str) -> bool {
         let _ = SetForegroundWindow(hwnd);
     }
     true
+}
+
+/// The build number of Windows (`CurrentBuildNumber` in the registry; `GetVersionEx` reports
+/// the version the program is manifested for).
+pub(super) fn windows_build() -> Option<u32> {
+    reg_string(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", Some("CurrentBuildNumber"))?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Gives the window `hwnd` the acrylic system backdrop (`DWMWA_SYSTEMBACKDROP_TYPE` =
+/// `DWMSBT_TRANSIENTWINDOW`) and extends the frame over the whole client area, so that the
+/// backdrop shows wherever egui paints translucent pixels. The error of the first call that
+/// fails.
+pub(super) fn apply_acrylic(hwnd: isize) -> Result<(), String> {
+    use windows::Win32::Graphics::Dwm::{
+        DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    };
+    use windows::Win32::UI::Controls::MARGINS;
+    let window = HWND(hwnd as *mut core::ffi::c_void);
+    let kind = DWMSBT_TRANSIENTWINDOW;
+    let size = u32::try_from(std::mem::size_of_val(&kind)).map_err(|e| e.to_string())?;
+    // SAFETY: `window` is the live window of this process (eframe's), `kind` is a
+    // DWM_SYSTEMBACKDROP_TYPE that outlives the call and `size` is its size.
+    unsafe { DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, (&raw const kind).cast(), size) }
+        .map_err(|e| format!("DwmSetWindowAttribute: {e}"))?;
+    let margins = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+    // SAFETY: as above; `margins` outlives the call.
+    unsafe { DwmExtendFrameIntoClientArea(window, &raw const margins) }
+        .map_err(|e| format!("DwmExtendFrameIntoClientArea: {e}"))
 }

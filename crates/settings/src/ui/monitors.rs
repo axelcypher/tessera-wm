@@ -16,6 +16,7 @@ use crate::strings as s;
 use crate::worker::Job;
 
 use super::generic;
+use super::icons::{self, Symbol};
 use super::kit;
 use super::pages::{Page, Sub, SubDef};
 use super::theme;
@@ -108,7 +109,7 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
 fn connected(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(CONNECTED_TITLE).strong().size(theme::SECTION_SIZE).family(theme::title_family(ui)));
-        if ui.small_button(s::REFRESH).clicked() {
+        if icons::button(ui, true, Symbol::RefreshCw, s::REFRESH, true).clicked() {
             ctx.act(Action::Job(Job::FetchState));
         }
         if ctx.live.snapshot_pending {
@@ -214,7 +215,7 @@ fn configured(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         entries.iter().filter_map(|m| m.get("name").and_then(Value::as_str).map(str::to_owned)).collect();
     ui.horizontal(|ui| {
         ui.add_enabled_ui(!locked, |ui| {
-            if ui.button(format!("{} monitor", s::ADD)).clicked() {
+            if icons::button(ui, true, Symbol::Plus, format!("{} monitor", s::ADD), false).clicked() {
                 let mut ws = Table::new();
                 ws.insert("name".into(), Value::String(format!("{}", len * 10 + 1)));
                 let mut t = Table::new();
@@ -489,7 +490,7 @@ fn workspaces(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
             ui.end_row();
         }
     });
-    if ui.small_button(format!("{} workspace", s::ADD)).clicked() {
+    if icons::button(ui, true, Symbol::Plus, format!("{} workspace", s::ADD), true).clicked() {
         let mut ws = Table::new();
         ws.insert("name".into(), Value::String(format!("{}", len + 1)));
         ctx.insert(path, len, Value::Table(ws));

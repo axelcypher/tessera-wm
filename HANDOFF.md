@@ -24,13 +24,25 @@ Die Doku liegt in `docs/`. Eine Funktionsliste steht im README.
 ## Branches
 
 - **Release-Kanal:** `main`, der Standard-Branch (seit 15.10.2026, vorher
-  `claude/windows-window-manager-multimonitor-c4z0gh`). Releases entstehen nur durch ein
-  Versions-Tag dort; der Release-Workflow lehnt Tags ab, die nicht auf `main` liegen. Ablauf in
+  `claude/windows-window-manager-multimonitor-c4z0gh`). Releases entstehen per Release-PR
+  `dev` → `main` (Merge-Commit), den Claude nach der Release-Regel öffnet und merged; der Push
+  auf `main` baut, setzt das Tag `vX.Y.Z` und veröffentlicht. Ein von Hand gepushtes Tag geht
+  weiterhin, muss aber auf `main` liegen. Jeder Push auf `dev` baut einen Testbuild (Buildnummer
+  = Zahl der Commits, auf helen im Buildordner). Ablauf und Regel in
   [`docs/releasing.md`](docs/releasing.md).
 - **Entwicklung:** `dev`. CI läuft bei Pushes auf `main`/`dev` und bei jedem PR mit allen Jobs;
-  Dependabot zielt auf `dev`.
-- **Übernahme:** per Pull Request `dev` → `main`, erst nach bestandenem Review. Der
-  Auftraggeber merged.
+  Dependabot zielt auf `dev`. Die Jobs laufen auf eigenen Runnern auf helen (Windows-Runner in der Sitzung des Nutzers,
+  Label `[self-hosted, windows, helen]`; Linux über ARC, `helen-linux`), solange die Repo-Variable
+  `CI_RUNNER` den Wert `helen` hat. Ist helen aus, löscht ein Wächter (Homelab) sie, und die Jobs
+  laufen auf GitHub (`windows-latest`, `ubuntu-latest`). Jobs, die schon für helen eingereiht
+  waren, wechseln nicht nachträglich und warten, bis helen zurück ist (GitHub bricht sie nach 24 h
+  ab). Das Linux-Image (`helen/actions-runner`, Dockerfile auf helen) bringt build-essential, curl,
+  tar und coreutils mit; jeder Windows-Runner hat eigene Rust-Ordner (`CARGO_HOME`/`RUSTUP_HOME`),
+  `dtolnay/rust-toolchain` stellt sich also nicht gegenseitig um. Für den Paketbau braucht der
+  Windows-Runner das .NET SDK und Zugang zu `api.nuget.org`: WiX wird je Job von dort in den
+  temporären Ordner des Jobs geladen.
+- **Übernahme:** Feature-, Fix- und Dependabot-PRs nach `dev`, Releases per PR `dev` → `main`;
+  gemergt wird nach bestandenem Review und grüner CI (Automerge, siehe oben).
 
 ## Review-Stand
 
@@ -99,17 +111,58 @@ P11v4-N1).
   Programm-Icons, nach exe gruppiert und gestapelt, auch die von Tessera versteckten; `scope`
   (`all`/`monitor`/`workspace`), `icon_size`; Klick holt das Programm nach vorn, Rechtsklick
   listet seine Fenster. Neuer Befehl `focus-window <handle>`. Abnahme als Phase 4, Versuch 7.
+- **Always on top in Regeln** (Wunsch vom 28.11.2026): `always_on_top = true` hält ein Fenster
+  über allen anderen, `false` nimmt es einem Fenster, das sich selbst nach oben setzt; ohne den
+  Schlüssel bleibt alles wie bisher. Rückgabe beim Freigeben, beim Beenden und nach einem Absturz
+  (Recovery-Liste). In den Einstellungen unter „App rules“ → „More options“. Phase 16, Versuch 1
+  mit 8.9 bestanden; die vier niedrigen Befunde sind behoben (nicht nachgeprüft). `false` gilt
+  nicht für Dialoge (besitzte Fenster), sie folgen ihrem Fenster. Seit 01.12.2026 auf dem
+  aktuellen `dev`-Stand (der frühere PR #16 war nie gemergt) und ausdrücklich auch für App-Gruppen.
+- **Scratchpad-Optionen** (Wunsch vom 01.12.2026): `[scratchpad]` mit `monitor` (an einen Monitor
+  anpinnen), `always_on_top` (Scratchpad-Fenster bleiben oben; eine Regel des Fensters gewinnt) und
+  `hide_on_focus_loss` (blendet aus, sobald ein anderes Fenster den Fokus bekommt; eigene Dialoge
+  und Popups nicht, ein zweites verwaltetes Fenster desselben Programms schon). In den Einstellungen unter „Layout & gaps“ → „Scratchpad“. Abnahme als
+  Nachtrag von Phase 16.
 - Die Windows-Taskleiste selbst zu ersetzen (wie TranslucentTB) ist gestrichen, der Auftraggeber
   bleibt bei TranslucentTB.
+- **Homelab-Statuskacheln** (Wunsch vom 28.11.2026, Vorlage: Infoleiste der Homepage): sieben
+  Wallpaper-Widgets `kubernetes`, `glances`, `crontab-ui`, `backup-ui`, `gatus`, `argocd` und
+  `komodo`, jede Kachel frei platzierbar (kein Kombi-Widget). Neue Crate `tessera-homelab`
+  (Abfragen über WinHTTP, Auswertung, Layout); fx rastert mit Direct2D und öffnet bei Klick die
+  App (Raw Input nur, solange eine Kachel mit Link sichtbar ist). Zugangsdaten aus
+  Standardpfaden (`apps/server/<kind>/api-tessera/<FELD>`, gemeinsame Namensregel der
+  Latinum-Apps) oder als `vault:`/`credman:`/`env:`-Verweis; der Daemon schreibt die App-Liste
+  für Castellan (`%LOCALAPPDATA%\Latinum\credentials\tessera.json`), die Einstellungen haben
+  System › Credentials. Doku: `docs/wallpapers.md`, Abschnitt „Widgets: homelab status tiles“.
+  Abnahme als Nachtrag zu Phase 9.
+- **Stream-Deck-Plugin** (Wunsch vom 01.12.2026): neue Crate `tessera-streamdeck`, ein eigenes
+  Programm, das die Stream-Deck-App startet (SDK 2, WebSocket zu 127.0.0.1). Je Taste eine
+  Homelab-Kachel der Arten von Tessera, gezeichnet als SVG; kurz drücken öffnet die App, lang
+  drücken fragt neu ab. **Eigenständig (Entscheidung vom 02.12.2026):** Jede Taste wird in der
+  Stream-Deck-App eingerichtet (Art, Adresse, Name, Spalte, eigener Link, Zugangsdaten-Verweise,
+  Erweitert); das Plugin liest nichts aus Tessera. Es fragt selbst ab (Kachel-Quelle von
+  `tessera-homelab`, WinHTTP) und liest die Zugangsdaten wie Tessera aus der
+  Anmeldeinformationsverwaltung. **Bestätigung je Rechner:** Eine Kachel wird erst abgefragt
+  (und bekommt Zugangsdaten), wenn sie auf diesem Rechner bestätigt ist: Adresse auf der
+  Einstellungsseite eingetragen, oder die Seite nennt den Host und man drückt „Bestätigen“
+  (Schutz gegen Tasten aus fremden Profilen, Befund H1 aus Phase 17 Versuch 3). Die Seite zeigt
+  außerdem die Hinweise von `tessera validate`. Eigene App-Liste für Castellan aus den bestätigten
+  Kacheln, die in den letzten 30 Tagen auf einer Taste zu sehen waren (gemerkt in den globalen
+  Einstellungen des Plugins): `%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json`. Die
+  CI baut `Tessera-StreamDeck-<version>-windows-x64.streamDeckPlugin` (Doppelklick installiert).
+  Doku: `docs/streamdeck.md`. Abnahme als Phase 17 (Versuch 2: 8.91, bestanden; der Umbau als
+  Nachtrag, Versuch 3: 7.98, nicht bestanden).
 
 ## Nächste Schritte (in dieser Reihenfolge)
 
-1. **Pull Request `dev` → `main`** (geöffnet am 16.10.2026); der Auftraggeber merged. GitHub
-   Actions hat im Oktober 2026 kein Kontingent mehr, die Prüfungen liefen lokal.
+1. **Release-PR `dev` → `main`**, wenn die Release-Regel in `docs/releasing.md` es sagt; Claude
+   merged (seit 28.11.2026, vorher der Auftraggeber). Das nächste Release muss größer als 0.6.0
+   sein (0.6.0 haben schon Testbuilds getragen).
 2. **Hardware-Test** am Rechner des Auftraggebers mit dem lokal gebauten MSI 0.1.0.12 (`dist\`,
    Checkliste unten). Befunde daraus beheben.
 3. Die offenen niedrigen Befunde aus `docs/reviews/README.md` abarbeiten.
-4. **Release:** Versions-Tag auf `main` (Ablauf in `docs/releasing.md`).
+4. **Release:** Der Merge nach `main` baut und veröffentlicht automatisch (Ablauf in
+   `docs/releasing.md`).
 5. **Nach dem Release:** Politur der Einstellungsanwendung (laut Auftraggeber kein
    Release-Hindernis, solange sie funktioniert).
 
@@ -182,6 +235,19 @@ waren dort noch nicht installiert.
 - [ ] **Stapel-Gruppen:** zwei Anwendungen mit derselben `stack`-Gruppe öffnen; landen sie in
   einem Stapel (auch auf einem anderen Workspace über `workspace = …`)? Bleibt ein herausgezogenes
   Fenster draußen?
+- [ ] **Always on top per Regel:** `always_on_top = true` für ein schwebendes Fenster (z. B.
+  Editor mit `action = "float"`): bleibt es über anderen Fenstern, auch über einem fokussierten,
+  und folgen seine Dialoge? Mit `false` für eine App, die sich selbst nach oben setzt (Option
+  „Immer im Vordergrund“ der App): verliert sie es, und nach dem Umschalten in der App spätestens
+  beim nächsten Fokuswechsel wieder? Rahmen (`border.implementation = "overlay"`) sichtbar um ein
+  solches Fenster? Nach `tesserac stop` und nach einem `taskkill /f` mit Neustart wieder im
+  eigenen Zustand?
+- [ ] **Scratchpad-Optionen:** mit `monitor = 1` erscheint das Scratchpad auf dem zweiten Monitor,
+  auch wenn der erste den Fokus hat; mit `always_on_top = true` bleibt es über einem angeklickten
+  Fenster; mit `hide_on_focus_loss = true` verschwindet es beim Klick auf ein anderes Fenster, den
+  Desktop oder die Taskleiste, auch bei einem zweiten Fenster desselben Programms (z. B. Windows
+  Terminal), aber nicht bei einem eigenen Dialog (z. B. „Datei öffnen“) oder Menü-Flyout, und
+  `toggle-scratchpad` holt es zurück.
 - [x] **Upgrade per MSI bei laufendem Tessera** mit voller Oberfläche: am 16.10.2026 von 0.1.0.7
   auf 0.1.0.10 erfolgreich (Restart Manager beendet Tessera, 3 s später läuft es wieder mit allen
   Monitoren und der Sitzung). Offen bleiben:
@@ -192,6 +258,41 @@ waren dort noch nicht installiert.
   - [ ] ein lokal gebautes MSI über einem CI-Build derselben Version (Dateiversionsregeln).
 
   Bis das geprüft ist, Tessera vor dem Upgrade stoppen.
+- [ ] **Homelab-Statuskacheln:** je Kachel `url` eintragen (Kubernetes mit `name`); die Einträge
+  `apps/server/…/api-tessera/…` legt Castellan aus Vault an (App-Liste
+  `%LOCALAPPDATA%\Latinum\credentials\tessera.json` prüfen; ohne Castellan: Einstellungen ›
+  System › Credentials › „Store value…“, Zustand „Present“?), k3s-CA in „Vertrauenswürdige
+  Stammzertifizierungsstellen“ des Benutzers.
+  Zeigen alle sieben Kacheln Werte (alle 15 s neu), gelb ab 85 %, rot ab 95 %? Sehen sie aus wie
+  die Info-Leiste der Homepage (keine Karte, Trennstriche gleich hoch)? Öffnet ein Klick
+  die App, aber nicht bei einem Fenster oder Desktop-Icon über der Kachel, und bei Doppelklick
+  nur einmal? Pausiert die Abfrage bei Vollbild? `tesserac fx status` zeigt `source_error` bei
+  abgeschaltetem Dienst.
+- [ ] **Stream-Deck-Plugin:** `Tessera-StreamDeck-….streamDeckPlugin` aus dem Buildordner per
+  Doppelklick installieren; erscheint die Kategorie „Tessera“ mit „Homelab-Kachel“ (mit Icons)?
+  Eine neue Taste belegen: sagt sie „Einrichten / in den Einstellungen“? In den Einstellungen
+  Art und Adresse eintragen (Felder für Zugangsdaten passen zur Art, Longhorn nur bei
+  Kubernetes, Laufwerke nur bei Glances): Die Seite nennt den Namen und „Castellan füllt diese
+  Einträge aus Vault: …“, die Taste zeigt Werte, Farben, Icon und Namen (Schrift Segoe UI, nichts
+  abgeschnitten, Prozentzeichen sichtbar)? Spalte 2 bei Glances und Kubernetes. Ein Token direkt
+  ins Feld Token schreiben: Feld gelb markiert, „Zugang ungültig“ auf Seite und Taste.
+  **Bestätigung:** Ein Profil mit einer eingerichteten Taste exportieren, die Taste löschen und
+  das Profil wieder importieren: Zeigt die Taste „in Einstellungen bestätigen“ (ungekürzt) und
+  fragt nichts ab? Die Einstellungsseite nennt den Host und die Zugangsdaten, die mitgingen, und
+  „Bestätigen“; danach Werte. Liegt die
+  Bestätigung *nicht* im exportierten Profil (`.streamDeckProfile` ist ein Zip; die globalen
+  Einstellungen des Plugins dürfen darin nicht vorkommen)? Hinweise: `http://` bei Argo CD oder
+  ein eigener Link `ftp://x` erscheinen gelb unter den Feldern. Kurz
+  drücken öffnet die App, lang drücken (≥ 0,5 s) zeigt den Haken. Liegt
+  `%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json` mit den Einträgen vor (auch von
+  Tasten einer anderen Seite, die seit dem Start einmal sichtbar war), und übernimmt Castellan
+  sie? Stream-Deck-App neu starten: Die Liste bleibt gleich. Seite wechseln und zurück: Werte
+  sofort wieder da. Plugin im Task-Manager beenden und *dann* die Einstellungsseite einer Taste
+  öffnen: Sie sagt erst „Warte auf das Plugin …“, nach einigen Sekunden „Das Plugin antwortet
+  nicht“ und zeigt die Antwort, sobald die App das Plugin neu gestartet hat (eine schon offene
+  Seite bemerkt das Ende nicht). Nach dem Aufwachen aus dem Standby sind die Tasten wieder da.
+  Log: `%LOCALAPPDATA%\Tessera\logs\tessera-streamdeck.*.log` (Start, Verbindung, erstes
+  Ereignis der App, Tasten, Anfragen der Einstellungsseite).
 
 ## Lokal bauen und testen (Windows)
 
@@ -213,7 +314,8 @@ cargo fmt --all -- --check
 - **Größere Zufallstests** des Daemons: `PROPTEST_CASES=20000` setzen und
   `cargo test -p tessera-daemon --release random_desktop_sessions`.
 - **Release-Build:** Ein manueller Lauf des Workflows „Release“ (`workflow_dispatch`) baut Zip
-  und MSI, ohne zu veröffentlichen. Veröffentlicht wird nur durch ein gepushtes Tag auf `main`.
+  und MSI mit den Release-Namen, ohne zu veröffentlichen; „Testbuild“ von Hand baut sie mit
+  Buildnummer im Namen. Veröffentlicht wird nur aus `main` (Push auf `main` oder Tag auf `main`).
 
 ## Entscheidungen des Auftraggebers
 

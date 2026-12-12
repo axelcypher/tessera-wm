@@ -8,11 +8,12 @@ commands, and able to migrate a komorebi setup in one step.
 
 * **Tiling:** BSP, columns, rows, vertical/horizontal stacks, ultrawide, grid, scrolling
   (PaperWM style) and custom layouts of columns or rows; stacks with tab bars, monocle, floating windows,
-  sticky windows, a scratchpad, workspaces per monitor, layout rules by window count.
+  sticky windows, a scratchpad (pinned to a monitor, always on top or hidden when it loses the focus, as you
+  like), workspaces per monitor, layout rules by window count.
 * **Built-in hotkeys** with binding modes — no whkd or AutoHotkey needed.
 * **Window rules** by executable, class, title or path (equals, contains, prefix, suffix,
-  regex): ignore, float or tile windows and give applications a fixed workspace, monitor,
-  position or size. komorebi's **community application rules** are downloaded and kept up to
+  regex): ignore, float or tile windows, give applications a fixed workspace, monitor,
+  position or size, and keep windows always on top (or not). komorebi's **community application rules** are downloaded and kept up to
   date automatically (once a day, below your own rules; can be switched off or locked by
   policy).
 * **Automatic updates:** Tessera looks for a new release, announces it in the tray and installs
@@ -39,6 +40,11 @@ commands, and able to migrate a komorebi setup in one step.
   direction = "left"     # the line travels left and out over the edge
   silence_timeout = 4.0  # flat in silence, stops after 4 s
   ```
+
+  Status tiles show systems of a homelab (Kubernetes, Glances, Gatus, Argo CD, Komodo,
+  backup-ui, crontab-ui); their credentials come from the Windows Credential Manager under the
+  standard names the Latinum applications share (e.g. `apps/server/argocd/api-tessera/TOKEN`),
+  which Castellan creates from Vault, or from `vault:`, `credman:` and `env:` references.
 * **Desktop icons:** translucent (say 40 %), hidden with a hotkey without touching Windows' own
   "Show desktop icons" setting, or faded out after a few seconds without activity over the
   desktop and back as soon as the mouse moves over it (`[desktop_icons]`); given back when
@@ -109,6 +115,7 @@ configuration file (or machine defaults with hotkeys) Tessera binds no keys.
 | [docs/wallpapers.md](docs/wallpapers.md) | Animated wallpapers, scenes with parallax, widgets |
 | [docs/rgb.md](docs/rgb.md) | RGB device control: WLED, QMK, Roccat, Corsair Hydro, OpenRGB and more |
 | [docs/effects.md](docs/effects.md) | RGB effects and their parameters |
+| [docs/streamdeck.md](docs/streamdeck.md) | The Stream Deck plugin: homelab status tiles on Stream Deck keys, set up on each key, without Tessera |
 | [docs/releasing.md](docs/releasing.md) | For maintainers: branches, making a release, code signing |
 
 ## Command line

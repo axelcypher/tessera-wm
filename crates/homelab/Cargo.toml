@@ -1,0 +1,28 @@
+[package]
+name = "tessera-homelab"
+description = "Homelab status tiles for Tessera's wallpaper: fetching (Kubernetes, Glances, crontab-ui, backup-ui, Gatus, Argo CD, Komodo), figures and the layout of a tile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+tessera-config.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+crossbeam-channel.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Credentials",
+] }
+
+[lints]
+workspace = true

@@ -21,11 +21,13 @@ use crate::keypath::KeyPath;
 use crate::strings as s;
 use crate::validation::Severity;
 
+use super::icons::{self, Symbol};
 use super::pages::{Page, Sub};
 use super::theme;
 use super::widgets::{self, Action, Ctx};
 
-/// The small pictures of tiles: one glyph each, drawn in the secondary text colour.
+/// The small pictures of tiles: one line symbol each ([`Symbol`]), drawn in the secondary text
+/// colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Icon {
     Mouse,
@@ -64,7 +66,7 @@ pub(crate) enum Icon {
 }
 
 impl Icon {
-    /// Every icon (the glyph test checks that the fonts have them).
+    /// Every icon (the test checks that their symbols have valid path data).
     #[cfg(test)]
     pub(crate) const ALL: [Self; 33] = [
         Self::Mouse,
@@ -102,41 +104,42 @@ impl Icon {
         Self::Palette,
     ];
 
-    pub(crate) const fn glyph(self) -> &'static str {
+    /// The line symbol of the icon.
+    pub(crate) const fn symbol(self) -> Symbol {
         match self {
-            Self::Mouse => "🖱",
-            Self::Window => "🗖",
-            Self::Float => "🗐",
-            Self::Move => "↔",
-            Self::Layout => "⊞",
-            Self::Gaps => "⬌",
-            Self::Cycle => "🔁",
-            Self::Scroll => "📜",
-            Self::Note => "📒",
-            Self::Monitor => "🖵",
-            Self::Keyboard => "⌨",
-            Self::Rules => "📋",
-            Self::Border => "🔲",
-            Self::Transparency => "◑",
-            Self::Animation => "🎞",
-            Self::Stack => "📚",
-            Self::Bar => "☰",
-            Self::Image => "🖼",
-            Self::Scene => "🌄",
-            Self::Widget => "🔳",
-            Self::Speed => "⏱",
-            Self::Desktop => "📁",
-            Self::Light => "💡",
-            Self::Device => "🔌",
-            Self::Power => "⚡",
-            Self::Startup => "🚀",
-            Self::Log => "📄",
-            Self::Session => "💾",
-            Self::Bell => "🔔",
-            Self::Gear => "⚙",
-            Self::Lock => "🔒",
-            Self::More => "…",
-            Self::Palette => "🎨",
+            Self::Mouse => Symbol::MousePointer,
+            Self::Window => Symbol::AppWindow,
+            Self::Float => Symbol::PictureInPicture2,
+            Self::Move => Symbol::Move,
+            Self::Layout => Symbol::LayoutGrid,
+            Self::Gaps => Symbol::Columns2,
+            Self::Cycle => Symbol::Repeat,
+            Self::Scroll => Symbol::GalleryHorizontal,
+            Self::Note => Symbol::StickyNote,
+            Self::Monitor => Symbol::Monitor,
+            Self::Keyboard => Symbol::Keyboard,
+            Self::Rules => Symbol::ListChecks,
+            Self::Border => Symbol::SquareDashed,
+            Self::Transparency => Symbol::Blend,
+            Self::Animation => Symbol::Film,
+            Self::Stack => Symbol::Layers,
+            Self::Bar => Symbol::PanelTop,
+            Self::Image => Symbol::Image,
+            Self::Scene => Symbol::Mountain,
+            Self::Widget => Symbol::LayoutDashboard,
+            Self::Speed => Symbol::Gauge,
+            Self::Desktop => Symbol::Folder,
+            Self::Light => Symbol::Lightbulb,
+            Self::Device => Symbol::Plug,
+            Self::Power => Symbol::Power,
+            Self::Startup => Symbol::LogIn,
+            Self::Log => Symbol::FileText,
+            Self::Session => Symbol::Save,
+            Self::Bell => Symbol::Bell,
+            Self::Gear => Symbol::Settings,
+            Self::Lock => Symbol::Lock,
+            Self::More => Symbol::Ellipsis,
+            Self::Palette => Symbol::Palette,
         }
     }
 }
@@ -250,17 +253,25 @@ fn breadcrumb(ui: &mut Ui, ctx: &mut Ctx<'_>, page: Page) {
     let area = page.area();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = theme::GAP_S;
+        if icons::icon_button(ui, true, Symbol::ArrowLeft, s::BACK_HINT, icons::SIZE_SMALL, false).clicked() {
+            ctx.state.sub = None;
+        }
         if crumb(ui, area.title()).clicked()
             && let Some(first) = area.pages().first()
         {
             ctx.act(Action::Open(*first, None));
         }
-        ui.label(RichText::new(s::CRUMB_SEPARATOR).size(theme::SMALL_SIZE).color(theme::palette().weak));
+        crumb_separator(ui);
         if crumb(ui, page.title()).on_hover_text(s::BACK_HINT).clicked() {
             ctx.state.sub = None;
         }
-        ui.label(RichText::new(s::CRUMB_SEPARATOR).size(theme::SMALL_SIZE).color(theme::palette().weak));
+        crumb_separator(ui);
     });
+}
+
+/// The chevron between the parts of the breadcrumb.
+fn crumb_separator(ui: &mut Ui) {
+    icons::show(ui, Symbol::ChevronRight, icons::SIZE_SMALL, theme::palette().weak);
 }
 
 /// One part of the breadcrumb: secondary text, underlined under the pointer.
@@ -421,28 +432,32 @@ fn choice_tile(ui: &mut Ui, size: Vec2, title: &str, description: &str, selected
     let enabled = ui.is_enabled();
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, enabled, selected, title));
     if ui.is_rect_visible(rect) {
-        let p = theme::palette();
+        let theme = theme::theme_of(ui.visuals());
+        let (p, f) = (theme::of(theme), theme::form_of(theme));
         let hovered = resp.hovered() && enabled;
-        let fill = if selected || hovered { p.surface_hover } else { p.surface };
+        // Latinum Glas: a card of white at 4 %, the chosen one a step lighter with a 2 px white
+        // outline.
+        let fill = if selected {
+            p.selected
+        } else if hovered {
+            p.surface_hover
+        } else {
+            p.surface
+        };
         let edge = if selected {
             egui::Stroke::new(theme::SELECTED_WIDTH, p.accent_fg)
         } else if hovered {
-            egui::Stroke::new(1.0_f32, p.border_strong)
+            egui::Stroke::new(1.0_f32, f.border)
         } else {
             egui::Stroke::new(1.0_f32, p.border)
         };
         let painter = ui.painter();
-        painter.rect(rect, theme::RADIUS, fill, edge, egui::StrokeKind::Inside);
+        painter.rect(rect, theme::RADIUS_CARD, fill, edge, egui::StrokeKind::Inside);
         let inner = rect.shrink2(theme::TILE_PADDING);
         let (title, description) = choice_text(ui, title, description, inner.width());
         let title_height = title.size().y;
         painter.galley(inner.left_top(), title, p.text);
         painter.galley(pos2(inner.left(), inner.top() + title_height + theme::GAP_S), description, p.weak);
-        if selected {
-            // A filled dot in the corner, like a chosen radio button.
-            let c = pos2(rect.right() - theme::TILE_PADDING.x - 4.0, rect.top() + theme::TILE_PADDING.y + 6.0);
-            painter.circle_filled(c, 4.0, p.accent);
-        }
         focus_ring(ui, &resp);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -552,22 +567,18 @@ fn tile(
         let p = theme::palette();
         let hovered = enabled && (resp.hovered() || switch_resp.as_ref().is_some_and(|(r, _)| r.hovered()));
         let painter = ui.painter();
+        // Latinum Glas: white at 4 % with an edge of 10 %, a step lighter under the pointer.
         let fill = if hovered { p.surface_hover } else { p.surface };
-        let edge = egui::Stroke::new(1.0_f32, if hovered { p.border_strong } else { p.border });
-        painter.rect(rect, theme::RADIUS, fill, edge, egui::StrokeKind::Inside);
+        let edge_color = if hovered { theme::form_of(theme::theme_of(ui.visuals())).border } else { p.border };
+        painter.rect(rect, theme::RADIUS_CARD, fill, egui::Stroke::new(1.0_f32, edge_color), egui::StrokeKind::Inside);
         // The icon in a square of its own.
         let icon_rect = egui::Rect::from_min_size(
             pos2(rect.left() + theme::TILE_PADDING.x, rect.center().y - theme::TILE_ICON / 2.0),
             vec2(theme::TILE_ICON, theme::TILE_ICON),
         );
-        painter.rect_filled(icon_rect, theme::RADIUS, p.bg);
-        painter.text(
-            icon_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            icon.glyph(),
-            egui::FontId::proportional(theme::TILE_ICON_SIZE),
-            p.weak,
-        );
+        painter.rect_filled(icon_rect, theme::RADIUS_CARD, p.raised);
+        let symbol_rect = egui::Rect::from_center_size(icon_rect.center(), Vec2::splat(theme::TILE_ICON_SIZE));
+        icons::paint(painter, symbol_rect, icon.symbol(), p.weak);
         let text_left = icon_rect.right() + theme::TILE_PADDING.x;
         let mut right = rect.right() - theme::TILE_PADDING.x;
         let opens = switch.is_none_or(|s| s.opens);
@@ -581,15 +592,18 @@ fn tile(
         }
         if let Some((severity, n)) = marker {
             let color = widgets::severity_color(severity);
-            let sign = if severity == Severity::Error { "⛔" } else { "⚠" };
-            let galley =
-                painter.layout_no_wrap(format!("{sign} {n}"), egui::FontId::proportional(theme::SMALL_SIZE), color);
+            let galley = painter.layout_no_wrap(n.to_string(), egui::FontId::proportional(theme::SMALL_SIZE), color);
             let pos = pos2(right - galley.size().x, rect.center().y - galley.size().y / 2.0);
-            right = pos.x - theme::GAP_L;
+            let sign = egui::Rect::from_center_size(
+                pos2(pos.x - theme::GAP_XS - icons::SIZE_SMALL / 2.0, rect.center().y),
+                Vec2::splat(icons::SIZE_SMALL),
+            );
+            icons::paint(painter, sign, icons::severity_symbol(severity), color);
+            right = sign.left() - theme::GAP_L;
             painter.galley(pos, galley, color);
         }
         let text_width = (right - text_left).max(40.0);
-        let title_font = egui::FontId::new(theme::BODY_SIZE, theme::title_family(ui));
+        let title_font = egui::FontId::proportional(theme::TILE_TITLE_SIZE);
         let mut title_job = egui::text::LayoutJob::simple_singleline(title.to_owned(), title_font, p.text);
         title_job.wrap.max_width = text_width;
         title_job.wrap.max_rows = 1;
@@ -637,13 +651,8 @@ fn summary_job(parts: &[Part], width: f32) -> egui::text::LayoutJob {
 
 /// A chevron that points right (the tile opens a subpage).
 fn paint_chevron_right(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
-    let h = theme::CHEVRON_WIDTH / 2.0;
-    let points = vec![
-        pos2(center.x - h / 2.0, center.y - h),
-        pos2(center.x + h / 2.0, center.y),
-        pos2(center.x - h / 2.0, center.y + h),
-    ];
-    painter.add(egui::epaint::PathShape::line(points, egui::Stroke::new(1.5_f32, color)));
+    let rect = egui::Rect::from_center_size(center, Vec2::splat(icons::SIZE));
+    icons::paint(painter, rect, Symbol::ChevronRight, color);
 }
 
 /// A switch for an on/off value; the response is changed when it was switched.
@@ -662,8 +671,9 @@ pub(crate) fn switch(ui: &mut Ui, on: &mut bool) -> egui::Response {
     resp
 }
 
-/// Draws a switch into `rect` (the pointer and focus state from `resp`): on, a light track
-/// with a dark knob at the right; off, an outlined track with a grey knob at the left.
+/// Draws a switch into `rect` (the pointer and focus state from `resp`): on, a white track
+/// with a dark knob of 12 px at the right; off, a track outlined in the strong line colour with
+/// a grey knob of 10 px at the left (Latinum Glas).
 fn paint_switch(ui: &Ui, resp: &egui::Response, rect: egui::Rect, on: bool, enabled: bool) {
     let p = theme::palette();
     let how_on = ui.ctx().animate_bool_responsive(resp.id.with("on"), on);
@@ -674,7 +684,7 @@ fn paint_switch(ui: &Ui, resp: &egui::Response, rect: egui::Rect, on: bool, enab
     if on {
         painter.rect_filled(rect, egui::CornerRadius::same(u8::MAX), p.accent.gamma_multiply(alpha));
     } else {
-        let edge = if hovered { p.text } else { p.weak };
+        let edge = if hovered { p.weak } else { p.border_strong };
         painter.rect(
             rect,
             egui::CornerRadius::same(u8::MAX),
@@ -685,7 +695,8 @@ fn paint_switch(ui: &Ui, resp: &egui::Response, rect: egui::Rect, on: bool, enab
     }
     let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
     let knob = if on { p.on_accent } else { p.weak };
-    painter.circle_filled(pos2(x, rect.center().y), radius - 4.0, knob.gamma_multiply(alpha));
+    let knob_radius = egui::lerp((radius - 4.0)..=(radius - 3.0), how_on);
+    painter.circle_filled(pos2(x, rect.center().y), knob_radius, knob.gamma_multiply(alpha));
     if resp.has_focus() {
         let stroke = egui::Stroke::new(theme::FOCUS_WIDTH, p.accent_fg);
         painter.rect_stroke(
@@ -704,7 +715,7 @@ fn focus_ring(ui: &Ui, resp: &egui::Response) {
         let stroke = egui::Stroke::new(theme::FOCUS_WIDTH, p.accent_fg);
         ui.painter().rect_stroke(
             resp.rect.expand(theme::FOCUS_GAP),
-            theme::RADIUS + 1,
+            theme::RADIUS_CARD + 1,
             stroke,
             egui::StrokeKind::Outside,
         );
@@ -756,16 +767,22 @@ pub(crate) fn section_title(ui: &mut Ui, at: Option<(&mut Ctx<'_>, &KeyPath)>, t
     ui.add_space(theme::GAP_S);
 }
 
-/// A card: the rows of a section on the surface colour with a faint edge.
+/// A card: the rows of a section on white at 4 % with a fine edge (8 %) and corners of 8 px.
 pub(crate) fn card<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
     let p = theme::palette();
     egui::Frame::new()
         .fill(p.surface)
-        .stroke(egui::Stroke::new(1.0_f32, p.border))
-        .corner_radius(theme::RADIUS)
+        .stroke(egui::Stroke::new(1.0_f32, p.border_fine))
+        .corner_radius(theme::RADIUS_CARD)
         .inner_margin(theme::SECTION_MARGIN)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            // Cut at the card's inner edge (P9v22-N3): the help lines of the rows reach up to the
+            // clip rect, so in a clipped column (the widgets tab) the card would otherwise grow
+            // by its margin past the column.
+            let mut clip = ui.clip_rect();
+            clip.max.x = clip.max.x.min(ui.max_rect().right());
+            ui.set_clip_rect(clip);
             body(ui)
         })
         .inner
@@ -774,13 +791,26 @@ pub(crate) fn card<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
 /// A link: underlined, in the link colour, with an arrow after it. Returns its response.
 pub(crate) fn link(ui: &mut Ui, text: &str) -> egui::Response {
     let p = theme::palette();
-    let label = format!("{text} {}", s::LINK_ARROW);
-    let resp = ui
-        .add(egui::Label::new(RichText::new(label).color(p.link).underline()).sense(Sense::click()).selectable(false));
-    if resp.hovered() {
-        ui.painter().hline(resp.rect.x_range(), resp.rect.bottom() - 1.0, egui::Stroke::new(1.0_f32, p.text));
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+        let label =
+            egui::Label::new(RichText::new(text).color(p.link).underline()).sense(Sense::click()).selectable(false);
+        let text_resp = ui.add(label);
+        // The arrow after the text belongs to the link.
+        let (arrow_rect, arrow) = ui.allocate_exact_size(Vec2::splat(icons::SIZE_SMALL), Sense::click());
+        let resp = text_resp.union(arrow);
+        let hovered = resp.hovered();
+        if hovered {
+            let r = text_resp.rect;
+            ui.painter().hline(r.x_range(), r.bottom() - 1.0, egui::Stroke::new(1.0_f32, p.text));
+        }
+        if ui.is_rect_visible(arrow_rect) {
+            icons::paint(ui.painter(), arrow_rect, Symbol::ArrowRight, if hovered { p.text } else { p.link });
+        }
+        resp
+    })
+    .inner
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The tile "More options" at the end of a page: opens the subpage with the rarely changed
@@ -845,20 +875,17 @@ mod tests {
         }
     }
 
-    /// Every icon is in the fonts the window has without the Windows fonts (the built-in ones),
-    /// so that no tile shows an empty box.
+    /// Every icon has a symbol whose path data is valid: it parses and stays inside the 24-unit
+    /// grid, so that no tile shows an empty or broken picture.
     #[test]
-    fn icons_are_in_the_fonts() {
-        let ctx = egui::Context::default();
-        theme::install(&ctx);
-        let _ = ctx.run(egui::RawInput::default(), |_| {});
-        let font = egui::FontId::proportional(theme::TILE_ICON_SIZE);
-        let missing: Vec<&str> = Icon::ALL
-            .iter()
-            .map(|i| i.glyph())
-            .filter(|g| !ctx.fonts_mut(|f| g.chars().all(|c| f.has_glyph(&font, c))))
-            .collect();
-        assert!(missing.is_empty(), "missing glyphs: {missing:?}");
+    fn icons_have_valid_paths() {
+        for icon in Icon::ALL {
+            let strokes = icons::strokes(icon.symbol()).unwrap_or_else(|e| panic!("{icon:?}: {e}"));
+            assert!(!strokes.is_empty(), "{icon:?} draws something");
+            for p in strokes.iter().flat_map(|s| &s.points) {
+                assert!((0.0..=24.0).contains(&p.x) && (0.0..=24.0).contains(&p.y), "{icon:?}: {p:?}");
+            }
+        }
     }
 
     #[test]

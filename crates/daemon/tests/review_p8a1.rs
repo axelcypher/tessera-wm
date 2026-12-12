@@ -436,9 +436,7 @@ fn ok_shutdown_with_a_request_in_flight() {
     let t = Instant::now();
     drop(handle);
     assert!(t.elapsed() < Duration::from_millis(100), "dropping the handle does not wait");
-    release
-        .send(Ok(HttpResponse { status: 200, etag: None, last_modified: None, body: GOOD.as_bytes().to_vec() }))
-        .unwrap();
+    release.send(Ok(HttpResponse { status: 200, body: GOOD.as_bytes().to_vec(), ..HttpResponse::default() })).unwrap();
     // The download still completes and is sent (the receiver is alive here), then the thread ends.
     match msg_rx.recv_timeout(Duration::from_secs(5)) {
         Ok(Msg::CommunityRules(c)) => assert_eq!(c.entries, 1),
@@ -481,7 +479,7 @@ proptest! {
         let mut u = Updater::new(script.clone(), dir.join("c.json"), config, now);
         for (i, a) in answers.iter().enumerate() {
             let answer = match a {
-                0 => Ok(HttpResponse { status: 200, body: GOOD.replace("Calc", &format!("C{i}")).into_bytes(), etag: Some(format!("\"{i}\"")), last_modified: None }),
+                0 => Ok(HttpResponse { status: 200, body: GOOD.replace("Calc", &format!("C{i}")).into_bytes(), etag: Some(format!("\"{i}\"")), ..HttpResponse::default() }),
                 1 => Ok(HttpResponse { status: 304, ..HttpResponse::default() }),
                 2 => Ok(HttpResponse { status: 500, ..HttpResponse::default() }),
                 3 => Ok(HttpResponse { status: 200, body: b"{}".to_vec(), ..HttpResponse::default() }),

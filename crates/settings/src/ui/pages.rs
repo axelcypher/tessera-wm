@@ -47,7 +47,7 @@ impl Area {
             Self::Windows => &[Page::General, Page::Layout, Page::Monitors, Page::Rules, Page::Hotkeys],
             Self::Look => &[Page::Appearance, Page::Bar, Page::Wallpaper],
             Self::Rgb => &[Page::Rgb, Page::Devices, Page::DeviceLayout],
-            Self::System => &[Page::Daemon, Page::Updates],
+            Self::System => &[Page::Daemon, Page::Updates, Page::Credentials],
             Self::File => &[Page::All, Page::Advanced, Page::Other],
         }
     }
@@ -73,6 +73,8 @@ pub(crate) enum Page {
     /// System › Tessera (the daemon).
     Daemon,
     Updates,
+    /// System › Credentials (the Credential Manager entries Tessera reads).
+    Credentials,
     All,
     /// File › Text editor.
     Advanced,
@@ -130,7 +132,7 @@ pub(crate) fn locate_in(defs: &[SubDef], path: &KeyPath) -> Option<Sub> {
 }
 
 impl Page {
-    pub(crate) const ALL: [Self; 16] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::General,
         Self::Layout,
         Self::Monitors,
@@ -144,6 +146,7 @@ impl Page {
         Self::DeviceLayout,
         Self::Daemon,
         Self::Updates,
+        Self::Credentials,
         Self::All,
         Self::Advanced,
         Self::Other,
@@ -165,6 +168,7 @@ impl Page {
             Self::DeviceLayout => s::PAGE_DEVICE_LAYOUT,
             Self::Daemon => s::PAGE_DAEMON,
             Self::Updates => s::PAGE_UPDATES,
+            Self::Credentials => s::PAGE_CREDENTIALS,
             Self::Other => s::PAGE_OTHER,
             Self::All => s::PAGE_ALL,
             Self::Advanced => s::PAGE_ADVANCED,
@@ -200,6 +204,7 @@ impl Page {
             Self::DeviceLayout => "device-layout",
             Self::Daemon => "daemon",
             Self::Updates => "updates",
+            Self::Credentials => "credentials",
             Self::Other => "other",
             Self::All => "all",
             Self::Advanced => "advanced",
@@ -234,6 +239,9 @@ impl Page {
             Self::DeviceLayout => "rgb canvas arrange position devices wallpaper",
             Self::Daemon => "logs logging session tray icon startup autostart sign in login boot notifications daemon",
             Self::Updates => "updates new version upgrade release prerelease channel",
+            Self::Credentials => {
+                "credentials credential manager vault castellan secrets tokens passwords api keys sign in"
+            }
             Self::Other => "newer settings",
             Self::All => "every key schema",
             Self::Advanced => "text editor toml file raw",
@@ -254,7 +262,7 @@ impl Page {
             Self::Rgb => &["rgb"],
             Self::Daemon => &["daemon"],
             Self::Updates => &["update"],
-            Self::Devices | Self::DeviceLayout | Self::Other | Self::All => &[],
+            Self::Devices | Self::DeviceLayout | Self::Credentials | Self::Other | Self::All => &[],
             Self::Advanced => &[""],
         }
     }
@@ -286,7 +294,13 @@ impl Page {
             Self::Rgb => super::fx::RGB_SUBPAGES,
             Self::Daemon => DAEMON_SUBPAGES,
             // The Devices page has a subpage per device only (`rgb_locate`).
-            Self::Devices | Self::DeviceLayout | Self::Updates | Self::All | Self::Advanced | Self::Other => &[],
+            Self::Devices
+            | Self::DeviceLayout
+            | Self::Updates
+            | Self::Credentials
+            | Self::All
+            | Self::Advanced
+            | Self::Other => &[],
         }
     }
 
@@ -561,8 +575,18 @@ pub(crate) fn layout(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         )];
         kit::open_tile(ui, ctx, Page::Layout, Sub::of("scrolling"), kit::Icon::Scroll, "Scrolling layout", &scrolling);
         let pad = KeyPath::parse("scratchpad");
-        let size = [kit::Part::of(ctx, &pad.key("width"), |v| format!("{} wide", short(v)), "size not set")];
-        kit::open_tile(ui, ctx, Page::Layout, Sub::of("scratchpad"), kit::Icon::Note, "Scratchpad", &size);
+        let mut summary = vec![kit::Part::of(ctx, &pad.key("width"), |v| format!("{} wide", short(v)), "size not set")];
+        if let Some(m) = ctx.doc.effective_value(&pad.key("monitor")) {
+            summary.push(kit::Part::set(format!("on monitor {}", short(m))));
+        }
+        let on = |key: &str| ctx.doc.effective_value(&pad.key(key)).and_then(toml::Value::as_bool) == Some(true);
+        if on("always_on_top") {
+            summary.push(kit::Part::set("always on top"));
+        }
+        if on("hide_on_focus_loss") {
+            summary.push(kit::Part::set("hides without focus"));
+        }
+        kit::open_tile(ui, ctx, Page::Layout, Sub::of("scratchpad"), kit::Icon::Note, "Scratchpad", &summary);
         if !generic::section_keys(ctx, &layout, &LAYOUT_SHOWN).is_empty() {
             kit::more_tile(ui, ctx, Page::Layout, Sub::of("more"), "Newer settings of the layout");
         }
@@ -628,7 +652,7 @@ fn layout_subpage(ui: &mut Ui, ctx: &mut Ctx<'_>, layout: &KeyPath, sub: &Sub) {
         }
         "scratchpad" => {
             let scratchpad = KeyPath::parse("scratchpad");
-            kit::sub_header(ui, ctx, Page::Layout, sub, Some("The size of the scratchpad window."));
+            kit::sub_header(ui, ctx, Page::Layout, sub, Some("Size, monitor and behaviour of the scratchpad window."));
             kit::card(ui, |ui| generic::section(ui, ctx, &scratchpad, &[]));
         }
         _ => {
@@ -998,6 +1022,35 @@ mod tests {
         assert_eq!(locate("daemon.log_level"), Some("logs"));
         assert_eq!(locate("daemon.start_fx"), Some("companions"));
         assert_eq!(locate("daemon.something_new"), Some("more"));
+    }
+
+    /// `[scratchpad]`: the subpage shows the monitor, always-on-top and focus-loss settings with
+    /// their labels, and the tile of the Layout page names what is set.
+    #[test]
+    fn scratchpad_subpage_shows_its_options() {
+        use crate::ui::test_support::{doc, render, shows};
+        use crate::ui::widgets::{Live, UiState};
+        let text = "[scratchpad]\nmonitor = 1\nalways_on_top = true\nhide_on_focus_loss = true\n";
+        let mut d = doc(text);
+        let mut state = UiState { sub: Some(Sub::of("scratchpad")), ..UiState::default() };
+        let texts = render(&mut d, &mut state, &Live::default(), layout);
+        assert!(!d.is_dirty(), "rendering changes nothing");
+        for want in [
+            "Size, monitor and behaviour of the scratchpad window.",
+            "Monitor",
+            s::ALWAYS_ON_TOP,
+            "Hide when it loses the focus",
+        ] {
+            assert!(shows(&texts, want), "{want}: {texts:?}");
+        }
+        let mut state = UiState::default();
+        let texts = render(&mut d, &mut state, &Live::default(), layout);
+        for want in ["on monitor 1", "always on top", "hides without focus"] {
+            assert!(texts.iter().any(|t| t.contains(want)), "{want}: {texts:?}");
+        }
+        let mut d = doc("");
+        let texts = render(&mut d, &mut state, &Live::default(), layout);
+        assert!(!texts.iter().any(|t| t.contains("on monitor") || t.contains("hides without focus")), "{texts:?}");
     }
 
     /// The quick choice of the Updates page writes only what differs from the defaults.

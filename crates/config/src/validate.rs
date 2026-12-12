@@ -13,6 +13,7 @@ use tessera_core::rules::{
     ConditionsMatch, FlatRule, MAX_ALTERNATIVES, MonitorRef, Rule, RuleSet, TooManyAlternatives, WindowVariant,
     WindowsMatch, WorkspaceRef,
 };
+use tessera_core::settings::{BorderImplementation, TransparencyMode};
 
 use crate::Config;
 use crate::bar::{BarMonitor, BarMonitorKeyword, BarMonitors, WidgetKind};
@@ -115,6 +116,7 @@ pub fn validate_with(cfg: &Config, check_files: bool) -> Vec<Diagnostic> {
     layouts(&mut c, cfg);
     monitors(&mut c, cfg);
     rules(&mut c, cfg);
+    scratchpad_settings(&mut c, cfg);
     community_rules(&mut c, cfg);
     decorations(&mut c, cfg);
     hotkeys(&mut c, cfg);
@@ -122,7 +124,46 @@ pub fn validate_with(cfg: &Config, check_files: bool) -> Vec<Diagnostic> {
     fx(&mut c, cfg);
     desktop_icons(&mut c, cfg);
     update(&mut c, cfg);
+    credential_conflicts(&mut c, cfg);
     c.out
+}
+
+/// `[scratchpad]`: a `monitor` name that no `[[monitors]]` entry has (like a rule's `monitor`).
+fn scratchpad_settings(c: &mut Checker, cfg: &Config) {
+    if let Some(MonitorRef::Name(n)) = &cfg.scratchpad.monitor
+        && !cfg.monitors.iter().any(|m| m.name.as_ref().is_some_and(|a| a.eq_ignore_ascii_case(n)))
+    {
+        c.warn(
+            "scratchpad.monitor",
+            format!(
+                "no [[monitors]] entry is named '{n}' (falls back to a substring match of the monitor's model name)"
+            ),
+        );
+    }
+}
+
+/// Fields of status tiles whose Credential Manager entries differ only in case but come from
+/// different Vault fields, or that take the name of the update token's entry: an error at each
+/// field (none of them is read, see [`crate::credentials::Conflict`]).
+fn credential_conflicts(c: &mut Checker, cfg: &Config) {
+    for conflict in crate::credentials::conflicts(cfg) {
+        let message = if conflict.is_update_token() {
+            format!(
+                "the entry {} is the update token's; name another field in Vault",
+                crate::credentials::UPDATE_TOKEN_TARGET
+            )
+        } else {
+            format!(
+                "the Windows Credential Manager does not tell entry names apart that differ only in case: {} \
+                 would hold the values of {}; spell the paths the same way or choose different ones",
+                conflict.target,
+                conflict.sources().join(" and ")
+            )
+        };
+        for u in &conflict.uses {
+            c.error(u.path(), message.clone());
+        }
+    }
 }
 
 fn general(c: &mut Checker, cfg: &Config) {
@@ -400,6 +441,7 @@ fn variant_keys(v: &WindowVariant) -> Vec<&'static str> {
         ("transparency", v.transparency.is_some()),
         ("border", v.border.is_some()),
         ("titlebar", v.titlebar.is_some()),
+        ("always_on_top", v.always_on_top.is_some()),
         ("options", !v.options.is_empty()),
     ]
     .into_iter()
@@ -430,6 +472,7 @@ fn own_keys(rule: &Rule, v: &WindowVariant) -> Rule {
         transparency: v.transparency,
         border: v.border,
         titlebar: v.titlebar,
+        always_on_top: v.always_on_top,
         options: v.options.clone(),
         ..Rule::default()
     }
@@ -532,6 +575,22 @@ fn decorations(c: &mut Checker, cfg: &Config) {
     c.range_i("border.offset", i64::from(cfg.border.offset), -50, 50);
     if cfg.transparency.enabled && cfg.transparency.alpha < 30 {
         c.warn("transparency.alpha", "unfocused windows will be almost invisible");
+    }
+    if cfg.transparency.enabled
+        && cfg.transparency.mode == TransparencyMode::Floating
+        && cfg.transparency.floating_alpha < 30
+    {
+        c.warn("transparency.floating_alpha", "unfocused floating windows will be almost invisible");
+    }
+    if cfg.transparency.front_border && !cfg.transparency.enabled {
+        c.warn("transparency.front_border", "only drawn with transparency.enabled = true");
+    } else if cfg.transparency.front_border && !cfg.border.enabled {
+        c.warn("transparency.front_border", "only drawn with border.enabled = true");
+    } else if cfg.transparency.front_border && cfg.border.implementation == BorderImplementation::Overlay {
+        c.warn(
+            "transparency.front_border",
+            "only drawn by border.implementation = \"system\" (the overlay border frames the focused window only)",
+        );
     }
     c.range_i("animation.duration_ms", i64::from(cfg.animation.duration_ms), 0, 2000);
     c.range_i("animation.fps", i64::from(cfg.animation.fps), 1, 240);
@@ -1186,6 +1245,17 @@ fn fx(c: &mut Checker, cfg: &Config) {
         if d.backend == RgbBackend::GigabyteFusion2 {
             fusion2_device(c, &base, d);
         }
+        // A WLED zone reads its LEDs from the segment: `led_count` is not used (not checked either).
+        let wled_zone = d.backend == RgbBackend::Wled && d.zone.as_deref().is_some_and(|z| !z.trim().is_empty());
+        if wled_zone && d.led_count.is_some() {
+            c.warn(
+                format!("{base}.led_count"),
+                "led_count has no effect with zone: the LEDs of a WLED segment are read from the controller",
+            );
+        }
+        if d.start_corner != crate::fx::Corner::TopLeft && d.layout != crate::fx::LedLayout::Ring {
+            c.warn(format!("{base}.start_corner"), "start_corner is only used with layout = \"ring\"");
+        }
         if d.layout == crate::fx::LedLayout::Custom && d.leds.is_empty() {
             c.error(format!("{base}.leds"), "layout = \"custom\" needs the LED positions in leds = [[x, y], ...]");
         }
@@ -1200,7 +1270,9 @@ fn fx(c: &mut Checker, cfg: &Config) {
         rgb_device_place(c, &base, d);
         c.range_f(&format!("{base}.brightness"), f64::from(d.brightness), 0.0, 1.0);
         c.range_f(&format!("{base}.gamma"), f64::from(d.gamma), 0.1, 5.0);
-        if let Some(n) = d.led_count {
+        if let Some(n) = d.led_count
+            && !wled_zone
+        {
             c.range_i(&format!("{base}.led_count"), i64::from(n), 1, 10_000);
         }
     }
@@ -1404,8 +1476,107 @@ fn wallpaper_widgets(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
                 c.warn(format!("{base}.monitors[{j}]"), "listed twice");
             }
         }
-        if x.enabled && (x.opacity <= 0.0 || x.color().a == 0) {
+        // A tile without a background (colour alpha 0) still shows its text.
+        if x.enabled && (x.opacity <= 0.0 || (x.color().a == 0 && !x.is_tile())) {
             c.warn(format!("{base}.opacity"), "the widget is invisible (opacity or colour alpha is 0)");
+        }
+        if x.is_tile() {
+            status_tile(c, &base, x);
+        }
+    }
+}
+
+/// The message for a status tile address with a bad port or host.
+const NOT_USABLE: &str = "is not a usable address: it needs a host and, if it names a port, one from 1 to 65535";
+
+/// The keys of a status tile (`kubernetes`, `glances`, …) in `[[wallpaper.widgets]]`.
+fn status_tile(c: &mut Checker, base: &str, x: &crate::widget::WallpaperWidget) {
+    use crate::widget::{
+        LEVEL_RANGE, REFRESH_RANGE, TILE_SCALE_RANGE, WebTarget, WidgetKind, has_userinfo, is_web_address,
+    };
+    let f = |v: f32| f64::from(v);
+    let kind = x.kind.as_str();
+    if x.url.trim().is_empty() {
+        c.error(format!("{base}.url"), format!("{kind} tiles need the address of the system: url = \"https://…\""));
+    } else if !is_web_address(&x.url) {
+        c.error(format!("{base}.url"), "must be an http:// or https:// address");
+    } else if has_userinfo(&x.url) {
+        // The address shows up in the status and the log.
+        c.error(format!("{base}.url"), "put credentials into username and password (or token), not into the address");
+    } else if WebTarget::of(&x.url).is_none() {
+        c.error(format!("{base}.url"), NOT_USABLE);
+    }
+    if let Some(link) = &x.link
+        && !link.trim().is_empty()
+    {
+        if !is_web_address(link) {
+            c.error(format!("{base}.link"), "must be an http:// or https:// address (or \"\" for none)");
+        } else if has_userinfo(link) {
+            c.error(format!("{base}.link"), "must not carry credentials (user:password@)");
+        } else if WebTarget::of(link).is_none() {
+            c.error(format!("{base}.link"), NOT_USABLE);
+        }
+    }
+    let secrets =
+        [("token", &x.token), ("password", &x.password), ("api_key", &x.api_key), ("api_secret", &x.api_secret)];
+    for (key, secret) in secrets {
+        if let Some(e) = secret.as_ref().and_then(crate::secret::SecretRef::error) {
+            c.error(format!("{base}.{key}"), e.to_string());
+        }
+    }
+    // Credentials written in the file, and the standard entries of systems that answer only with
+    // them (an optional standard entry may well be missing).
+    let auth = crate::credentials::tile_auth(x);
+    let sends_secret = auth.credentials().iter().any(|c| !auth.may_skip(c));
+    if sends_secret && x.url.trim().to_ascii_lowercase().starts_with("http://") {
+        c.warn(
+            format!("{base}.url"),
+            "http:// sends the credentials unencrypted; use https:// where the system offers it",
+        );
+    }
+    // A user or a password without the other: unless the kind's standard completes the pair.
+    let has_standard = |key: &str| crate::credentials::field_default(x.kind, key).is_some();
+    match (x.username.trim().is_empty(), x.password.is_none()) {
+        (false, true) if !has_standard("password") => {
+            c.warn(format!("{base}.username"), "basic authentication needs a password as well");
+        }
+        (true, false) if !has_standard("username") => {
+            c.warn(format!("{base}.password"), "basic authentication needs a username as well");
+        }
+        _ => {}
+    }
+    if x.kind == WidgetKind::Kubernetes && x.token.is_none() && auth.credentials().is_empty() {
+        let name = x.name.trim();
+        let why = if name.is_empty() {
+            "give the tile a name (or an address with a host name) to read the standard entry \
+             apps/server/<name>/api-tessera/TOKEN"
+                .to_owned()
+        } else {
+            format!(
+                "its name '{name}' cannot be part of the standard entry apps/server/<name>/api-tessera/TOKEN (only \
+                 letters, digits, '_', '.' and '-')"
+            )
+        };
+        c.warn(
+            format!("{base}.token"),
+            format!(
+                "{kind} answers only with a token of a read-only account: {why}, or write token = \
+                 \"vault:<mount>/<path>#<FIELD>\" or \"credman:<name>\""
+            ),
+        );
+    }
+    c.range_f(&format!("{base}.refresh"), f(x.refresh), f(REFRESH_RANGE.0), f(REFRESH_RANGE.1));
+    c.range_f(&format!("{base}.warn_at"), f(x.warn_at), f(LEVEL_RANGE.0), f(LEVEL_RANGE.1));
+    c.range_f(&format!("{base}.critical_at"), f(x.critical_at), f(LEVEL_RANGE.0), f(LEVEL_RANGE.1));
+    if x.warn_at > x.critical_at {
+        c.warn(format!("{base}.warn_at"), "warn_at is above critical_at: values turn red without turning yellow first");
+    }
+    c.range_f(&format!("{base}.scale"), f(x.scale), f(TILE_SCALE_RANGE.0), f(TILE_SCALE_RANGE.1));
+    for (j, m) in x.mounts.iter().enumerate() {
+        if m.trim().is_empty() {
+            c.error(format!("{base}.mounts[{j}]"), "must name a mount point like \"/\" or \"/data\"");
+        } else if x.mounts[..j].iter().any(|o| o.trim() == m.trim()) {
+            c.warn(format!("{base}.mounts[{j}]"), "listed twice");
         }
     }
 }
@@ -1746,6 +1917,16 @@ mod tests {
             assert_eq!(w.len(), 1, "{setting}: {w:?}");
             assert!(w[0].contains("rules[0].stack") && w[0].contains(what), "{setting}: {w:?}");
         }
+    }
+
+    #[test]
+    fn scratchpad_monitor_names_are_checked() {
+        let w = warnings("[scratchpad]\nmonitor = \"left\"\n");
+        assert!(w.len() == 1 && w[0].contains("scratchpad.monitor") && w[0].contains("'left'"), "{w:?}");
+        let named = "[[monitors]]\nname = \"Left\"\n[scratchpad]\nmonitor = \"left\"\nalways_on_top = true\n\
+                     hide_on_focus_loss = true\n";
+        assert!(warnings(named).is_empty(), "{:?}", warnings(named));
+        assert!(warnings("[scratchpad]\nmonitor = 3\n").is_empty(), "an index is not checked");
     }
 
     #[test]
@@ -2098,6 +2279,33 @@ icon_size = 64"
         assert!(e[0].contains("Govee devices need a host"), "{e:?}");
     }
 
+    /// A WLED strip split into zones (segments of the controller), and the start corner of a ring.
+    #[test]
+    fn wled_zones_and_ring_start_corner() {
+        let zone = |name: &str, zone: &str, extra: &str| {
+            format!(
+                "[[rgb.devices]]\nname = \"{name}\"\nbackend = \"wled\"\nhost = \"wall.example.internal\"\n\
+                 zone = \"{zone}\"\nlayout = \"ring\"\n{extra}"
+            )
+        };
+        let wall = format!(
+            "{}{}",
+            zone("Wall bottom", "Zone 1", "start_corner = \"top-right\"\n"),
+            zone("Wall top", "1", "start_corner = \"bottom-right\"\n")
+        );
+        assert!(errors(&wall).is_empty() && warnings(&wall).is_empty(), "{:?}", warnings(&wall));
+        // The LEDs of a zone come from its segment.
+        let w = warnings(&zone("Wall", "Zone 1", "led_count = 82\n"));
+        assert!(w.len() == 1 && w[0].contains(".led_count") && w[0].contains("no effect with zone"), "{w:?}");
+        // A whole strip keeps its led_count.
+        let strip = "[[rgb.devices]]\nname = \"s\"\nbackend = \"wled\"\nhost = \"s.example.internal\"\nled_count = 9\n";
+        assert!(warnings(strip).is_empty());
+        // start_corner only moves a ring.
+        let w = warnings(&format!("{strip}start_corner = \"bottom-left\"\n"));
+        assert!(w.len() == 1 && w[0].contains(".start_corner") && w[0].contains("only used with"), "{w:?}");
+        assert!(parse_str(&format!("{strip}start_corner = \"middle\"\n"), "test").is_err());
+    }
+
     #[test]
     fn usb_rgb_devices() {
         for backend in ["roccat", "corsair-hydro", "qmk", "hyperx-mic"] {
@@ -2286,8 +2494,8 @@ icon_size = 64"
         let w = warnings("[wallpaper]\naudio = false\n[[wallpaper.widgets]]\nkind = \"audio-trace\"\n");
         assert!(w.iter().any(|x| x.starts_with("warning: wallpaper.widgets: ")), "{w:?}");
         assert!(w.iter().any(|x| x.starts_with("warning: wallpaper.audio: ")), "{w:?}");
-        let many = "[[wallpaper.widgets]]\nenabled = false\n".repeat(17);
-        assert!(errors(&many).iter().any(|x| x.contains("at most 16 widgets")));
+        let many = "[[wallpaper.widgets]]\nenabled = false\n".repeat(33);
+        assert!(errors(&many).iter().any(|x| x.contains("at most 32 widgets")));
         assert!(warnings(&many).is_empty(), "disabled widgets need nothing");
     }
 
@@ -2316,6 +2524,110 @@ icon_size = 64"
         assert!(w[0].contains("wallpaper.widgets[0].speed") && w[0].contains("not used by lyrics widgets"), "{w:?}");
         let w = warnings("[wallpaper]\nenabled = true\n[[wallpaper.widgets]]\nshadow = false\n");
         assert!(w.iter().any(|x| x.contains("shadow is not used by audio-trace widgets")), "{w:?}");
+    }
+
+    /// The keys of status tiles: the address, secrets as references, ranges.
+    #[test]
+    fn status_tiles_are_validated() {
+        let ok = "[wallpaper]\nenabled = true\n[[wallpaper.widgets]]\nkind = \"argocd\"\nurl = \"https://argo.example.internal\"\n\
+                  token = \"credman:tessera/argocd\"\nrefresh = 30\nanchor = \"bottom-right\"\n\
+                  [[wallpaper.widgets]]\nkind = \"glances\"\nurl = \"http://vm.example.internal:61208\"\nmounts = [\"/\", \"/data\"]\n\
+                  [[wallpaper.widgets]]\nkind = \"komodo\"\nurl = \"https://komodo.example.internal\"\n\
+                  api_key = \"credman:k\"\napi_secret = \"env:KOMODO_SECRET\"\nlink = \"\"\n";
+        assert!(errors(ok).is_empty() && warnings(ok).is_empty(), "{:?} {:?}", errors(ok), warnings(ok));
+        let bad = "[[wallpaper.widgets]]\nkind = \"komodo\"\napi_key = \"s3cr3t-value\"\nlink = \"ftp://x\"\n\
+                   url = \"https://user:pw@komodo.example.internal\"\nrefresh = 1\nwarn_at = 0\nscale = 9\nmounts = [\" \"]\n\
+                   [[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"gatus.example.internal\"\n\
+                   link = \"https://u:p@gatus.example.internal\"\n\
+                   [[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"https://gatus.example.internal:99999\"\n\
+                   link = \"https://gatus.example.internal:abc/\"\n";
+        let e = errors(bad);
+        for key in [
+            "[0].link: must be",
+            "[0].api_key: this looks like a secret",
+            "[0].url: put credentials into username and password",
+            "[0].refresh: must be between",
+            "[0].warn_at: must be between",
+            "[0].scale: must be between",
+            "[0].mounts[0]: must name",
+            "[1].url: must be an http",
+            "[1].link: must not carry credentials",
+            // The check splits an address like the transport: a port it cannot use is an error.
+            "[2].url: is not a usable address",
+            "[2].link: is not a usable address",
+        ] {
+            assert!(e.iter().any(|x| x.contains(&format!("wallpaper.widgets{key}"))), "{key}: {e:?}");
+        }
+        assert_eq!(e.len(), 11, "{e:?}");
+        assert!(!e.iter().any(|x| x.contains("s3cr3t")), "the secret is never quoted: {e:?}");
+        let w = warnings(
+            "[[wallpaper.widgets]]\nkind = \"kubernetes\"\nurl = \"http://192.0.2.10\"\nusername = \"u\"\n\
+             warn_at = 99\n[[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"http://g\"\ntoken = \"env:T\"\n",
+        );
+        for key in [
+            "[0].token: kubernetes answers only",
+            "[0].username: basic",
+            "[0].warn_at: warn_at is above",
+            "[1].url: http://",
+        ] {
+            assert!(w.iter().any(|x| x.contains(&format!("wallpaper.widgets{key}"))), "{key}: {w:?}");
+        }
+    }
+
+    /// Credentials of status tiles: empty fields read their standard entry (Komodo needs nothing
+    /// in the file any more), `vault:` references are checked, a Kubernetes tile needs a name for
+    /// its standard, and entry names that differ only in case are an error at each field.
+    #[test]
+    fn status_tile_credentials_are_validated() {
+        let ok = "[wallpaper]\nenabled = true\n\
+                  [[wallpaper.widgets]]\nkind = \"komodo\"\nurl = \"https://komodo.example.internal\"\n\
+                  [[wallpaper.widgets]]\nkind = \"argocd\"\nurl = \"https://argo.example.internal\"\n\
+                  [[wallpaper.widgets]]\nkind = \"kubernetes\"\nname = \"k3s\"\nurl = \"https://k3s.example.internal\"\n\
+                  [[wallpaper.widgets]]\nkind = \"backup-ui\"\nurl = \"https://b.example.internal\"\nusername = \"backup\"\n\
+                  [[wallpaper.widgets]]\nkind = \"crontab-ui\"\nurl = \"http://c.example.internal\"\n\
+                  password = \"vault:apps/server/crontab-ui/api-tessera#PASSWORD\"\n\
+                  [[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"http://g.example.internal\"\n";
+        assert!(errors(ok).is_empty(), "{:?}", errors(ok));
+        // crontab-ui sends a password written in the file over http://; gatus' optional standard
+        // does not warn.
+        let w = warnings(ok);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("widgets[4].url: http://"), "{w:?}");
+
+        // Without a name, the host of the address names the standard (`k`): no warning; an IP
+        // names no system.
+        let w = warnings(
+            "[[wallpaper.widgets]]\nkind = \"kubernetes\"\nurl = \"https://192.0.2.10:6443\"\n\
+             [[wallpaper.widgets]]\nkind = \"kubernetes\"\nname = \"my cluster\"\nurl = \"https://k.example.internal\"\n\
+             [[wallpaper.widgets]]\nkind = \"kubernetes\"\nurl = \"https://k.example.internal\"\n",
+        );
+        assert!(w.iter().any(|x| x.contains("widgets[0].token") && x.contains("give the tile a name")), "{w:?}");
+        assert!(w.iter().any(|x| x.contains("widgets[1].token") && x.contains("'my cluster' cannot be part")), "{w:?}");
+        assert!(!w.iter().any(|x| x.contains("widgets[2].token")), "{w:?}");
+
+        let e = errors(
+            "[wallpaper]\nenabled = true\n\
+             [[wallpaper.widgets]]\nkind = \"glances\"\nurl = \"https://n.example.internal\"\ntoken = \"vault:apps/x#\"\n\
+             [[wallpaper.widgets]]\nkind = \"kubernetes\"\nname = \"K3s\"\nurl = \"https://a.example.internal\"\n\
+             [[wallpaper.widgets]]\nkind = \"kubernetes\"\nname = \"k3s\"\nurl = \"https://b.example.internal\"\n\
+             [[wallpaper.widgets]]\nkind = \"gatus\"\nurl = \"https://g.example.internal\"\ntoken = \"vault:latinum/github#releases\"\n",
+        );
+        for key in [
+            "[0].token: vault: needs",
+            "[1].token: the Windows Credential Manager",
+            "[2].token: the Windows Credential Manager",
+            "[3].token: the entry latinum/github/releases",
+        ] {
+            assert!(e.iter().any(|x| x.contains(&format!("wallpaper.widgets{key}"))), "{key}: {e:?}");
+        }
+        assert_eq!(e.len(), 4, "{e:?}");
+        // A disabled tile is not read: no conflict.
+        let e = errors(
+            "[wallpaper]\nenabled = true\n\
+             [[wallpaper.widgets]]\nkind = \"kubernetes\"\nname = \"K3s\"\nurl = \"https://a.example.internal\"\n\
+             [[wallpaper.widgets]]\nkind = \"kubernetes\"\nname = \"k3s\"\nenabled = false\nurl = \"https://b.example.internal\"\n",
+        );
+        assert!(e.is_empty(), "{e:?}");
     }
 
     /// `band`, `smoothing` and `[wallpaper] audio_device`: a band name, 0–1, any text (empty
@@ -2562,5 +2874,28 @@ icon_size = 64"
         assert!(e.iter().any(|m| m.contains("lyrics_dir") && m.contains("must not be empty")), "{e:?}");
         let w = warnings("[bar]\nright = [\"clock\"]\n[bar.widgets.clock]\nreveal = \"word\"\n");
         assert!(w.iter().any(|m| m.contains("reveal is not used by clock widgets")), "{w:?}");
+    }
+
+    #[test]
+    fn transparency_modes_are_checked() {
+        let ok = "[transparency]\nenabled = true\nmode = \"overlap\"\nfront_border = true\n";
+        assert!(warnings(ok).is_empty(), "{:?}", warnings(ok));
+        assert!(
+            warnings("[transparency]\nenabled = true\nmode = \"floating\"\nfloating_alpha = 10\n")
+                .iter()
+                .any(|m| m.contains("transparency.floating_alpha"))
+        );
+        assert!(
+            warnings("[transparency]\nenabled = true\nfloating_alpha = 10\n").is_empty(),
+            "floating_alpha only counts in the mode floating"
+        );
+        let w = warnings("[transparency]\nfront_border = true\n");
+        assert!(w.iter().any(|m| m.contains("transparency.front_border") && m.contains("enabled")), "{w:?}");
+        let w = warnings("[border]\nenabled = false\n[transparency]\nenabled = true\nfront_border = true\n");
+        assert!(w.iter().any(|m| m.contains("border.enabled")), "{w:?}");
+        let w =
+            warnings("[border]\nimplementation = \"overlay\"\n[transparency]\nenabled = true\nfront_border = true\n");
+        assert!(w.iter().any(|m| m.contains("transparency.front_border") && m.contains("system")), "{w:?}");
+        assert!(parse_str("[transparency]\nmode = \"blur\"\n", "test").is_err());
     }
 }

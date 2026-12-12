@@ -14,6 +14,7 @@ use crate::value;
 use crate::worker::Job;
 
 use super::generic;
+use super::icons::{self, Symbol};
 use super::widgets::{self, Action, Ctx};
 
 // The RGB pages live in `rgb_page`; their paths here stay as the other modules know them.
@@ -89,6 +90,12 @@ pub(crate) fn wallpaper_locate(path: &KeyPath, doc: &crate::document::Document) 
     Some(super::pages::Sub::of("options"))
 }
 
+/// Whether a subpage of the Wallpaper page scrolls on its own instead of inside the scroll area
+/// of the pages: the widgets, whose preview stays in view beside the list and the settings.
+pub(crate) fn wallpaper_scrolls_itself(sub: Option<&super::pages::Sub>) -> bool {
+    sub.is_some_and(|s| s.id == "widgets")
+}
+
 /// Whether the subpage with the desktop icons is shown (their status line is asked for while it
 /// is, see `App::icons_tick`).
 pub(crate) fn shows_desktop_icons(page: super::pages::Page, sub: Option<&super::pages::Sub>) -> bool {
@@ -111,7 +118,7 @@ pub(crate) fn request_packages(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             "Packages found in the package folders (start Tessera with wallpapers or RGB enabled for full details)."
         };
         widgets::hint(ui, source);
-        if ui.small_button(s::REFRESH).clicked() {
+        if icons::button(ui, true, Symbol::RefreshCw, s::REFRESH, true).clicked() {
             let extra = directories(ctx);
             ctx.act(Action::Job(Job::Packages { extra_dirs: extra }));
         }
@@ -179,7 +186,12 @@ pub(crate) fn package_combo_with(
         }
     });
     if !current.is_empty() && !packages.iter().any(|p| p.name == current) && !scenes.contains(&current) {
-        ui.label(RichText::new("⚠ not installed").color(widgets::warning()));
+        icons::label(
+            ui,
+            Symbol::TriangleAlert,
+            widgets::warning(),
+            RichText::new("not installed").color(widgets::warning()),
+        );
     }
 }
 
@@ -762,8 +774,7 @@ fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Packa
                 if len == 0 {
                     widgets::hint(ui, "Every monitor shows the wallpaper above.");
                 }
-                if ui
-                    .button(format!("{} monitor assignment", s::ADD))
+                if icons::button(ui, true, Symbol::Plus, format!("{} monitor assignment", s::ADD), false)
                     .on_hover_text(
                         "For the first connected monitor without an assignment; choose another one in its row.",
                     )

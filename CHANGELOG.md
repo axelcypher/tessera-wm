@@ -14,6 +14,193 @@ such as `-rc.1`.
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-12
+
+### Configuration
+
+* `[[wallpaper.widgets]]`, kind `lyrics`: new key `last_word` (`"stay"`, the default, or
+  `"break-off"`). Going back to 0.5.0 with `last_word` in the user file: 0.5.0 does not know the
+  key and runs without the user file.
+* `[transparency]`: new keys `mode` (`"uniform"`, the default and the behaviour so far,
+  `"overlap"` or `"floating"`), `floating_alpha` (default `255`) and `front_border` (default
+  `false`); `[border.colors]`: new key `front`. Going back to 0.5.0 with one of them in the user
+  file: 0.5.0 does not know the key and runs without the user file.
+* `[[wallpaper.widgets]]`: seven new kinds of status tile, `kubernetes`, `glances`,
+  `crontab-ui`, `backup-ui`, `gatus`, `argocd` and `komodo`, with the keys `url`, `link`,
+  `token`, `username`, `password`, `api_key`, `api_secret`, `refresh`, `warn_at`, `critical_at`,
+  `anchor`, `scale`, `language`, `longhorn` and `mounts`. Secrets are only referenced
+  (`"vault:<mount>/<path>#<FIELD>"`, `"credman:<name>"`, `"env:<NAME>"`); an empty credential
+  field reads the kind's standard entry of the Windows Credential Manager
+  (`apps/server/<kind>/api-tessera/<FIELD>`, for `kubernetes` with the tile's `name`), so a tile
+  usually needs no credential key at all. Two fields whose entries differ only in upper and
+  lower case, and a field that names the update token's entry (`latinum/github/releases`), are
+  refused. Going back to 0.5.0 with a tile in the user file: 0.5.0 does not know the kind and
+  runs without the user file.
+* `[[wallpaper.widgets]]`: at most 32 widgets instead of 16. Going back to 0.5.0 with more than
+  16: 0.5.0 refuses the list and runs without the user file.
+* `[[rules]]` and `[[rules.windows]]`: new key `always_on_top` (`true` or `false`), also in app
+  groups. Going back to 0.5.0 with `always_on_top` in the user file: 0.5.0 does not know the key
+  and runs without the user file.
+* `[scratchpad]`: new keys `monitor` (index or monitor name; not set: the focused monitor, as
+  before), `always_on_top` (default `false`) and `hide_on_focus_loss` (default `false`). Going
+  back to 0.5.0 with one of them in the user file: 0.5.0 does not know the key and runs without
+  the user file.
+* `[[rgb.devices]]`: new key `start_corner` (`layout = "ring"`; `"top-left"`, the default and the
+  behaviour so far, `"top-right"`, `"bottom-right"` or `"bottom-left"`); `zone` now also applies
+  to `wled` devices (a segment of the controller). Going back to 0.5.0 with `start_corner` in the
+  user file: 0.5.0 does not know the key and runs without the user file; a `wled` device with a
+  `zone` drives the whole strip there, and a second one on the same controller fails.
+
+### Added
+
+* WLED zones: one strip split into segments in WLED is driven by one device per segment
+  (`zone`, by the segment's name or number, also `Segment 1` as WLED shows an unnamed one), each
+  placed on its own, for example a strip that runs around two panels of a pegboard. Tessera
+  reads the segments from the controller (`/json/si`) and follows when they change; LEDs outside
+  every zone stay dark, and a strip that loses every zone goes back to WLED's own effects. A
+  controller in WLED's 2D mode is refused. The device layout offers **Duplicate for another
+  zone** for WLED devices.
+* `ring` layouts start at any corner (`start_corner`; settings app: **Start corner** in the
+  device layout's inspector), instead of only at the top-left one.
+* Credentials from standard names, the same for all Latinum applications (Scry, Cavea,
+  Castellan): the Vault field `<mount>/<path>#<FIELD>` is the generic credential
+  `<mount>/<path>/<FIELD>` (user `latinum`). Status tiles read their standard entries
+  (`apps/server/argocd/api-tessera/TOKEN`, …) without any configuration; Gatus, backup-ui and
+  crontab-ui are asked without authentication while their entries do not exist (backup-ui and
+  crontab-ui only while `username` and `password` are both empty: a field written alone needs
+  the other's standard entry), Kubernetes, Argo CD and Komodo name the missing entry on the tile
+  and in `tesserac fx status`, with where Castellan takes it from. An entry with an empty value
+  counts as missing. The daemon writes Tessera's app list for Castellan,
+  `%LOCALAPPDATA%\Latinum\credentials\tessera.json`: the entries of the enabled tiles and the
+  update token, after every applied configuration change and only when it changes (a failed
+  write is tried again after 5 seconds and at the next change), so that Castellan can create
+  them from Vault
+  ([docs/wallpapers.md](docs/wallpapers.md#widgets-homelab-status-tiles)). A `credman:` name
+  under the naming rule (`credman:apps/<path>/<FIELD>`) counts as `vault:apps/<path>#<FIELD>`:
+  it is in the app list with that Vault field, a missing entry gets the same text, and one that
+  is exactly the field's standard entry counts as the empty field; another name under `apps/`
+  (another case, or the Vault field as the empty field shows it, `apps/<path>#<FIELD>`) is
+  refused with a message naming both forms that work; other `credman:` names stay kept by hand
+  and outside the list. A test checks for every credential field of every kind (empty, `vault:`,
+  `credman:` under the rule, and the fields without a standard) and for the update token that
+  the entry the tile reads is in the app list with the same name and Vault field. A `kubernetes`
+  tile without a `name` reads the standard entry of the name it shows from the host of its `url`
+  (`apps/server/<host>/api-tessera/TOKEN`), like Komodo or Argo CD without anything written; only
+  an IP address still needs a `name`.
+* Settings: **System › Credentials** lists these entries with their purpose, their Vault field
+  and whether they hold a value, and stores a value by hand (masked, without undo history, only
+  for names of the list); empty
+  credential fields of a tile show the Vault field of the standard entry they read
+  (*Default: apps/server/argocd/api-tessera#TOKEN*)
+  ([docs/settings.md](docs/settings.md#credentials)).
+* Homelab status tiles on the wallpaper: a Kubernetes cluster, a host with Glances, crontab-ui,
+  backup-ui, Gatus, Argo CD and Komodo, each a widget of its own that you place freely, refreshed
+  every 15 seconds while visible, yellow from 85 % and red from 95 %; a click on a tile opens the
+  system in the browser. The tiles look like the info bar of the homepage, straight on the
+  wallpaper without a card, with short lines between their columns; the tiles of a monitor are
+  as tall as the tallest one, so their names line up. In the settings
+  app: Wallpaper → Widgets, with a preview of example figures
+  ([docs/wallpapers.md](docs/wallpapers.md#widgets-homelab-status-tiles)).
+* Rules: `always_on_top = true` keeps a window above all others, `always_on_top = false` takes
+  that away from a window whose application puts itself on top; without the key nothing changes.
+  Tessera gives the window its own state back when it releases it, when it stops and, after a
+  crash, at the next start. The key works in rules, window variants and app groups. In the
+  settings app: **App rules** → **More options** → **Always on top**
+  ([docs/configuration.md](docs/configuration.md#always-on-top)).
+* Scratchpad: `scratchpad.monitor` pins the scratchpad window to a monitor,
+  `scratchpad.always_on_top = true` keeps the windows of the scratchpad above all others, and
+  `scratchpad.hide_on_focus_loss = true` hides the shown scratchpad window as soon as another
+  window gets the focus (its own dialogs and popups keep it shown). In the settings app: **Layout & gaps** → **Scratchpad**
+  ([docs/configuration.md](docs/configuration.md#scratchpad)).
+* Lyrics widget on the wallpaper: with `last_word = "break-off"` (in the settings app: **Last
+  word**, *breaks off and falls away*) the last word of every line breaks off once it has been
+  sung, tips over at the corner where it joined the line and falls away while the rest of the
+  line stays ([docs/wallpapers.md](docs/wallpapers.md#widgets-lyrics)).
+* Overlapping windows with transparency: `transparency.mode = "overlap"` keeps an unfocused
+  window that lies in front of another one opaque, `"floating"` gives floating windows their own
+  opacity (`floating_alpha`), and `front_border = true` colours the frame of unfocused windows in
+  front with `border.colors.front` (Windows 11 system border). No extra windows, timers or blur
+  ([docs/configuration.md](docs/configuration.md#transparency)).
+* Stream Deck plugin (`Tessera-StreamDeck-<version>-windows-x64.streamDeckPlugin`, installed by
+  double-click): homelab status tiles of Tessera's kinds on Stream Deck keys, one tile per key
+  with its first two rows (or the second column), its colours, icon and name. It stands on its
+  own: each key is set up in the Stream Deck application (kind, address, name, column, own link,
+  credential references, details), and nothing of Tessera is read or needed. A short press opens
+  the system, a long press asks it again at once. The plugin asks the systems itself with the
+  code of Tessera's tiles, only for visible keys, and reads the credentials like Tessera from the
+  Windows Credential Manager; the settings page shows what is missing or wrong, the hints of
+  `tessera validate` and which entries Castellan fills. A tile is asked, and gets credentials,
+  only once it is confirmed on this computer (entering its address on the settings page does
+  that; a key from an imported profile asks for it with the host named). The plugin keeps its own
+  app list for Castellan (`%LOCALAPPDATA%\Latinum\credentials\tessera-streamdeck.json`) with the
+  entries of the confirmed tiles a key showed in the last 30 days
+  ([docs/streamdeck.md](docs/streamdeck.md)).
+
+### Changed
+
+* The settings window uses the shared Latinum Glas look of all Latinum apps: on Windows 11
+  (build 22621 and later) an acrylic backdrop behind a dark veil, surfaces as white steps, white
+  as the only accent, compact sizes (controls 26 px, title bar 36 px, tabs 30 px). Older Windows
+  versions, the light theme and `TESSERA_SETTINGS_NO_GLASS=1` keep the window opaque. The bar,
+  the stackbar, the borders, the wallpaper and their defaults are unchanged.
+* New app symbol (window, tray, `tessera.exe`, Stream Deck plugin): white lines on a dark tile,
+  drawn from one source (`tessera-common`).
+* The settings window draws its symbols as line symbols in the style of Lucide (stroke 1.75,
+  16 and 14 points) instead of emoji and Unicode signs: the tiles, the title bar (search, status,
+  undo and redo, the menu, the window buttons), the breadcrumb, the arrows of tiles and links, the
+  *Add*, *Refresh*, menu, record and close buttons and the signs of information, warnings, errors
+  and success. The bar keeps its icon fonts.
+* The tray (tooltip, menu and update dialog), `--version` of the programs, `tesserac ping` and
+  `tesserac update status`, and the title bar, status badge and Updates page of the settings app
+  name the build number of a numbered build, e.g. `Tessera 0.6.0 (build 25)`: test builds of one
+  version differ only in it (the fourth field of the file version). A local build shows the
+  version alone. The update status has a new field `build` for it.
+* Settings: more space between the window's edges and the page, the page tabs, the icon of the
+  title bar and the status line (20 px instead of 14 px).
+* Releases and test builds: every push to `dev` builds a test build (zip, MSI and checksums with
+  the build number in their names, e.g. `Tessera-0.6.0.712-windows-x64.msi`; on helen copied
+  to the build folder), and a push to `main` builds, tags and publishes the release of a new
+  version by itself; a tag pushed by hand and the dry run still work. The build number, the
+  fourth field of the file and MSI version, is now the number of commits (a release has the
+  number of the test build of the same code) instead of the run number of the workflow. A pull
+  request into `main` gets a release check (from `dev`, version greater than every tag and not
+  tagged yet, changelog section present). The rule for when and with which version a release
+  is made is in [docs/releasing.md](docs/releasing.md#when-to-release).
+* Settings, wallpaper widgets: the preview stays beside the list and the settings on a wide
+  page (they scroll on their own) and shows every widget of the monitor, the selected one at
+  full strength and the others dimmed, with a monitor choice. Overlapping widgets are marked in
+  red in the preview and with ⚠ in the list, and the line below the preview names them. Click a
+  widget to edit it, drag it to move it; the rows that place it (position, anchor, size,
+  direction, alignment, max width) sit right below the preview
+  ([docs/settings.md](docs/settings.md#widgets)).
+
+### Fixed
+
+* Automatic updates work with the private repository: Tessera now sends a token with read
+  access from the credential manager (`latinum/github/releases`, shared with the other Latinum
+  applications) to GitHub's API and downloads the installer and `SHA256SUMS.txt` through the API,
+  following the redirect to GitHub's storage itself and without the token. Until now every check
+  ended with "status 404" and no update was ever found. Castellan creates the entry from Vault
+  (`apps/extern/github/latinum-releases-read#TOKEN`); without it, store the token under System ›
+  Credentials in the settings or with `cmdkey /generic:latinum/github/releases /user:latinum /pass`
+  (it asks for the token) ([docs/installation.md](docs/installation.md#automatic-updates));
+  `tesserac update status` and
+  System › Updates in the settings application show whether it is used. A token that is refused
+  while downloading is explained like one refused while checking, and a repository that was
+  renamed or moved is reported as such instead of a bare "status 301".
+
+### Security
+
+* The programs, the program of the Stream Deck plugin and the MSI are signed with the
+  self-issued Latinum code signing certificate shared by all Latinum apps, with a timestamp
+  (test builds too). Windows shows an unknown publisher until the certificate is trusted; how to
+  check the signature and optionally trust the certificate:
+  [docs/installation.md](docs/installation.md#verifying-a-download).
+* Tessera's app list for Castellan holds names and Vault paths only, never values. It is trusted
+  like the Credential Manager itself: whoever can change it runs as the same user and could read
+  the entries directly; what Castellan copies stays limited by the Vault policy of its role
+  ([SECURITY.md](SECURITY.md#credentials)).
+
 ## [0.5.0] — 2026-11-15
 
 ### Configuration

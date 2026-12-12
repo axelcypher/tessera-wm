@@ -8,7 +8,9 @@
 
 use eframe::egui::{self, RichText, Ui};
 use tessera_config::community::{format_time, relative_time};
-use tessera_config::update::{ReleaseInfo, UpdateActivity, UpdateStatus};
+use tessera_config::update::{
+    CREDENTIAL, CREDENTIAL_COMMAND, CREDENTIAL_SOURCE, ReleaseInfo, UpdateActivity, UpdateStatus,
+};
 
 use super::widgets::{self, Action, Ctx};
 use crate::keypath::KeyPath;
@@ -54,6 +56,27 @@ pub(crate) fn activity_line(s: &UpdateStatus) -> Option<String> {
             Some("The installer runs; it closes Tessera and this window and starts Tessera again.".to_owned())
         }
     }
+}
+
+/// The line about the access to the private repository after a check, and whether the token is
+/// missing (then it says how to store one).
+pub(crate) fn access_line(s: &UpdateStatus) -> Option<(String, bool)> {
+    if s.last_check.is_none() && s.last_error.is_none() {
+        return None;
+    }
+    Some(if s.token {
+        (format!("Releases are read with the token from the credential manager ({CREDENTIAL})."), false)
+    } else {
+        (
+            format!(
+                "No token in the credential manager ({CREDENTIAL}): Tessera's repository is private, so GitHub shows \
+                 its releases only with a token with read access. Castellan creates the entry from Vault \
+                 ({CREDENTIAL_SOURCE}); you can also store it under Credentials or with {CREDENTIAL_COMMAND} (it asks \
+                 for the token)."
+            ),
+            true,
+        )
+    })
 }
 
 /// Whether this window runs elevated.
@@ -140,7 +163,7 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         super::kit::Choice {
             value: Offer::Prereleases,
             title: "Prereleases",
-            description: "Also release candidates and test builds.",
+            description: "Also release candidates. Test builds are never offered.",
         },
     ];
     let locked = ctx.locked(&path.key("enabled")) || ctx.locked(&path.key("channel"));
@@ -160,7 +183,7 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     if let Some(version) = ctx.state.update_confirm.clone() {
         let release = status.as_ref().and_then(|s| s.available.clone()).filter(|r| r.version == version);
         match release {
-            Some(r) => confirm(ui, ctx, &r, status.as_ref().map_or("", |s| s.current.as_str())),
+            Some(r) => confirm(ui, ctx, &r, &status.as_ref().map(UpdateStatus::installed).unwrap_or_default()),
             None => ctx.state.update_confirm = None,
         }
     }
@@ -180,7 +203,7 @@ fn status(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             ui.label(RichText::new(text).weak());
             return;
         };
-        ui.label(format!("Installed: Tessera {}", s.current));
+        ui.label(format!("Installed: Tessera {}", s.installed()));
         let available = available_line(s, unix_now());
         if s.available.is_some() {
             ui.label(RichText::new(available).strong().color(widgets::ok()));
@@ -208,6 +231,13 @@ fn status(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         }
         if let Some(e) = &s.install_error {
             ui.label(RichText::new(format!("The update was not installed: {e}")).color(widgets::warning()));
+        }
+        match access_line(s) {
+            Some((line, true)) => widgets::hint(ui, &line),
+            Some((line, false)) => {
+                ui.label(RichText::new(line).weak());
+            }
+            None => {}
         }
         let idle = matches!(s.activity, UpdateActivity::Idle);
         let refused = !s.enabled && s.locked;
@@ -314,6 +344,18 @@ mod tests {
         assert_eq!(activity_line(&s).as_deref(), Some("Downloading… 1.0 of 4.0 MiB"));
         s.activity = UpdateActivity::Installing;
         assert!(activity_line(&s).is_some_and(|l| l.contains("installer")));
+    }
+
+    #[test]
+    fn the_access_line_says_how_to_store_a_token() {
+        let mut s = UpdateStatus::default();
+        assert_eq!(access_line(&s), None, "before the first check");
+        s.last_error = Some("status 404".into());
+        let Some((line, true)) = access_line(&s) else { panic!("the token is missing") };
+        assert!(line.contains("cmdkey /generic:latinum/github/releases /user:latinum"), "{line}");
+        assert!(line.contains("apps/extern/github/latinum-releases-read#TOKEN"), "{line}");
+        s.token = true;
+        assert!(access_line(&s).is_some_and(|(l, missing)| !missing && l.contains(CREDENTIAL)));
     }
 
     /// Every key of `[update]` is shown.

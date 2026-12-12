@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use tessera_config::community::{CommunityStatus, format_time, relative_time};
 use tessera_config::desktop_icons::DesktopIconsStatus;
-use tessera_config::update::{UpdateActivity, UpdateStatus};
+use tessera_config::update::{CREDENTIAL, CREDENTIAL_COMMAND, CREDENTIAL_SOURCE, UpdateActivity, UpdateStatus};
 use tessera_core::StateSnapshot;
 use tessera_core::command::CommandSpec;
 use tessera_core::snapshot::WindowSnapshot;
@@ -181,7 +181,7 @@ pub fn desktop_icons_status(s: &DesktopIconsStatus) -> String {
 #[must_use]
 pub fn update_status(s: &UpdateStatus, now: u64) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "installed:  Tessera {}", s.current);
+    let _ = writeln!(out, "installed:  Tessera {}", s.installed());
     let checks = match (s.enabled, s.locked) {
         (true, _) => format!("on, every {} h ({} channel)", s.interval_hours, s.channel),
         (false, true) => "off (disabled by the machine policy)".to_owned(),
@@ -203,6 +203,17 @@ pub fn update_status(s: &UpdateStatus, now: u64) -> String {
         (_, None) => "none".to_owned(),
     };
     let _ = writeln!(out, "next check: {next}");
+    if s.last_check.is_some() || s.last_error.is_some() {
+        let access = if s.token {
+            format!("token from the credential manager ({CREDENTIAL})")
+        } else {
+            format!(
+                "without sign-in (no token in the credential manager as {CREDENTIAL}; Castellan creates it from Vault \
+                 ({CREDENTIAL_SOURCE}), or store one with `{CREDENTIAL_COMMAND}`, which asks for it)"
+            )
+        };
+        let _ = writeln!(out, "access:     {access}");
+    }
     match s.activity {
         UpdateActivity::Asking => {
             let _ = writeln!(out, "activity:   the update dialog is open");
@@ -310,11 +321,21 @@ mod tests {
             ..UpdateStatus::default()
         };
         let text = update_status(&s, 1000);
-        assert!(text.contains("installed:  Tessera 0.2.0"), "{text}");
+        assert!(text.contains("installed:  Tessera 0.2.0\n"), "{text}");
+        s.build = Some(25);
+        assert!(update_status(&s, 1000).contains("installed:  Tessera 0.2.0 (build 25)\n"));
+        s.build = None;
         assert!(text.contains("on, every 6 h (stable channel)"), "{text}");
         assert!(text.contains("unknown (not checked yet)"), "{text}");
+        assert!(!text.contains("access:"), "{text}");
         s.last_check = Some(900);
-        assert!(update_status(&s, 1000).contains("none, Tessera is up to date"));
+        let text = update_status(&s, 1000);
+        assert!(text.contains("none, Tessera is up to date"), "{text}");
+        assert!(text.contains("access:     without sign-in (no token") && text.contains("cmdkey /generic:"), "{text}");
+        assert!(text.contains("apps/extern/github/latinum-releases-read#TOKEN"), "{text}");
+        s.token = true;
+        let text = update_status(&s, 1000);
+        assert!(text.contains("access:     token from the credential manager (latinum/github/releases)"), "{text}");
         s.available = Some(tessera_config::update::ReleaseInfo {
             version: "0.2.1".into(),
             page: "https://github.com/axelcypher/tessera-wm/releases/tag/v0.2.1".into(),

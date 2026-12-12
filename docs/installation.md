@@ -24,15 +24,16 @@ Requirements: Windows 10 or Windows 11, x64. Some features (system borders, Mica
 
 ### Installer or zip
 
-Every [release](https://github.com/axelcypher/windowmanager/releases) has three files:
+Every [release](https://github.com/axelcypher/windowmanager/releases) has four files:
 
 | File | Content |
 |---|---|
 | `Tessera-<version>-windows-x64.msi` | The installer. |
 | `Tessera-<version>-windows-x64.zip` | The portable archive: the same programs, plus `README.md`, `CHANGELOG.md`, `SECURITY.md` and the documentation (`docs\`). |
-| `SHA256SUMS.txt` | The SHA-256 checksums of both (see [Verifying a download](#verifying-a-download)). |
+| `Tessera-StreamDeck-<version>-windows-x64.streamDeckPlugin` | The optional [Stream Deck plugin](streamdeck.md), installed by the Stream Deck application. It is a zip archive with `tessera-streamdeck.exe`, `LICENSE` and `THIRD-PARTY-NOTICES.html`; the program inside is signed like the others, the package itself carries no signature. |
+| `SHA256SUMS.txt` | The SHA-256 checksums of the other three (see [Verifying a download](#verifying-a-download)). |
 
-Both contain the five programs, `LICENSE`, `THIRD-PARTY-NOTICES.html` (the licenses of the
+The installer and the zip contain the five programs, `LICENSE`, `THIRD-PARTY-NOTICES.html` (the licenses of the
 libraries compiled into the programs), the JSON schema of `tessera.toml` and the QMK firmware
 module (`firmware\qmk`, see [rgb.md](rgb.md#a-qmk-keyboard)).
 
@@ -63,15 +64,46 @@ installation and are never touched by installing, upgrading or uninstalling.
 
 ### Verifying a download
 
-**Code signing:** the programs and the installer are not signed with an Authenticode
-certificate yet. Windows SmartScreen therefore warns when you open the downloaded MSI ("Windows
-protected your PC" → *More info* → *Run anyway*), and AppLocker or WDAC (App Control) can only
-allow Tessera with path or hash rules, not with a publisher rule. The release workflow has an
-optional signing step for a certificate supplied as a `.pfx` file; publicly trusted code signing
-certificates issued since June 2023 keep their key in hardware or a cloud signing service and
-cannot be exported that way, so signing official builds will need such a service instead (what
-it takes is described in [releasing.md](releasing.md#code-signing)). Whether a file is signed
-shows `Get-AuthenticodeSignature .\tessera.exe` (`Valid` or `NotSigned`).
+**Code signing:** the programs (also the one inside the Stream Deck plugin) and the installer
+are signed with Authenticode, with the self-issued **Latinum** code signing certificate that all
+Latinum apps (Tessera, Castellan, Cavea, Scry, Fenestra) share, and with a timestamp; test builds
+too. Releases up to 0.5.0 are unsigned. Windows does not know a self-issued certificate: the
+administrator prompt shows an unknown publisher unless you trust the certificate (below).
+SmartScreen warns when you open the downloaded MSI ("Windows protected your PC" → *More info* →
+*Run anyway*) even then, because it goes by the reputation of a publisher, which only a
+purchased certificate builds up. The signature still shows that the file is unchanged since it
+was signed with this certificate. Check it in PowerShell:
+
+```powershell
+$signature = Get-AuthenticodeSignature .\Tessera-<version>-windows-x64.msi
+$signature.SignerCertificate.Thumbprint
+$signature.Status
+```
+
+The thumbprint must be `ACBC5CA496DA5A78048D7257EFC973874D5233E3` (subject `CN=Latinum`). The status
+is `UnknownError` as long as Windows does not trust the certificate, and `Valid` after you
+trusted it; `NotTrusted` means the certificate is blocked on this PC (in the *Untrusted
+Certificates* store), and `HashMismatch` or `NotSigned` mean the file is damaged or not the one
+that was signed.
+
+*Optional: trusting the certificate.* Only if you trust the source of the file. Windows then
+trusts **everything** signed with this certificate, i.e. all Latinum apps, and shows *Latinum*
+as the publisher; AppLocker and WDAC (App Control) can then allow them with a publisher rule. In
+a PowerShell window started as administrator, in the download folder:
+
+```powershell
+$signature = Get-AuthenticodeSignature .\Tessera-<version>-windows-x64.msi
+if ($signature.SignerCertificate.Thumbprint -ne 'ACBC5CA496DA5A78048D7257EFC973874D5233E3') { throw 'Wrong certificate.' }
+Export-Certificate -Cert $signature.SignerCertificate -FilePath latinum-codesign.cer
+Import-Certificate -FilePath latinum-codesign.cer -CertStoreLocation Cert:\LocalMachine\Root
+Import-Certificate -FilePath latinum-codesign.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher
+```
+
+The certificate then sits in *Trusted Root Certification Authorities* (a self-issued
+certificate is its own root) and in *Trusted Publishers*. If you trusted it once for another
+Latinum app, nothing needs to be done. To undo it, delete it from both stores (`certlm.msc`). The
+same public certificate is in the repository as
+[`packaging/latinum-codesign.cer`](../packaging/latinum-codesign.cer).
 
 **Version information:** every program carries a version resource (Explorer: *Properties →
 Details*; PowerShell: `(Get-Item .\tessera.exe).VersionInfo`): product *Tessera*, the
@@ -95,7 +127,7 @@ Every file must show `OK`. The checksums come from the same release page as the 
 detect a damaged download, not a tampered release.
 
 **Build provenance:** releases of the public repository carry a build provenance attestation
-for the zip and the MSI. Check it with the [GitHub CLI](https://cli.github.com/), naming the
+for the zip, the MSI and the Stream Deck plugin. Check it with the [GitHub CLI](https://cli.github.com/), naming the
 release workflow and the tag of the version you downloaded:
 
 ```powershell
@@ -268,18 +300,19 @@ tesserac update check     # look now
 tesserac update install   # asks, then downloads, verifies and installs (--yes: without asking)
 ```
 
-Tessera downloads the installer of the release and the release's `SHA256SUMS.txt` (only from
-the release downloads of `github.com/axelcypher/tessera-wm`), installs the file only if its
-SHA-256 checksum matches, and keeps it with the installer's log in
+Tessera downloads the installer of the release and the release's `SHA256SUMS.txt` (only files of
+that release of `axelcypher/tessera-wm`, through GitHub's API, which sends the download on to
+GitHub's storage), installs the file only if its SHA-256 checksum matches, and keeps it with the installer's log in
 `%LOCALAPPDATA%\Tessera\updates` (the next update replaces them). The installer runs with a
 progress bar and no questions (`msiexec /i … /passive /norestart`) after Windows asked for
 administrator rights; it closes Tessera's programs as described in
 [the next section](#upgrading-with-the-installer) and starts the window manager again. If you
 cancel the administrator prompt, nothing changes and the update stays offered.
 
-* The files are not signed yet (see [Verifying a download](#verifying-a-download)): the checksum
-  protects against damaged and swapped downloads, HTTPS against a forged server, but not against
-  a compromised release on GitHub.
+* The updater checks the checksum, not the signature (see
+  [Verifying a download](#verifying-a-download)): the checksum protects against damaged and
+  swapped downloads, HTTPS against a forged server, but not against a compromised release on
+  GitHub.
 * Only a copy installed with the MSI updates itself. The portable zip and builds from source
   are told about new versions too, but get the release page instead of an installation.
 * An elevated Tessera (the scheduled task of [Running elevated](#running-elevated)) starts the
@@ -289,8 +322,35 @@ cancel the administrator prompt, nothing changes and the update stays offered.
   application runs with normal rights and its *Install* button is off. The installer is then kept
   in `C:\ProgramData\Tessera\updates` (only administrators can change it) and its log in your
   temporary folder.
-* The checks need the releases on GitHub to be public. For a private repository GitHub answers
-  with 404 and `tesserac update status` says so; install new versions by hand then.
+* **The repository is private:** GitHub shows its releases only with a token, read from the
+  generic credential `latinum/github/releases` of your Windows account. With Castellan and its
+  automatic sync switched on, Castellan creates it from Vault
+  (`apps/extern/github/latinum-releases-read#TOKEN`; the entry is always on Tessera's app list for
+  Castellan). Without Castellan, create a fine-grained personal access token on GitHub
+  (*Settings › Developer settings › Fine-grained tokens*) for the repository
+  `axelcypher/tessera-wm` with the permission *Contents: Read-only* (GitHub adds *Metadata:
+  Read-only*) and store it in the settings under **System › Credentials** (*Store value…*), or in
+  a terminal:
+
+  ```powershell
+  cmdkey /generic:latinum/github/releases /user:latinum /pass
+  ```
+
+  `cmdkey` then asks for the password: paste the token there. That way it is neither on the
+  command line, where other programs could read it, nor in the history of the shell. An entry
+  stored earlier with another user name (`/user:token`) keeps working: only the name of the
+  entry and its value count.
+
+  The other Latinum applications (Scry, Cavea, Castellan) read the same entry, so one token with
+  read access to their repositories serves all of them. Tessera reads it for every check and
+  download (no restart needed), sends it only to `api.github.com` and never to the storage the
+  download is sent on to, and neither logs nor saves it. Without it GitHub answers with 404, and
+  `tesserac update status` and the settings application say how to store one; a token that is
+  invalid or expired is reported as such (status 401), while checking as well as while
+  downloading. Remove it with `cmdkey /delete:latinum/github/releases`.
+* If the repository is ever renamed or moved, GitHub's API answers with a redirect. Tessera does
+  not follow it (the releases at the new address would not pass its checks); it reports the
+  move and points at the release page, from which that update is installed by hand.
 * What a check found is kept in `%LOCALAPPDATA%\Tessera\update.json`, so a version is announced
   only once and the tray entry is back after a restart.
 

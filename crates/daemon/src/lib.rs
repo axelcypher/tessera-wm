@@ -25,6 +25,8 @@
 //!   rules periodically (HTTPS) and hands new versions to the manager.
 //! * **Update thread** ([`updater`]): looks for a new version of Tessera periodically (HTTPS),
 //!   and downloads, verifies and installs it once the user confirmed.
+//! * **Credential list thread** ([`credential_list`]): writes Tessera's app list for Castellan
+//!   (the Credential Manager entries Tessera reads) after each applied configuration change.
 //!
 //! Everything except the platform glue in `win` is portable and covered by tests that run the
 //! manager against a simulated desktop.
@@ -32,6 +34,7 @@
 #![warn(missing_docs)]
 
 pub mod community;
+pub mod credential_list;
 pub mod descriptions;
 pub mod desktop_icons;
 pub mod hotkeys;

@@ -307,7 +307,13 @@ With the default `[update] enabled = true`, the window manager asks GitHub's API
 (`api.github.com`) for the list of Tessera's releases about a minute after it started and then
 every `interval_hours` (default six hours), through the same WinHTTP client as the community
 rules (system proxy, Windows certificate store, `tessera/<version>` user agent, an ETag so that
-an unchanged list is a "304 Not Modified"). Nothing is downloaded or installed without a
+an unchanged list is a "304 Not Modified"). The repository is private: the requests to
+`api.github.com` carry the token with read access from the user's credential manager
+(`latinum/github/releases`, created by Castellan from Vault, `apps/extern/github/latinum-releases-read#TOKEN`,
+or stored by hand, see [installation.md](installation.md#automatic-updates)), and they
+never follow a redirect; the download of an installer is sent on to GitHub's storage
+(`objects.githubusercontent.com`, `release-assets.githubusercontent.com` or
+`github-releases.githubusercontent.com`), which Tessera follows itself, without the token. Nothing is downloaded or installed without a
 confirmation: when a newer release is found, the tray announces it once. To switch the checks
 off for all users:
 
@@ -320,10 +326,9 @@ enabled = false
 While `enabled` is locked to `false`, `tesserac update check` and `tesserac update install` are
 refused, the tray offers no update and the settings application shows the switch as locked.
 Installing an update needs administrator rights anyway (Windows asks; the installer is
-per-machine), so users without them cannot install one even when the checks are on. The checks
-need the releases of `axelcypher/tessera-wm` to be public: GitHub answers requests without
-sign-in for a private repository with 404, and Tessera reports that as the reason (it never
-sends credentials).
+per-machine), so users without them cannot install one even when the checks are on. Without a
+token in the user's credential manager GitHub answers with 404 (the repository is private), and
+Tessera reports that as the reason.
 
 ### Running elevated
 
@@ -502,6 +507,7 @@ windows, no overhead); `"overlay"` draws an own border window of any width.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `floating` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#f9e2af"` | Focused floating window. |
+| `front` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#cba6f7"` | Unfocused windows that lie in front of another window, with `transparency.front_border` (system implementation only). |
 | `monocle` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#f38ba8"` | Focused window on a workspace in monocle mode. |
 | `single` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#89b4fa"` | Focused window that is alone in its container. |
 | `stack` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#a6e3a1"` | Focused window in a stack. |
@@ -513,8 +519,35 @@ windows, no overhead); `"overlay"` draws an own border window of any width.
 |---|---|---|---|
 | `alpha` | integer | `230` | Opacity of unfocused windows (0-255). |
 | `enabled` | bool | `false` | Make unfocused windows transparent (default `false`). |
+| `floating_alpha` | integer | `255` | Opacity of unfocused untiled windows in the mode `floating` (0-255, `255` = opaque). |
+| `front_border` | bool | `false` | Give unfocused windows that lie in front of another window the border colour `border.colors.front`, in every mode (needs `enabled = true`; system border implementation only, Windows 11). |
+| `mode` | `"uniform"` \| `"overlap"` \| `"floating"` | `"uniform"` | Which unfocused windows become transparent (see below). |
 
 Rules can exclude windows with `transparency = false`.
+
+Overlapping transparent windows shine through each other. The modes keep them apart without
+extra windows, timers or blur:
+
+- `uniform`: every unfocused window gets `alpha` (the behaviour before the modes existed).
+- `overlap`: an unfocused window that lies in front of another visible window stays opaque, the
+  windows behind it get `alpha`. Tessera does not read the z-order but estimates it the way
+  Windows stacks windows: always-on-top windows lie above all others, and among the rest the
+  window that had the focus more recently lies above (Windows brings a window to the front when
+  it gets the focus). Windows that never had the focus count as below, untiled ones above tiled
+  ones, and among those the window Tessera began to manage later above (Windows shows a new
+  window on top). A natively maximized or fullscreen window counts with the whole monitor it covers. The
+  estimate can be wrong for windows an application raises without activating them, for windows
+  shown again without activation (`window_hiding = "minimize"` restores windows that way), and
+  for windows an application moves or makes always-on-top on its own until Tessera hears about
+  the window again (a drag by the user, a focus change or a state change).
+- `floating`: unfocused untiled windows (floating, sticky, the scratchpad, windows of workspaces
+  with `tiling = false`) get `floating_alpha`, tiled ones `alpha`. With the default `255` floating
+  windows stay opaque.
+
+`front_border = true` adds a border in `border.colors.front` around the unfocused windows that
+lie in front of another one (estimated as in `overlap`), in every mode. It needs
+`transparency.enabled = true`, `border.enabled` and `border.implementation = "system"` (Windows 11 colours the window's own
+frame, at no cost); the overlay border only frames the focused window.
 
 ## [animation]
 
@@ -579,6 +612,36 @@ to the former look.
 The scratchpad is a hidden floating window that `toggle-scratchpad` shows centred on the focused
 monitor (`send-to-scratchpad` puts the focused window there).
 
+```toml
+[scratchpad]
+width = "60%"
+height = "60%"
+monitor = "left"           # always on this monitor (index or [[monitors]] name)
+always_on_top = true       # stays above the other windows while it is shown
+hide_on_focus_loss = true  # hides as soon as another application gets the focus
+```
+
+* `monitor` pins the scratchpad window to a monitor: `toggle-scratchpad` shows it there whichever
+  monitor has the focus (by index, `0` is the first, or by the `name` of a `[[monitors]]` entry,
+  like a rule's `monitor`). Without it, or while that monitor is not connected, it is shown on the
+  focused monitor (the log says so once). Focusing the scratchpad window does not make its monitor
+  the focused one.
+* `always_on_top = true` keeps the windows of the scratchpad above all other windows while they
+  are in it, as an [`always_on_top`](#always-on-top) rule would; an `always_on_top` rule of the
+  window wins. A window that leaves the scratchpad, or all of them when you turn the setting off,
+  gets its own state back.
+* `hide_on_focus_loss = true` hides the shown scratchpad window as soon as another window gets
+  the focus (a click on another window, the desktop or the taskbar), instead of leaving it behind
+  that window. Its own dialogs and popups keep it shown: windows of the same process that have an
+  owner (dialogs) or that Tessera does not manage (flyouts, tool windows). Another window of the
+  same program that Tessera manages hides it like any other window: Windows Terminal, Explorer,
+  browsers and Electron applications keep all their windows in one process (a dialog of such
+  another window still counts as one of its own and keeps it shown). It only hides once it
+  has had the focus since it was shown, so focus changes Windows reports late (after a quick
+  double `toggle-scratchpad`, for one) do not hide it. It keeps its place in the scratchpad, so
+  the next `toggle-scratchpad` shows the same window again (hiding it with `toggle-scratchpad`
+  moves it behind the other scratchpad windows, as before).
+
 A rule with `scratchpad = true` sends a window there as soon as Tessera manages it, without
 showing it on a workspace (the focus stays where it was). With a `geometry` in the rule,
 `toggle-scratchpad` (and `focus-app`, or a click on its taskbar button) shows the window at that
@@ -602,7 +665,10 @@ a window (`tesserac check` warns about them), and it floats also with `action = 
 
 | Key | Type | Default | Description |
 |---|---|---|---|
+| `always_on_top` | bool | `false` | Keep the windows of the scratchpad above all other windows (default `false`). An `always_on_top` rule of the window wins. |
 | `height` | pixels or `"NN%"` | `"60%"` | Height of the scratchpad window (pixels or percent of the work area, default 60%). |
+| `hide_on_focus_loss` | bool | `false` | Hide the scratchpad window as soon as another window gets the focus; its own dialogs and popups keep it shown (default `false`: it stays where it is, behind the focused window). |
+| `monitor` | name or index |  | The monitor the scratchpad window is shown on (index or configured monitor name). Not set: the focused monitor. |
 | `width` | pixels or `"NN%"` | `"60%"` | Width of the scratchpad window (pixels or percent of the work area, default 60%). |
 
 ## [[monitors]]
@@ -691,6 +757,7 @@ shown next.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `action` | `"ignore"` \| `"manage"` \| `"tile"` \| `"float"` |  | How a matching window is managed. |
+| `always_on_top` | bool |  | Keep the window above all other windows (`true`), or take that away from it (`false`, also when its application makes it always on top itself), while Tessera manages it. Not set: left to the application. See [Always on top](#always-on-top). |
 | `apps` | list of executables or condition tables |  | An app group: the applications the rule is for, instead of its own conditions; an application's own rule wins over its group. See [App groups](#app-groups). |
 | `border` | bool |  | Draw focus borders for this window. |
 | `class` | matcher |  | Condition on the window class name. |
@@ -721,7 +788,7 @@ A variant has a `title`, `class` and/or `path` condition of its own (at least on
 added to the rule's conditions (`match = "any"`: one of the variant's conditions is enough), and
 any of the keys `action`, `workspace`, `monitor`, `enforce`, `slot`,
 `stack`, `geometry`, `sticky`, `scratchpad`, `follow`, `transparency`, `border`, `titlebar`,
-`options` and `name`. Every key the variant does not set comes from the rule.
+`always_on_top`, `options` and `name`. Every key the variant does not set comes from the rule.
 
 ```toml
 [[rules]]
@@ -907,6 +974,52 @@ appears; `enforce = "always"` also whenever the window is shown again or changes
 `slot = 0` puts the window into the main position of the layout, `follow = true` switches to the
 target workspace when the window opens there.
 
+### Always on top
+
+`always_on_top = true` keeps a window above all other windows, like the "always on top" option
+some applications have; `always_on_top = false` takes it away from a window whose application
+puts itself on top. Without the key the application decides, as before.
+
+```toml
+# A small floating notepad stays above the other windows.
+[[rules]]
+name = "Notes"
+exe = "notepad.exe"
+action = "float"
+geometry = { x = "70%", y = "5%", width = "28%", height = "40%" }
+always_on_top = true
+
+# This application puts itself on top; it should not.
+[[rules]]
+exe = "Overlay.exe"
+always_on_top = false
+```
+
+* The key works in a rule, in a window variant (`[[rules.windows]]`) and in an app group (`apps`);
+  an app's own rule wins over its group. For the windows of the scratchpad there is also
+  [`scratchpad.always_on_top`](#scratchpad).
+* The state applies while Tessera manages the window, tiled or floating, also while it is hidden
+  on another workspace. Its dialogs follow it. Like the title bar, it is only set on windows
+  Tessera manages: for a popup or tool window add `action = "manage"`.
+* `always_on_top = false` does not apply to dialogs (owned windows), also not through a window
+  variant: Windows keeps a dialog above the window it belongs to, and taking the state from a
+  dialog takes it from that window too. Dialogs follow their window.
+* Tessera reads the window's state whenever the window reports something (it gets the focus,
+  changes its title, is shown, maximized or restored). Windows carries Tessera's request out a
+  moment later, so reports within the first 0.4 seconds that still show the old state are not
+  taken as a change. An application that changes it back is corrected then, at most four times
+  within ten seconds (Tessera's first request does not count); after that Tessera tries again once
+  the ten seconds are over, so that it does not fight an application that keeps changing it.
+* When Tessera releases the window (`unmanage`, community rules that ignore it now), when no rule
+  sets the key any more (also when a rule of yours ignores the window now) and when Tessera stops,
+  the window gets back the state it had before Tessera first changed it. A change you make in the
+  application while the window already has the state the rule asks for goes unnoticed: the
+  earlier state comes back all the same. After a crash the next start gives it back (the recovery
+  list records it).
+* Taking the state away places the window above the other windows that are not always on top.
+* A window of an elevated program keeps its state while Tessera does not run elevated (Windows
+  does not let it change the window).
+
 ### Stack groups
 
 `stack` names a group of windows that share one stack (one tile, with the stackbar to switch
@@ -1042,8 +1155,8 @@ layer komorebi's semantics apply (`ignore` wins). Your rules win over it:
   below.
 * A rule of yours that only makes sense for a managed window lifts a community `ignore`: one
   that places the window (`workspace`, `monitor`, `slot`, `follow`), gives it a `geometry`,
-  makes it `sticky`, or sets its `border`, `transparency` or `titlebar`, or the option `layered`
-  or `slow-start`. The window is managed (by the usual heuristics) and placed. A rule with
+  makes it `sticky`, or sets its `border`, `transparency`, `titlebar` or `always_on_top`, or the
+  option `layered` or `slow-start`. The window is managed (by the usual heuristics) and placed. A rule with
   `exe = "Zoom.exe"` and `workspace = "chat"` keeps working although the community file ignores
   `Zoom.exe`. A rule of yours with `action = "manage"`, `"float"` or `"tile"` lifts it too.
 * A community `ignore` gives way only to a rule of yours that **looks at every property it
@@ -1505,10 +1618,12 @@ Each `[[wallpaper.scenes.<name>.layers]]` entry:
 
 ### [[wallpaper.widgets]]
 
-Widgets drawn over the wallpaper (at most 16). `kind` says what a widget shows; the keys marked
-*audio-trace* or *lyrics* belong to that kind (the configuration check warns about keys of the
-other kind). See [wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monitor) for
-how the trace behaves and [wallpapers.md](wallpapers.md#widgets-lyrics) for the lyrics.
+Widgets drawn over the wallpaper (at most 32). `kind` says what a widget shows; the keys marked
+*audio-trace*, *lyrics* or *tile* belong to that kind (the configuration check warns about keys of
+another kind). See [wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monitor) for
+how the trace behaves, [wallpapers.md](wallpapers.md#widgets-lyrics) for the lyrics and
+[wallpapers.md](wallpapers.md#widgets-homelab-status-tiles) for the status tiles (`kubernetes`,
+`glances`, `crontab-ui`, `backup-ui`, `gatus`, `argocd`, `komodo`; each one a widget of its own).
 
 ```toml
 [[wallpaper.widgets]]
@@ -1526,11 +1641,11 @@ font_size = 32
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `kind` | `"audio-trace"` or `"lyrics"` | `"audio-trace"` | What the widget shows: `audio-trace`, a dot that draws a line jumping with the music; `lyrics`, the current line of the playing song, word by word as it is sung. |
-| `name` | string | `""` | A name for the status and the settings app. |
+| `kind` | `"audio-trace"`, `"lyrics"` or a tile kind | `"audio-trace"` | What the widget shows: `audio-trace`, a dot that draws a line jumping with the music; `lyrics`, the current line of the playing song, word by word as it is sung; `kubernetes`, `glances`, `crontab-ui`, `backup-ui`, `gatus`, `argocd` or `komodo`, a status tile of that system. |
+| `name` | string | `""` | A name for the status and the settings app; *tile*: the title of the tile (empty: Crontab, Backups, Gatus, Argo CD or Komodo, for `kubernetes` and `glances` the first part of the host of `url`). |
 | `enabled` | bool | `true` | Show the widget. |
 | `monitors` | list of index, `"primary"` or name | `[]` | The monitors that show it, matched like `bar.monitors`; empty = every monitor. |
-| `position` | `[x, y]` | per kind | Where the widget sits, as fractions of the monitor (each −0.5–1.5). *audio-trace*: the dot (default `[0.75, 0.5]`); *lyrics*: the anchor of the text (default `[0.5, 0.82]`, see `align`). |
+| `position` | `[x, y]` | per kind | Where the widget sits, as fractions of the monitor (each −0.5–1.5). *audio-trace*: the dot (default `[0.75, 0.5]`); *lyrics*: the anchor of the text (default `[0.5, 0.82]`, see `align`); *tile*: the point named by `anchor` (default `[0.02, 0.05]`). |
 | `direction` | `"left"`, `"right"`, `"up"`, `"down"` or number | `"left"` | *audio-trace*: where the line travels; a number is an angle in degrees, counterclockwise from right. |
 | `speed` | number | `0.2` | *audio-trace*: monitor widths per second (0.01–2). |
 | `amplitude` | number | `0.12` | *audio-trace*: the largest displacement of the dot, as a fraction of the monitor height (0–0.5). |
@@ -1541,7 +1656,7 @@ font_size = 32
 | `jitter` | number | `0.1` | *audio-trace*: 0–1; unrest of the line with the loudness between beats. |
 | `silence_threshold` | number | `0.08` | *audio-trace*: loudness below which it counts as silence (0–1 over −60–0 dBFS). |
 | `silence_timeout` | number | `4.0` | *audio-trace*: seconds of silence until no new line is drawn (1–30; 3–5 look best). |
-| `color` | colour | per kind | Colour with alpha. *audio-trace*: of the line and the dot (default `"#3dff8b"`); *lyrics*: of the text (default `"#ffffff"`). |
+| `color` | colour | per kind | Colour with alpha. *audio-trace*: of the line and the dot (default `"#3dff8b"`); *lyrics*: of the text (default `"#ffffff"`); *tile*: of text, icons and bars, there is no card (default `"#e2e8f0"`, light like the info bar of the homepage). |
 | `thickness` | number | `2.5` | *audio-trace*: line width in pixels at 100 % scaling (0.5–20). |
 | `glow` | number | `0.6` | *audio-trace*: strength of the glow (0–1). |
 | `dot_size` | number | `8.0` | *audio-trace*: diameter of the dot in pixels at 100 % scaling (0–40, 0 = no dot). |
@@ -1557,6 +1672,19 @@ font_size = 32
 | `lyrics_dir` | string | `""` | *lyrics*: a folder with `.lrc` files named `Artist - Title.lrc` or `Title.lrc`; they win over the cache and LRCLIB. |
 | `reveal` | `"word"` or `"line"` | `"word"` | *lyrics*: word by word as it is sung, or each line whole from its start. |
 | `fallback` | `"title"` or `"hide"` | `"title"` | *lyrics*: without synchronized lyrics artist and title (dimmed), or nothing. |
+| `url` | string | `""` | *tile*: the address of the system, `http://` or `https://` with host and optional port and path, without credentials (`kubernetes`: the API server; `glances`: its web server, e.g. `http://host:61208`). A tile without a usable `url` is not drawn. |
+| `link` | string | the `url` | *tile*: the page a click opens (`http://` or `https://`, without credentials; `""` = none). Without the key, `kubernetes` and `glances` open nothing. |
+| `token` | secret reference | the standard entry | *tile*: sent as `Authorization: Bearer`, as `"vault:<mount>/<path>#<FIELD>"` (the Credential Manager entry `<mount>/<path>/<FIELD>`), `"credman:<name>"` (Windows Credential Manager; a name `apps/<path>/<FIELD>` counts as `"vault:apps/<path>#<FIELD>"`, another name under `apps/` is refused) or `"env:<NAME>"`, never the token itself. Empty: `argocd`, `gatus` and `kubernetes` read their standard entry (`kubernetes`: under its `name`, else the first part of the host of `url`; an IP address gives none), e.g. `apps/server/argocd/api-tessera/TOKEN` (see [wallpapers.md](wallpapers.md#widgets-homelab-status-tiles)). |
+| `username` | string | `""` | *tile*: user name of HTTP basic authentication (with `password`). Empty: `backup-ui` and `crontab-ui` read `apps/server/<kind>/api-tessera/USERNAME`. |
+| `password` | secret reference | the standard entry | *tile*: password of HTTP basic authentication, as `"vault:…"`, `"credman:<name>"` (a name `apps/<path>/<FIELD>` counts as `"vault:apps/<path>#<FIELD>"`, another name under `apps/` is refused) or `"env:<NAME>"`. Empty: `backup-ui` and `crontab-ui` read `apps/server/<kind>/api-tessera/PASSWORD`. |
+| `api_key`, `api_secret` | secret reference | the standard entries | *komodo*: the API key and secret of a read-only key, as `"vault:…"`, `"credman:<name>"` (a name `apps/<path>/<FIELD>` counts as `"vault:apps/<path>#<FIELD>"`, another name under `apps/` is refused) or `"env:<NAME>"`. Empty: `apps/server/komodo/api-tessera/API_KEY` and `…/API_SECRET`. |
+| `refresh` | number | `15` | *tile*: seconds between two requests (5–3600). |
+| `warn_at`, `critical_at` | number | `85`, `95` | *tile*: from this load in percent on, bars and values turn yellow or red (1–100). |
+| `anchor` | `"top-left"`, `"top"`, `"top-right"`, `"left"`, `"center"`, `"right"`, `"bottom-left"`, `"bottom"` or `"bottom-right"` | `"top-left"` | *tile*: which point of the tile sits at `position`. |
+| `scale` | number | `1.0` | *tile*: the size on top of the monitor's scaling (0.5–3). |
+| `language` | `"auto"`, `"de"` or `"en"` | `"auto"` | *tile*: the language of the labels (`auto`: German when Windows shows German). |
+| `longhorn` | bool | `true` | *kubernetes*: show the free space of Longhorn. |
+| `mounts` | list of string | `[]` | *glances*: the mount points to show, in this order; empty = every real disk (at most four). |
 
 ### [[wallpaper.schedule]]
 
@@ -1677,10 +1805,16 @@ only logged and tried again later. When it finds one:
 * `tesserac update status` and the *Daemon* page of the settings application show it with its
   release notes.
 
+The repository is private: the checks and downloads need a token with read access in your
+credential manager (`latinum/github/releases`; Castellan creates it from Vault,
+`apps/extern/github/latinum-releases-read#TOKEN`; how to store it by hand:
+[installation.md](installation.md#automatic-updates)); without it GitHub answers with 404, and
+`tesserac update status` and the settings application say so.
+
 Nothing is installed before you confirm, in the tray's dialog, in the settings application
 (*Install x.y.z…*) or with `tesserac update install`. Tessera then downloads the installer
-(`Tessera-<version>-windows-x64.msi`) and the release's `SHA256SUMS.txt` from the release's
-downloads on GitHub, checks the installer's SHA-256 checksum and starts it (`msiexec /passive`).
+(`Tessera-<version>-windows-x64.msi`) and the release's `SHA256SUMS.txt` (files of the release,
+through GitHub's API), checks the installer's SHA-256 checksum and starts it (`msiexec /passive`).
 Windows asks for administrator rights; the installer closes Tessera and its programs, replaces
 them and starts the window manager again (see
 [installation.md](installation.md#automatic-updates)). A copy that was not installed with the
@@ -1689,7 +1823,7 @@ instead.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `channel` | `"stable"` \| `"prerelease"` | `"stable"` | Which releases are offered: `stable` only releases, `prerelease` also release candidates and test builds (versions such as `0.3.0-rc.1`). A prerelease is replaced by its release. |
+| `channel` | `"stable"` \| `"prerelease"` | `"stable"` | Which releases are offered: `stable` only releases, `prerelease` also release candidates (versions such as `0.3.0-rc.1`); test builds are never offered. A prerelease is replaced by its release. |
 | `enabled` | bool | `true` | Look for a new version automatically. `tesserac update check` and *Check now* in the settings look on request also when this is off. |
 | `interval_hours` | integer | `6` | Hours between checks (1–720). |
 

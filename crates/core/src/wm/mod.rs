@@ -72,7 +72,7 @@ use crate::geometry::{Point, Rect, scale_i32};
 use crate::layout::{LayoutContext, arrange, clamp_scroll_offset};
 use crate::model::{Container, FloatingWindow, Monitor};
 use crate::rules::{ClassifyOptions, RuleAction, RuleError, RuleLayer, RuleOutcome, RuleSet};
-use crate::settings::{BorderImplementation, HidingBehaviour, WmSettings};
+use crate::settings::{BorderImplementation, HidingBehaviour, TransparencyMode, WmSettings};
 use crate::settings::{NewWindowBehaviour, StackbarMode};
 use crate::snapshot::SessionMonitor;
 use crate::window::{WindowId, WindowInfo};
@@ -97,6 +97,18 @@ const SLOW_START_GRACE_MS: u64 = 2_000;
 const MAX_RESIZE_DELTA: i32 = 2_000;
 /// Resize deltas smaller than this (in pixels) are treated as noise when a drag ends.
 const DRAG_NOISE_PX: i32 = 3;
+/// An application that keeps undoing the always-on-top state of an `always_on_top` rule is
+/// corrected at most this often within [`TOPMOST_BURST_MS`] (the first request does not count);
+/// then Tessera waits until the period is over (no endless tug of war with an application that
+/// changes it back at once).
+const TOPMOST_BURST_MAX: u8 = 4;
+/// See [`TOPMOST_BURST_MAX`].
+const TOPMOST_BURST_MS: u64 = 10_000;
+/// For this long after Tessera changed the always-on-top state of a window, reports that still
+/// show the previous state are taken as stale: the window's thread carries the request out later
+/// (`SWP_ASYNCWINDOWPOS`), and events read before that must not count as the application changing
+/// it back.
+const TOPMOST_GUARD_MS: u64 = 400;
 
 /// Result of the layout pass of a reconciliation.
 struct DesiredLayout {
@@ -177,6 +189,23 @@ enum MinimizedFrom {
     Sticky,
     /// The scratchpad; `visible`: it was the visible scratchpad window.
     Scratchpad { visible: bool },
+}
+
+/// A window whose always-on-top state Tessera changed (`always_on_top` rules).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TopmostChange {
+    /// The state the window had before Tessera changed it: given back when Tessera releases the
+    /// window, when no rule asks for a state any more and when Tessera stops.
+    original: bool,
+    /// The state Tessera set last.
+    applied: bool,
+    /// When Tessera asked for it (see [`TOPMOST_GUARD_MS`]).
+    requested: u64,
+    /// When the current period of corrections began (see [`TOPMOST_BURST_MAX`]).
+    burst_start: u64,
+    /// Corrections in the current period; one more than [`TOPMOST_BURST_MAX`] once the limit was
+    /// logged.
+    burst: u8,
 }
 
 /// Progress of the `slow-start` delay of a window.
@@ -288,7 +317,14 @@ pub struct WindowManager {
     windows: BTreeMap<WindowId, ManagedWindow>,
     sticky: Vec<WindowId>,
     scratchpad: Vec<WindowId>,
+    /// The shown window of the scratchpad; changed only through `set_scratchpad_visible`.
     scratchpad_visible: Option<WindowId>,
+    /// The shown scratchpad window once it (or a window of its own, see `own_window_of`) had the
+    /// focus since it was shown (`scratchpad.hide_on_focus_loss` hides it only then).
+    scratchpad_focused: Option<WindowId>,
+    /// Whether the monitor of `scratchpad.monitor` was missing when the scratchpad was shown last
+    /// (its warning is logged once).
+    scratchpad_monitor_missing: bool,
     detached: Vec<Detached>,
     /// Windows the user explicitly unmanaged; they are never managed automatically again.
     unmanaged: BTreeSet<WindowId>,
@@ -310,6 +346,11 @@ pub struct WindowManager {
     parked_maximized: BTreeSet<WindowId>,
     /// When Tessera started managing each window (see `detach`: short-lived windows).
     managed_at: BTreeMap<WindowId, u64>,
+    /// Order in which Tessera started managing each window (a counter: many windows are taken
+    /// over within one millisecond at start-up; see `windows_in_front`).
+    managed_order: BTreeMap<WindowId, u64>,
+    /// The next value of `managed_order`.
+    next_managed: u64,
     /// Windows reported maximized on screen while the guard of `restore_native` is on (see
     /// `update_info`, `apply_positions`).
     maximized_in_guard: BTreeSet<WindowId>,
@@ -323,6 +364,10 @@ pub struct WindowManager {
     /// Windows whose title bar Tessera changed, and whether it is currently removed (a window
     /// in this map is known to have a title bar even while the platform reports none).
     titlebar_state: BTreeMap<WindowId, bool>,
+    /// Windows whose always-on-top state Tessera changed. An entry with something to give back
+    /// stays while the window lives, like a removed title bar (`release`, `on_destroyed` and
+    /// shutdown drop it).
+    topmost_state: BTreeMap<WindowId, TopmostChange>,
     /// Rules added at runtime (`float-rule`, `workspace-rule`, …), evaluated after the
     /// configured rules. They survive configuration reloads but not restarts.
     runtime_rules: Vec<crate::rules::Rule>,
@@ -382,9 +427,12 @@ impl WindowManager {
             float_override: settings.general.float_override,
             remove_titlebars: true,
             titlebar_state: BTreeMap::new(),
+            topmost_state: BTreeMap::new(),
             park_snapshots: BTreeMap::new(),
             parked_maximized: BTreeSet::new(),
             managed_at: BTreeMap::new(),
+            managed_order: BTreeMap::new(),
+            next_managed: 1,
             maximized_in_guard: BTreeSet::new(),
             app_hidden: BTreeSet::new(),
             released_minimized: BTreeMap::new(),
@@ -396,6 +444,8 @@ impl WindowManager {
             sticky: Vec::new(),
             scratchpad: Vec::new(),
             scratchpad_visible: None,
+            scratchpad_focused: None,
+            scratchpad_monitor_missing: false,
             detached: Vec::new(),
             unmanaged: BTreeSet::new(),
             slow_start: BTreeMap::new(),
@@ -667,6 +717,11 @@ impl WindowManager {
                 out.push(Effect::SetTitlebar { window: *w, visible: true });
             }
         }
+        for (w, change) in &self.topmost_state {
+            if change.applied != change.original {
+                out.push(Effect::SetTopmost { window: *w, topmost: change.original });
+            }
+        }
         if !self.stackbars.is_empty() {
             self.stackbars.clear();
             out.push(Effect::Stackbars(Vec::new()));
@@ -676,6 +731,7 @@ impl WindowManager {
         self.alpha_state.clear();
         self.border_state.clear();
         self.titlebar_state.clear();
+        self.topmost_state.clear();
         out
     }
 
@@ -944,7 +1000,7 @@ impl WindowManager {
             Location::Scratchpad(i) => {
                 self.scratchpad.remove(i);
                 if self.scratchpad_visible == Some(w) {
-                    self.scratchpad_visible = None;
+                    self.set_scratchpad_visible(None);
                 }
             }
         }
@@ -1144,6 +1200,7 @@ impl WindowManager {
         self.parked_maximized.remove(&w);
         self.maximized_in_guard.remove(&w);
         self.managed_at.remove(&w);
+        self.managed_order.remove(&w);
         let parked = self.windows.remove(&w).is_some_and(|m| m.parked.is_some());
         if parked {
             self.prune_park_snapshots();
@@ -1164,6 +1221,10 @@ impl WindowManager {
         // `release` and `on_destroyed` drop the entry; shutdown restores what is left.
         if self.titlebar_state.get(&w) != Some(&true) {
             self.titlebar_state.remove(&w);
+        }
+        // Likewise a changed always-on-top state that is to be given back.
+        if self.topmost_state.get(&w).is_some_and(|c| c.applied == c.original) {
+            self.topmost_state.remove(&w);
         }
         self.pending.remove(&w);
         self.slow_start.remove(&w);
@@ -1202,6 +1263,9 @@ impl WindowManager {
         }
         if self.titlebar_state.get(&w) == Some(&true) {
             self.effects.push(Effect::SetTitlebar { window: w, visible: true });
+        }
+        if let Some(change) = self.topmost_state.remove(&w) {
+            self.give_back_topmost(w, change);
         }
         self.forget(w);
         self.titlebar_state.remove(&w);
@@ -1371,6 +1435,8 @@ impl WindowManager {
         );
         self.known_visible.insert(w, visible);
         self.managed_at.insert(w, self.now_ms);
+        self.managed_order.insert(w, self.next_managed);
+        self.next_managed += 1;
         self.place_new(&info, &outcome, floating);
         if (info.flags.maximized || info.flags.fullscreen) && visible {
             match self.locate(w) {
@@ -1386,19 +1452,25 @@ impl WindowManager {
         true
     }
 
-    /// Resolves the target monitor/workspace of a window from its rules.
-    fn rule_target(&self, info: &WindowInfo, outcome: &RuleOutcome) -> Option<(usize, usize)> {
-        use crate::rules::{MonitorRef, WorkspaceRef};
-        let monitor = match &outcome.monitor {
-            Some(MonitorRef::Index(i)) => Some(*i).filter(|i| *i < self.monitors.len()),
+    /// The index of the monitor a rule or a setting refers to (`monitor = 1`, `monitor = "left"`);
+    /// `None` when there is no such monitor.
+    pub(super) fn resolve_monitor(&self, monitor: &crate::rules::MonitorRef) -> Option<usize> {
+        use crate::rules::MonitorRef;
+        match monitor {
+            MonitorRef::Index(i) => Some(*i).filter(|i| *i < self.monitors.len()),
             // An exact alias wins over a substring of another monitor's name.
-            Some(MonitorRef::Name(n)) => self
+            MonitorRef::Name(n) => self
                 .monitors
                 .iter()
                 .position(|m| m.alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(n)))
                 .or_else(|| self.monitors.iter().position(|m| m.info.name.to_lowercase().contains(&n.to_lowercase()))),
-            None => None,
-        };
+        }
+    }
+
+    /// Resolves the target monitor/workspace of a window from its rules.
+    fn rule_target(&self, info: &WindowInfo, outcome: &RuleOutcome) -> Option<(usize, usize)> {
+        use crate::rules::WorkspaceRef;
+        let monitor = outcome.monitor.as_ref().and_then(|m| self.resolve_monitor(m));
         if outcome.monitor.is_some() && monitor.is_none() {
             tracing::warn!(window = %info.describe(), monitor = ?outcome.monitor, "rule references an unknown monitor");
         }
@@ -1791,10 +1863,22 @@ impl WindowManager {
     }
 
     fn apply_decorations(&mut self, visible: &BTreeSet<WindowId>) {
+        // First the always-on-top state: the estimate of the windows in front reads it.
+        for w in self.windows.keys().copied().collect::<Vec<_>>() {
+            self.apply_topmost(w);
+        }
         let focus = self.focused_window();
         let border = &self.settings.border;
         let transparency = &self.settings.transparency;
         let force = std::mem::take(&mut self.force_decorations);
+        let front_border =
+            transparency.enabled && transparency.front_border && border.implementation == BorderImplementation::System;
+        // Which windows lie in front of another one: only computed when a setting needs it.
+        let in_front = if transparency.enabled && (front_border || transparency.mode == TransparencyMode::Overlap) {
+            self.windows_in_front(visible)
+        } else {
+            BTreeSet::new()
+        };
         let ids: Vec<WindowId> = self.windows.keys().copied().collect();
         for w in ids {
             let Some(m) = self.windows.get(&w) else { continue };
@@ -1807,6 +1891,8 @@ impl WindowManager {
                 None
             } else if is_focused {
                 Some(self.border_kind(w))
+            } else if front_border && in_front.contains(&w) {
+                Some(BorderKind::Front)
             } else if border.implementation == BorderImplementation::System {
                 Some(BorderKind::Unfocused)
             } else {
@@ -1832,13 +1918,24 @@ impl WindowManager {
             }
 
             // Transparency.
-            let desired_alpha = (transparency.enabled
+            let transparent = transparency.enabled
                 && m.rule.transparency
                 && is_visible
                 && !is_focused
                 && m.minimized.is_none()
-                && !fullscreen)
-                .then_some(transparency.alpha);
+                && !fullscreen;
+            let desired_alpha = if transparent {
+                match transparency.mode {
+                    TransparencyMode::Uniform => Some(transparency.alpha),
+                    TransparencyMode::Overlap => (!in_front.contains(&w)).then_some(transparency.alpha),
+                    TransparencyMode::Floating if self.is_untiled(w) => {
+                        (transparency.floating_alpha < u8::MAX).then_some(transparency.floating_alpha)
+                    }
+                    TransparencyMode::Floating => Some(transparency.alpha),
+                }
+            } else {
+                None
+            };
             let current_alpha = self.alpha_state.get(&w).copied();
             if desired_alpha != current_alpha || (force && desired_alpha.is_some()) {
                 self.effects.push(Effect::SetAlpha { window: w, alpha: desired_alpha });
@@ -1848,6 +1945,171 @@ impl WindowManager {
                 };
             }
         }
+    }
+
+    /// Always on top (`always_on_top` rules and `scratchpad.always_on_top`), for visible and
+    /// hidden windows alike: sets the state the rule or the setting asks for when the window does
+    /// not have it, also after its application changed it back (at most [`TOPMOST_BURST_MAX`]
+    /// corrections within [`TOPMOST_BURST_MS`]), and gives the window its own state back when
+    /// nothing asks for one any more (the rules or the setting changed, or the window left the
+    /// scratchpad).
+    ///
+    /// `false` does not apply to owned windows (dialogs): Windows keeps an owned window above its
+    /// owner, and taking the state from an owned window takes it from its owner too. They follow
+    /// their owner.
+    ///
+    /// Tessera learns the state from the window's reports (when it gets the focus, changes its
+    /// title, its state or its visibility); a change in between is corrected with the next
+    /// report. The stored information takes the requested state at once, so that nothing asks
+    /// for it again before the next report (which also tells whether the request worked; reports
+    /// within [`TOPMOST_GUARD_MS`] of the request are not trusted, see `update_info`).
+    fn apply_topmost(&mut self, w: WindowId) {
+        let Some(m) = self.windows.get(&w) else { return };
+        let actual = m.info.flags.topmost;
+        // The window's rule wins over `scratchpad.always_on_top`.
+        let scratchpad = self.settings.scratchpad.always_on_top && self.in_scratchpad(w);
+        let wanted = m.rule.always_on_top.or(scratchpad.then_some(true));
+        let Some(want) = wanted.filter(|&on| on || !m.info.flags.owned) else {
+            if let Some(change) = self.topmost_state.remove(&w) {
+                self.give_back_topmost(w, change);
+            }
+            return;
+        };
+        if actual == want {
+            return;
+        }
+        let now = self.now_ms;
+        let change = self.topmost_state.entry(w).or_insert(TopmostChange {
+            original: actual,
+            applied: actual,
+            requested: now,
+            burst_start: now,
+            burst: 0,
+        });
+        if change.applied == want {
+            // Tessera set the state already and the window lost it again: a correction.
+            if now.saturating_sub(change.burst_start) >= TOPMOST_BURST_MS {
+                change.burst_start = now;
+                change.burst = 0;
+            }
+            if change.burst >= TOPMOST_BURST_MAX {
+                if change.burst == TOPMOST_BURST_MAX {
+                    change.burst += 1;
+                    let window = m.info.describe();
+                    tracing::debug!(%window, want, "the application keeps changing its always-on-top state; trying again later");
+                }
+                return;
+            }
+            change.burst += 1;
+        }
+        if change.applied == change.original {
+            // Nothing to give back so far (Tessera's last request, if any, restored the state):
+            // the state the window has now is its own, also if its application changed it since.
+            change.original = actual;
+        }
+        change.applied = want;
+        change.requested = now;
+        self.effects.push(Effect::SetTopmost { window: w, topmost: want });
+        if let Some(m) = self.windows.get_mut(&w) {
+            m.info.flags.topmost = want;
+        }
+    }
+
+    /// Shows `w` from the scratchpad, or hides the shown one (`None`). Whether the window had the
+    /// focus starts afresh (see `scratchpad_focused`).
+    pub(super) fn set_scratchpad_visible(&mut self, w: Option<WindowId>) {
+        self.scratchpad_visible = w;
+        self.scratchpad_focused = None;
+    }
+
+    /// The scratchpad window shown again by Windows (restored from the taskbar, back from another
+    /// virtual desktop) may have reported its focus before the restore or uncloak event: then it has
+    /// the focus since being shown. Not for windows Tessera shows itself, where the reported
+    /// foreground can be from before.
+    fn scratchpad_focus_from_foreground(&mut self) {
+        if let Some(v) = self.scratchpad_visible
+            && self.foreground.as_ref().is_some_and(|f| f.id == v)
+        {
+            self.scratchpad_focused = Some(v);
+        }
+    }
+
+    /// Whether a window is in the scratchpad: shown or hidden there, or minimized or on another
+    /// virtual desktop from there (it returns to the scratchpad).
+    fn in_scratchpad(&self, w: WindowId) -> bool {
+        let from_scratchpad = |f: &Option<MinimizedFrom>| matches!(f, Some(MinimizedFrom::Scratchpad { .. }));
+        self.scratchpad.contains(&w)
+            || self.windows.get(&w).is_some_and(|m| from_scratchpad(&m.minimized) || from_scratchpad(&m.parked))
+    }
+
+    /// Gives a window the always-on-top state it had before Tessera changed it (if Tessera's last
+    /// request changed it).
+    fn give_back_topmost(&mut self, w: WindowId, change: TopmostChange) {
+        if change.applied == change.original {
+            return;
+        }
+        self.effects.push(Effect::SetTopmost { window: w, topmost: change.original });
+        if let Some(m) = self.windows.get_mut(&w) {
+            m.info.flags.topmost = change.original;
+        }
+    }
+
+    /// Whether a window is placed outside the tiling layout: floating, sticky, in the scratchpad,
+    /// or on a workspace without tiling.
+    fn is_untiled(&self, w: WindowId) -> bool {
+        match self.locate(w) {
+            Some(Location::Tiled { monitor, workspace, .. }) => {
+                self.monitors.get(monitor).and_then(|m| m.workspaces.get(workspace)).is_some_and(|ws| !ws.tiling)
+            }
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// The visible windows that lie in front of (and overlap) another visible window.
+    ///
+    /// Tessera does not read the z-order, so it is estimated: always-on-top windows lie above all
+    /// others; Windows brings a window to the front when it gets the focus, so among the rest the
+    /// more recently focused window lies above; windows that never had the focus lie below, the
+    /// untiled ones above the tiled ones, and among them the one Tessera began to manage later
+    /// (Windows shows a new window on top). Windows of the same rank count as side by side.
+    fn windows_in_front(&self, visible: &BTreeSet<WindowId>) -> BTreeSet<WindowId> {
+        // Larger ranks lie above: always on top, focus recency, untiled, management order.
+        type Rank = (bool, usize, bool, u64);
+        let shown: Vec<(WindowId, Rect, Rank)> = visible
+            .iter()
+            .filter_map(|&w| {
+                let m = self.windows.get(&w)?;
+                if m.minimized.is_some() {
+                    return None;
+                }
+                // A natively maximized or fullscreen window covers its monitor, not the tile
+                // Tessera gave it; untiled windows are where they are (the last tile of a window
+                // sent to the scratchpad can still be listed as applied).
+                let untiled = self.is_untiled(w);
+                let rect = if m.info.flags.maximized || m.info.flags.fullscreen || untiled {
+                    Some(m.info.rect)
+                } else {
+                    self.window_rect(w)
+                };
+                let rect = rect.filter(|r| !r.is_empty())?;
+                // Larger ranks lie above: position in the focus history (most recent first), then
+                // for windows that never had the focus untiled before tiled, and later managed
+                // before earlier managed.
+                let recency = self.focus_history.iter().position(|x| *x == w).map_or(0, |i| FOCUS_HISTORY + 1 - i);
+                let managed = self.managed_order.get(&w).copied().unwrap_or(0);
+                Some((w, rect, (m.info.flags.topmost, recency, untiled, managed)))
+            })
+            .collect();
+        shown
+            .iter()
+            .filter(|(w, rect, rank)| {
+                shown
+                    .iter()
+                    .any(|(o, other, other_rank)| o != w && rank > other_rank && rect.intersection_area(other) > 0)
+            })
+            .map(|(w, ..)| *w)
+            .collect()
     }
 
     fn border_kind(&self, w: WindowId) -> BorderKind {

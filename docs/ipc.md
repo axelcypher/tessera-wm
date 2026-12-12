@@ -155,23 +155,30 @@ properties it would have to look at as well (see `[community_rules]` in
 `idle`, `checking`, `asking` (the tray's dialog is open), `downloading` (`downloaded` and
 `total` in bytes) or `installing` (the installer runs and closes Tessera). `available` is the
 newest release of the channel that is newer than `current`, `null` when there is none (or no
-check succeeded yet). `checks` counts the checks finished since Tessera started: after
+check succeeded yet). `build` is the build number of the running version (the fourth field of
+its file version, which tells test builds of one version apart), `null` for a local build;
+clients show `current (build N)`. `checks` counts the checks finished since Tessera started: after
 `check-for-update`, a client waits until it grows and `activity` is no longer `checking`, then
 reads `last_error` (a check that was already running when it asked finishes first). After
 `install-update` it waits until `installs` (requests carried out, also refused or cancelled
 ones) grows, or `activity` is `installing`, and reads `install_error`. `installable` is `false` for a copy that was not installed with the installer; `elevated` is
-`true` while Tessera runs elevated (it then refuses `install-update` from clients that are not):
+`true` while Tessera runs elevated (it then refuses `install-update` from clients that are not).
+`token` is `true` when the last check or download sent the token from the credential manager
+(`latinum/github/releases`; never the token itself), and `installer_asset` and `checksums_asset`
+are the API addresses the files are downloaded from:
 
 ```json
-{"status":"json","value":{"current":"0.2.0","enabled":true,"locked":false,"channel":"stable",
+{"status":"json","value":{"current":"0.2.0","build":57,"enabled":true,"locked":false,"channel":"stable",
  "interval_hours":6,"activity":"idle","available":{"version":"0.2.1","tag":"v0.2.1",
  "name":"Tessera 0.2.1","notes":"## Fixed\n…","page":"https://github.com/axelcypher/tessera-wm/releases/tag/v0.2.1",
  "published_at":"2026-11-20T10:00:00Z","prerelease":false,"installer":"Tessera-0.2.1-windows-x64.msi",
  "installer_url":"https://github.com/axelcypher/tessera-wm/releases/download/v0.2.1/Tessera-0.2.1-windows-x64.msi",
- "installer_size":17240064,"checksums_url":"https://github.com/axelcypher/tessera-wm/releases/download/v0.2.1/SHA256SUMS.txt"},
+ "installer_size":17240064,"checksums_url":"https://github.com/axelcypher/tessera-wm/releases/download/v0.2.1/SHA256SUMS.txt",
+ "installer_asset":"https://api.github.com/repos/axelcypher/tessera-wm/releases/assets/707715575",
+ "checksums_asset":"https://api.github.com/repos/axelcypher/tessera-wm/releases/assets/707715587"},
  "last_check":1763632800,"next_check":1763654400,"last_error":null,"install_error":null,
  "downloaded":0,"total":null,"installable":true,"elevated":false,"checks":1,"installs":0,
- "releases_page":"https://github.com/axelcypher/tessera-wm/releases"}}
+ "releases_page":"https://github.com/axelcypher/tessera-wm/releases","token":true}}
 ```
 
 `desktop-icons` describes the desktop icons (`[desktop_icons]` in
@@ -270,7 +277,7 @@ Every response has a `status`:
 | `state` | `state`: the complete window manager state (below) |
 | `text` | `text` |
 | `json` | `value` (any JSON) |
-| `pong` | `version` (of the answering process), `protocol` (currently `1`) |
+| `pong` | `version` (of the answering process, with the build number of a numbered build: `0.2.0 (build 57)`), `protocol` (currently `1`) |
 
 ## The state
 

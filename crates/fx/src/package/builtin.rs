@@ -139,6 +139,7 @@ mod tests {
         std::fs::write(dir.join("internal-trace-ps.hlsl"), crate::shader::TRACE_PS).unwrap();
         std::fs::write(dir.join("internal-trace-composite-ps.hlsl"), crate::shader::TRACE_COMPOSITE_PS).unwrap();
         std::fs::write(dir.join("internal-text-ps.hlsl"), crate::shader::TEXT_PS).unwrap();
+        std::fs::write(dir.join("internal-text-moved-ps.hlsl"), crate::shader::TEXT_MOVED_PS).unwrap();
     }
 
     #[test]

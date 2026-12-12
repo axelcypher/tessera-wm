@@ -97,7 +97,7 @@ impl Tray {
             normal: create_icon(icon_size, false),
             paused_icon: create_icon(icon_size, true),
             paused: false,
-            tooltip: format!("Tessera {}", env!("CARGO_PKG_VERSION")),
+            tooltip: format!("Tessera {}", tessera_common::display_version()),
             added: false,
             update: None,
             update_balloon: false,
@@ -182,7 +182,7 @@ impl Tray {
         // SAFETY: the menu is created, shown and destroyed here; strings outlive the calls.
         unsafe {
             let menu = CreatePopupMenu().ok()?;
-            let header = wide(&format!("Tessera {}", env!("CARGO_PKG_VERSION")));
+            let header = wide(&format!("Tessera {}", tessera_common::display_version()));
             let items: [(usize, &str); 7] = [
                 (PAUSE, "Pause tiling"),
                 (RELOAD, "Reload configuration"),
