@@ -50,6 +50,21 @@ pub(super) fn install_title_bar(cc: &eframe::CreationContext<'_>) -> Option<crat
     crate::platform::titlebar::TitleBar::install(win32.hwnd.get(), std::sync::Arc::new(move || ctx.request_repaint()))
 }
 
+/// Gives the window of `cc` the acrylic backdrop where Windows allows it
+/// ([`crate::platform::backdrop`]) and tells the theme whether the page is painted as a veil
+/// over it ([`theme::set_glass`]). Returns whether the window has glass.
+#[cfg(windows)]
+pub(super) fn install_glass(cc: &eframe::CreationContext<'_>) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let hwnd = cc.window_handle().ok().and_then(|h| match h.as_raw() {
+        RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
+        _ => None,
+    });
+    let glass = hwnd.is_some_and(crate::platform::backdrop::enable);
+    theme::set_glass(&cc.egui_ctx, glass);
+    glass
+}
+
 /// The parts of the title bar in physical pixels relative to the client area (egui's points
 /// times the scale of the monitor the window is on).
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -105,10 +120,10 @@ impl App {
         let mut rects = TitleBarRects { height: ui.max_rect().height(), ..TitleBarRects::default() };
         let full = ui.max_rect();
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::GAP_XS;
-            ui.add_space(theme::EDGE);
+            ui.spacing_mut().item_spacing.x = theme::GAP_XL;
+            ui.add_space(theme::EDGE - theme::GAP_XL);
             self.app_icon(ui);
-            ui.add_space(theme::GAP_XL);
+            ui.add_space(theme::GAP_XS);
             let current = self.page.area();
             for area in Area::ALL {
                 let marker = self.area_marker(area);
@@ -148,9 +163,9 @@ impl App {
                 rects.interactive.push(search);
             });
         });
-        // A faint line below the title bar.
+        // A fine line below the title bar.
         let p = theme::palette();
-        ui.painter().hline(full.x_range(), full.bottom() - 0.5, egui::Stroke::new(1.0_f32, p.border));
+        ui.painter().hline(full.x_range(), full.bottom() - 0.5, egui::Stroke::new(1.0_f32, p.border_fine));
         rects
     }
 
@@ -159,11 +174,11 @@ impl App {
         // The white lines in physical pixels (sharp at the scale of the first frame), tinted
         // with the text colour of the theme.
         let texture = self.icon_texture.get_or_insert_with(|| {
-            let size = (18.0 * ui.ctx().pixels_per_point()).round().max(18.0) as usize;
+            let size = (theme::APP_ICON_SIZE * ui.ctx().pixels_per_point()).round().max(theme::APP_ICON_SIZE) as usize;
             let image = egui::ColorImage::from_rgba_unmultiplied([size, size], &crate::icon::lines_rgba(size));
             ui.ctx().load_texture("app-icon", image, egui::TextureOptions::LINEAR)
         });
-        let size = vec2(18.0, 18.0);
+        let size = vec2(theme::APP_ICON_SIZE, theme::APP_ICON_SIZE);
         ui.add(egui::Image::new((texture.id(), size)).tint(theme::palette().text).sense(Sense::hover()));
     }
 
@@ -230,17 +245,17 @@ impl App {
                 (p.weak, s::STATUS_CHECKING.to_owned(), s::DAEMON_UNKNOWN.to_owned())
             }
         };
-        let font = egui::FontId::proportional(theme::SMALL_SIZE + 0.5);
+        let font = egui::FontId::proportional(theme::BODY_SIZE);
         let galley = ui.painter().layout_no_wrap(text, font, p.text);
-        let size = vec2(galley.size().x + 30.0, 26.0);
+        let size = vec2(galley.size().x + 30.0, theme::INPUT_HEIGHT);
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         if ui.is_rect_visible(rect) {
+            // A button without a fill (Latinum Glas: `btn g`), white at 12 % under the pointer.
             let painter = ui.painter();
             let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
             if resp.hovered() || open {
                 painter.rect_filled(rect, theme::RADIUS, p.surface_hover);
             }
-            painter.rect_stroke(rect, theme::RADIUS, egui::Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
             painter.circle_filled(pos2(rect.left() + 12.0, rect.center().y), 4.0, dot);
             painter.galley(pos2(rect.left() + 22.0, rect.center().y - galley.size().y / 2.0), galley, p.text);
         }
@@ -299,7 +314,7 @@ impl App {
             });
         });
         let p = theme::palette();
-        ui.painter().hline(full.x_range(), full.bottom() - 0.5, egui::Stroke::new(1.0_f32, p.border));
+        ui.painter().hline(full.x_range(), full.bottom() - 0.5, egui::Stroke::new(1.0_f32, p.border_fine));
     }
 
     /// Save, Discard, the unsaved changes, Undo and Redo (from the right).
@@ -392,8 +407,10 @@ impl App {
     }
 }
 
-/// A tab of the title bar: the open area on a slightly lighter background, the others in
-/// secondary text; a dot in the colour of the worst finding of the area.
+/// A tab of the title bar (Latinum Glas): the open area semibold in normal text, underlined in
+/// the accent colour over the whole height of the bar; the others in secondary text, underlined
+/// in the strong line colour under the pointer; a dot in the colour of the worst finding of the
+/// area.
 fn area_tab(ui: &mut Ui, text: &str, open: bool, marker: Option<Color32>) -> egui::Response {
     let p = theme::palette();
     let font = egui::FontId::new(
@@ -401,19 +418,24 @@ fn area_tab(ui: &mut Ui, text: &str, open: bool, marker: Option<Color32>) -> egu
         if open { theme::title_family(ui) } else { egui::FontFamily::Proportional },
     );
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, p.text);
-    let size = vec2(galley.size().x + 24.0, 28.0);
+    let marker_width = if marker.is_some() { 8.0 } else { 0.0 };
+    let size = vec2(galley.size().x + 4.0 + marker_width, ui.max_rect().height());
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, enabled, open, text));
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        if open || resp.hovered() {
-            painter.rect_filled(rect, theme::RADIUS, p.surface_hover);
-        }
         let color = if open || resp.hovered() { p.text } else { p.weak };
-        painter.galley(rect.center() - galley.size() / 2.0, galley, color);
+        let text_pos = pos2(rect.left() + 2.0, rect.center().y - galley.size().y / 2.0);
+        let text_right = text_pos.x + galley.size().x;
+        painter.galley(text_pos, galley, color);
         if let Some(c) = marker {
-            painter.circle_filled(pos2(rect.right() - 7.0, rect.top() + 7.0), 3.0, c);
+            painter.circle_filled(pos2(text_right + 5.0, rect.center().y - 5.0), 3.0, c);
+        }
+        let underline = if open { Some(p.accent_fg) } else { resp.hovered().then_some(p.border_strong) };
+        if let Some(c) = underline {
+            let y = rect.bottom() - theme::TAB_UNDERLINE / 2.0;
+            painter.hline(rect.x_range(), y, egui::Stroke::new(theme::TAB_UNDERLINE, c));
         }
         if resp.has_focus() {
             let stroke = egui::Stroke::new(theme::FOCUS_WIDTH, p.accent_fg);
@@ -427,7 +449,10 @@ fn area_tab(ui: &mut Ui, text: &str, open: bool, marker: Option<Color32>) -> egu
 /// others in secondary text. `count` is the number of findings of the page in their colour.
 fn page_tab(ui: &mut Ui, text: &str, open: bool, count: Option<(usize, Color32)>, mark: bool) -> egui::Response {
     let p = theme::palette();
-    let font = egui::FontId::proportional(theme::BODY_SIZE);
+    let font = egui::FontId::new(
+        theme::BODY_SIZE,
+        if open { theme::title_family(ui) } else { egui::FontFamily::Proportional },
+    );
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), p.text);
     let badge = count.map(|(n, c)| {
         ui.painter().layout_no_wrap(n.to_string(), egui::FontId::proportional(theme::BADGE_SIZE), theme::text_on(c))
@@ -459,11 +484,11 @@ fn page_tab(ui: &mut Ui, text: &str, open: bool, count: Option<(usize, Color32)>
         }
         if open {
             let y = rect.bottom() - theme::TAB_UNDERLINE / 2.0 - 0.5;
-            let x_range = egui::Rangef::new(rect.left() + 6.0, rect.right() - 6.0);
+            let x_range = egui::Rangef::new(rect.left() + 10.0, rect.right() - 10.0);
             painter.hline(x_range, y, egui::Stroke::new(theme::TAB_UNDERLINE, p.accent_fg));
         } else if resp.hovered() {
             let y = rect.bottom() - theme::TAB_UNDERLINE / 2.0 - 0.5;
-            let x_range = egui::Rangef::new(rect.left() + 6.0, rect.right() - 6.0);
+            let x_range = egui::Rangef::new(rect.left() + 10.0, rect.right() - 10.0);
             painter.hline(x_range, y, egui::Stroke::new(theme::TAB_UNDERLINE, p.border_strong));
         }
         if resp.has_focus() {
@@ -499,11 +524,17 @@ fn window_button(ui: &mut Ui, button: WindowButton, frame: FrameState) -> egui::
             (true, true, false) => CLOSE_HOVER,
             (true, _, true) => CLOSE_PRESSED,
             (false, true, false) => p.surface_hover,
-            (false, _, true) => p.border_strong,
+            (false, _, true) => p.pressed,
             _ => Color32::TRANSPARENT,
         };
         painter.rect_filled(rect, 0, fill);
-        let fg = if close && (hovered || pressed) { Color32::WHITE } else { p.text };
+        let fg = if close && (hovered || pressed) {
+            Color32::WHITE
+        } else if hovered || pressed {
+            p.text
+        } else {
+            p.weak
+        };
         let stroke = egui::Stroke::new(1.0_f32, fg);
         let c = rect.center();
         let h = 5.0;
@@ -512,10 +543,18 @@ fn window_button(ui: &mut Ui, button: WindowButton, frame: FrameState) -> egui::
                 painter.hline((c.x - h)..=(c.x + h), c.y, stroke);
             }
             WindowButton::Maximize if frame.maximized => {
+                // The back window only where the front one does not cover it (no fill: the bar
+                // may be translucent).
                 let back = egui::Rect::from_min_max(pos2(c.x - h + 2.0, c.y - h), pos2(c.x + h, c.y + h - 2.0));
                 let front = egui::Rect::from_min_max(pos2(c.x - h, c.y - h + 2.0), pos2(c.x + h - 2.0, c.y + h));
-                painter.rect_stroke(back, 1, stroke, egui::StrokeKind::Middle);
-                painter.rect_filled(front, 1, if fill == Color32::TRANSPARENT { p.bg } else { fill });
+                let visible = vec![
+                    pos2(back.left(), front.top()),
+                    back.left_top(),
+                    back.right_top(),
+                    back.right_bottom(),
+                    pos2(front.right(), back.bottom()),
+                ];
+                painter.add(egui::epaint::PathShape::line(visible, stroke));
                 painter.rect_stroke(front, 1, stroke, egui::StrokeKind::Middle);
             }
             WindowButton::Maximize => {
@@ -594,7 +633,7 @@ mod tests {
         let mut rects = TitleBarRects::default();
         let out = ctx.run(input, |c| {
             theme::follow(c);
-            let bar = egui::Frame::new().fill(theme::palette().bg);
+            let bar = egui::Frame::new().fill(theme::page_fill());
             rects = egui::TopBottomPanel::top("title-bar")
                 .frame(bar)
                 .exact_height(theme::TITLE_BAR_HEIGHT)
