@@ -104,7 +104,7 @@ fn encode_ico() -> Vec<u8> {
     let images: Vec<Vec<u8>> = ICO_SIZES
         .iter()
         .map(|&size| {
-            let pixels = rgba(size, Look::Tile);
+            let pixels = rgba(size, Look::Lines);
             if size >= 256 { encode_png(size, &pixels) } else { dib(size, &pixels) }
         })
         .collect();
@@ -165,7 +165,7 @@ fn the_ico_file_shows_the_symbol() {
     assert_eq!(sizes, ICO_SIZES, "packaging/tessera.ico has other sizes: {STALE}");
     for (size, pixels) in &images {
         assert!(
-            same_pixels(pixels, &rgba(*size, Look::Tile)),
+            same_pixels(pixels, &rgba(*size, Look::Lines)),
             "{size} px in packaging/tessera.ico is outdated: {STALE}"
         );
     }
@@ -178,10 +178,10 @@ fn the_stream_deck_plugin_icons_show_the_symbol() {
     for (name, size) in PLUGIN_PNGS {
         let path = plugin_path(name);
         if blessing() {
-            std::fs::write(&path, encode_png(size, &rgba(size, Look::Tile))).unwrap();
+            std::fs::write(&path, encode_png(size, &rgba(size, Look::Lines))).unwrap();
         }
         let (side, pixels) = decode_png(&std::fs::read(&path).unwrap());
         assert_eq!(side, size, "{name}");
-        assert!(same_pixels(&pixels, &rgba(size, Look::Tile)), "{name} is outdated: {STALE}");
+        assert!(same_pixels(&pixels, &rgba(size, Look::Lines)), "{name} is outdated: {STALE}");
     }
 }

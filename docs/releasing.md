@@ -107,7 +107,8 @@ the notice of the test build without an objection.
 1. Pull request `release/vX.Y.Z` → `dev`: set the version in `Cargo.toml`
    (`[workspace.package] version`, e.g. `0.7.0` or `0.7.0-rc.1`), run `cargo check --workspace`
    so that `Cargo.lock` follows, and turn the *Unreleased* section of `CHANGELOG.md` into the
-   section `## [X.Y.Z] — <date>`. Review with a grade, CI green, merge.
+   section `## [X.Y.Z] - YYYY-MM-DD` ([below](#release-notes)). Review with a grade, CI green,
+   merge.
 2. Pull request `dev` → `main` titled "Release X.Y.Z": once CI including the release check is
    green, merge it as a merge commit.
 3. The push to `main` runs `.github/workflows/release.yml`, which builds, tags and publishes
@@ -122,9 +123,10 @@ that the version is greater than every tag and has its changelog section, runs t
 the programs with the build number, checks their version resources, generates
 `THIRD-PARTY-NOTICES.html`, packs the zip, the MSI and the Stream Deck plugin and writes
 `SHA256SUMS.txt`
-(`.github/workflows/package.yml`), then sets the annotated tag `v<version>` on the pushed commit
-and publishes a GitHub release (a prerelease when the version has a suffix such as `-rc.1`)
-with notes generated from the merged pull requests. For a public repository it also attests the
+(`.github/workflows/package.yml`), then sets the tag `v<version>` on the pushed commit and
+publishes a GitHub release (a prerelease when the version has a suffix such as `-rc.1`) whose text
+is the section `## [<version>]` of `CHANGELOG.md` ([below](#release-notes)). For a public
+repository it also attests the
 build provenance of the zip, the MSI and the plugin ([below](#build-provenance)). A tag set with the
 workflow's `GITHUB_TOKEN` starts no further workflow, so this run publishes by itself.
 
@@ -147,6 +149,26 @@ Two manual ways remain:
 
 Runs that may publish wait for each other (one concurrency group), so a version is published
 once even when the push to `main` and a tag pushed by hand meet.
+
+### Release notes
+
+The text of a GitHub release is always the section `## [X.Y.Z]` of `CHANGELOG.md`, the same in
+every Latinum app; GitHub's generated lists of pull requests are not used. The changelog follows
+[Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), in English: `## [Unreleased]` at
+the top, each release as `## [X.Y.Z] - YYYY-MM-DD` (a plain hyphen), below it only the
+subsections `### Added`, `### Changed`, `### Deprecated`, `### Removed`, `### Fixed` and
+`### Security` in this order (empty ones left out), with `- ` bullets. Configuration changes are
+bullets starting with `**Configuration:**`, first in their subsection; they name keys that were
+added, renamed or removed, changed defaults, and what happens when going back to the previous
+version ([installation.md](installation.md#configuration-across-versions)). Tessera's updater
+shows this text in its dialog.
+
+The release job publishes with the shared step `github-release` of `axelcypher/ci-workflows`
+(`.github/actions/github-release@v1`): it takes the section, fails before publishing anything
+if the section is missing or empty, sets the tag on the built commit (a tag pushed by hand must
+name it), marks a version with a suffix as a prerelease, and a second run only adds missing
+files. To see the text of a release before it is made, run `release.sh notes X.Y.Z CHANGELOG.md`
+from that step's folder in a checkout of `ci-workflows`.
 
 Tessera's updater (`[update]`, see [configuration.md](configuration.md#update)) reads the
 private repository with a token with read access from the user's credential manager

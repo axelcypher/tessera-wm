@@ -345,8 +345,9 @@ pub(crate) const TITLE_BAR_HEIGHT: f32 = 36.0;
 pub(crate) const TAB_ROW_HEIGHT: f32 = 30.0;
 /// A window button of the title bar (minimize, maximize, close): 44 × 36 px.
 pub(crate) const WINDOW_BUTTON_WIDTH: f32 = 44.0;
-/// The application icon at the left of the title bar.
-pub(crate) const APP_ICON_SIZE: f32 = 16.0;
+/// The application icon at the left of the title bar; the symbol keeps a margin of 1 px inside
+/// it (`tessera_common::symbol::margin`), so its lines are 16 px like a system title bar icon.
+pub(crate) const APP_ICON_SIZE: f32 = 18.0;
 /// The width of the search field of the title bar.
 pub(crate) const SEARCH_WIDTH: f32 = 280.0;
 /// The underline of the open page tab.
