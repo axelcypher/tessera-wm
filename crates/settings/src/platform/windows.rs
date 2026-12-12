@@ -573,3 +573,34 @@ pub(super) fn activate_window(title: &str, exe: &str) -> bool {
     }
     true
 }
+
+/// The build number of Windows (`CurrentBuildNumber` in the registry; `GetVersionEx` reports
+/// the version the program is manifested for).
+pub(super) fn windows_build() -> Option<u32> {
+    reg_string(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", Some("CurrentBuildNumber"))?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Gives the window `hwnd` the acrylic system backdrop (`DWMWA_SYSTEMBACKDROP_TYPE` =
+/// `DWMSBT_TRANSIENTWINDOW`) and extends the frame over the whole client area, so that the
+/// backdrop shows wherever egui paints translucent pixels. The error of the first call that
+/// fails.
+pub(super) fn apply_acrylic(hwnd: isize) -> Result<(), String> {
+    use windows::Win32::Graphics::Dwm::{
+        DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    };
+    use windows::Win32::UI::Controls::MARGINS;
+    let window = HWND(hwnd as *mut core::ffi::c_void);
+    let kind = DWMSBT_TRANSIENTWINDOW;
+    let size = u32::try_from(std::mem::size_of_val(&kind)).map_err(|e| e.to_string())?;
+    // SAFETY: `window` is the live window of this process (eframe's), `kind` is a
+    // DWM_SYSTEMBACKDROP_TYPE that outlives the call and `size` is its size.
+    unsafe { DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, (&raw const kind).cast(), size) }
+        .map_err(|e| format!("DwmSetWindowAttribute: {e}"))?;
+    let margins = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+    // SAFETY: as above; `margins` outlives the call.
+    unsafe { DwmExtendFrameIntoClientArea(window, &raw const margins) }
+        .map_err(|e| format!("DwmExtendFrameIntoClientArea: {e}"))
+}

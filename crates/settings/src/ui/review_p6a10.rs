@@ -159,19 +159,20 @@ fn style_of(th: Theme) -> egui::Style {
     theme::styled(egui::Style { visuals, ..egui::Style::default() }, th)
 }
 
-/// The dark theme is the monochrome scheme the client chose (14.11.2026), with the unset grey
-/// lifted from `#666666` (2.9:1) to `#8b8b8b`, which meets 4.5:1 on a tile under the pointer
-/// (the recommended `#8a8a8a` has 4.497:1 there).
+/// The dark theme is the monochrome scheme the client chose (14.11.2026), since 12.12.2026 as
+/// Latinum Glas: white steps over `#161616`. The unset grey is lifted from the design system's
+/// `#8b8b8b` (4.27:1 on a field, white at 8 %) to `#9a9a9a`, which meets 4.5:1 on a tile under
+/// the pointer (white at 12 %).
 #[test]
 fn the_dark_theme_is_the_chosen_monochrome_scheme() {
     let hex = |hex: u32| Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
     let d = theme::DARK;
     assert_eq!(d.bg, hex(0x161616));
-    assert_eq!((d.surface, d.border), (hex(0x1d1d1d), hex(0x2a2a2a)));
-    assert_eq!((d.surface_hover, d.border_strong), (hex(0x242424), hex(0x333333)));
-    assert_eq!((d.accent, d.accent_fg), (hex(0xe6e6e6), hex(0xe6e6e6)));
-    assert_eq!((d.text, d.weak, d.unset, d.link), (hex(0xededed), hex(0x9a9a9a), hex(0x8b8b8b), hex(0xd4d4d4)));
-    assert!(contrast(hex(0x666666), d.surface) < 4.5, "the first unset grey has too little contrast");
+    assert_eq!((theme::opaque(d.surface), theme::opaque(d.border)), (hex(0x1f1f1f), hex(0x2e2e2e)));
+    assert_eq!(theme::opaque(d.surface_hover), hex(0x323232));
+    assert_eq!((d.accent, d.accent_fg), (hex(0xf2f2f2), hex(0xf2f2f2)));
+    assert_eq!((d.text, d.weak, d.unset, d.link), (hex(0xf2f2f2), hex(0xa6a6a6), hex(0x9a9a9a), hex(0xffffff)));
+    assert!(contrast(hex(0x8b8b8b), theme::DARK_FORM.fill) < 4.5, "Text.Schwach has too little contrast on a field");
     assert!(contrast(d.unset, d.surface_hover) >= 4.5);
     assert!(contrast(d.on_accent, d.primary) >= 4.5, "the text of Save");
 }
@@ -288,7 +289,7 @@ fn draw_page(page: impl Fn(&mut egui::Ui, &mut Ctx<'_>), file: &str, state: &mut
     if windows {
         theme::install_fonts(&ctx, &theme::windows_font_dir());
     }
-    let border = theme::of(Theme::Dark).border;
+    let border = theme::of(Theme::Dark).border_fine;
     let mut drawn = Drawn { lines: Vec::new(), titles: Vec::new(), texts: Vec::new(), boxes: Vec::new() };
     for _ in 0..3 {
         let input = egui::RawInput {
@@ -357,8 +358,8 @@ const DENSE: &str = "[[monitors]]\nname = \"left\"\n\
     [[rgb.devices]]\nname = \"strip\"\nbackend = \"wled\"\nhost = \"10.0.0.2\"\n";
 
 /// P6v10-N2: the density of real pages, measured between the lines of successive rows of a grid
-/// (no title between them), with egui's and with the Windows fonts: a row is 32 px (30–32.5 for
-/// a row of check boxes or labels), a row with a help line at most 48 px. Rows whose editor has
+/// (no title between them), with egui's and with the Windows fonts: a row is 40 px (a settings
+/// row of Latinum Glas), a row with a help line at most 56 px. Rows whose editor has
 /// more than one line of widgets (a list of monitors, a list of values) are higher by those
 /// lines and are left out: they have more than one input row inside (printed).
 #[test]
@@ -419,13 +420,13 @@ fn rows_of_real_pages_are_compact() {
                     .fold(bottom, |a, b| a.min(*b));
                 let lead = (first - top - theme::ROW_GAP / 2.0).max(0.0);
                 let gap = bottom - top - lead;
-                if rows.len() > 1 && gap > 48.5 {
+                if rows.len() > 1 && gap > 56.5 {
                     eprintln!("{name}: a row of {} lines, {gap:.0} px: {inside:?}", rows.len());
                     continue;
                 }
                 measured += 1;
                 heights.push((help, gap.round() as i32));
-                let most = if help { 48.5 } else { 32.5 };
+                let most = if help { 56.5 } else { 40.5 };
                 if gap > most {
                     too_high.push(format!("{name} (help: {help}): {gap:.1} px {inside:?}"));
                 }

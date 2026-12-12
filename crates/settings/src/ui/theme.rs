@@ -2,11 +2,18 @@
 //! font, corner radii, spacing and the form elements (text fields, combo boxes, buttons,
 //! check boxes, switches).
 //!
-//! The colours are the monochrome scheme the client chose (14.11.2026): a near-black page,
-//! cards and tiles one step lighter with a faint edge, white as the only accent (the outline of
-//! a selected tile, a switch that is on, the underline of the open tab, the fill of **Save**),
-//! and muted status colours. The light theme mirrors it (white cards on a light grey page, black
-//! as the accent). `docs/settings.md` lists every colour.
+//! The dark theme is the design system "Latinum Glas" (released by the client, tokens of
+//! 12.12.2026, `docs/settings.md`): the window is a veil of `#161616` at 72 % over the blurred
+//! desktop (Windows 11 acrylic, [`crate::platform::backdrop`]), or opaque `#161616` without
+//! glass; everything else lies on it as a step of white: 4 % for cards and tiles, 8 % for
+//! buttons and fields, 12 % under the pointer and for selected entries, 16 % while pressed;
+//! lines in white at 10 % (edges), 8 % (separators), 14 % (edges of fields) and 35 % (the outline
+//! of a switch that is off and of a check box). Menus, the lists of combo boxes, tooltips and
+//! dialogs are `#0C0C0C` at 95 %. White is the only accent (the outline of a selected tile, a
+//! switch that is on, the underline of the open tab, the fill of **Save**); there is no accent
+//! colour to choose. The status colours are muted. The light theme mirrors it opaque (white
+//! cards on a light grey page, black as the accent) with the same sizes: glass only in the dark
+//! theme, because a light veil over a dark desktop would lose its contrast.
 //!
 //! Text has four levels that look different at a glance: normal text ([`Palette::text`]),
 //! secondary text for help and descriptions ([`Palette::weak`]), values that are not set and
@@ -16,14 +23,17 @@
 //! Every text colour has a contrast of at least 4.5:1 (WCAG 2, level AA) against the backgrounds
 //! it is drawn on (the page, a card, a text field, a combo box or button, a tile under the
 //! pointer), and the text of a disabled widget at least 3:1 (the test
-//! `text_has_enough_contrast_in_both_themes`).
+//! `text_has_enough_contrast_in_both_themes`). Translucent backgrounds count as their opaque
+//! equivalent, mixed over `#161616` ([`opaque`]); the veil over a bright desktop is darker than
+//! that only where the blur lets it through, which the 72 % keep small.
 //!
 //! Combo boxes, text fields ([`super::widgets::field`]), drag values, sliders, buttons and
 //! check boxes have the same height ([`INPUT_HEIGHT`]).
 //!
 //! The colours depend on the theme, so they are read through [`palette`], which follows the
 //! theme of the frame being drawn ([`follow`], called at the start of every frame; egui draws on
-//! one thread).
+//! one thread). The page is painted with [`page_fill`]: the veil while the window has glass
+//! ([`set_glass`]) and the dark theme is shown, else opaque.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -37,17 +47,30 @@ use eframe::egui::{
 /// The colours of one theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Palette {
-    /// The page, the title bar and the tab rows.
+    /// The window without glass: the page, the title bar and the tab rows (Hintergrund.Fenster).
     pub bg: Color32,
-    /// Cards and tiles: groups of fields, list entries, the tiles of a page.
+    /// The window with glass (Hintergrund.Schleier); the light theme has no glass ([`Self::bg`]).
+    pub veil: Color32,
+    /// Cards and tiles: groups of fields, list entries, the tiles of a page (Hintergrund.Flaeche).
     pub surface: Color32,
-    /// A tile, tab or list entry under the pointer.
+    /// Raised parts on a card: the square of a tile's icon (Hintergrund.Erhoeht).
+    pub raised: Color32,
+    /// A tile, tab, window button or list entry under the pointer (Hintergrund.Schwebe).
     pub surface_hover: Color32,
-    /// Lines: the edges of cards and tiles, separators.
+    /// A window button while it is pressed (Hintergrund.Gedrueckt).
+    pub pressed: Color32,
+    /// Lines: the edges of tiles, menus, dialogs and the window (Rand).
     pub border: Color32,
-    /// Stronger lines: the edge of a tile under the pointer, the line below the tab rows.
+    /// Fine lines: the edges of cards, the lines between rows and below the title bar
+    /// (Rand.Fein).
+    pub border_fine: Color32,
+    /// Strong lines: the outline of a switch that is off, of an empty check box or radio button,
+    /// the underline of a tab under the pointer (Rand.Stark).
     pub border_strong: Color32,
-    /// The background of selected entries (a selected app, a selected widget, a chosen tile).
+    /// The background of selected entries (a selected app, a selected widget, a chosen tile, the
+    /// chosen entry of a list). Like the active entry of a menu (12 %): the 16 % of the design
+    /// system belong to a navigation the settings do not have, and would leave the grey of unset
+    /// values below 4.5:1.
     pub selected: Color32,
     /// The accent as a fill: a ticked check box, a switch that is on.
     pub accent: Color32,
@@ -56,19 +79,21 @@ pub(crate) struct Palette {
     pub accent_fg: Color32,
     /// The fill of the primary button (**Save**).
     pub primary: Color32,
-    /// The fill of the primary button under the pointer.
+    /// The fill of the primary button under the pointer (Akzent.Dunkel).
     pub primary_hover: Color32,
-    /// Text and marks on [`Self::accent`] and [`Self::primary`].
+    /// Text and marks on [`Self::accent`] and [`Self::primary`] (Text.AufAkzent).
     pub on_accent: Color32,
     /// Normal text (titles, labels, values).
     pub text: Color32,
     /// The text of buttons and combo boxes.
     pub widget_text: Color32,
-    /// Secondary text: help lines, descriptions, the summaries on tiles, tabs that are not open.
+    /// Secondary text: help lines, descriptions, the summaries on tiles, tabs that are not open
+    /// (Text.Gedimmt).
     pub weak: Color32,
     /// Values that are not set and the placeholders of text fields, drawn in italics so that
-    /// they differ from the secondary text. The client chose `#8a8a8a`; that has 4.497:1 on a
-    /// tile under the pointer, so the dark theme uses `#8b8b8b` (4.56:1).
+    /// they differ from the secondary text. The design system's Text.Schwach `#8b8b8b` has only
+    /// 4.27:1 on a field (white at 8 %) and 3.8:1 under the pointer, so the dark theme uses
+    /// `#9a9a9a` (4.56:1 on white at 12 %).
     pub unset: Color32,
     /// Errors.
     pub error: Color32,
@@ -78,45 +103,64 @@ pub(crate) struct Palette {
     pub ok: Color32,
     /// Information.
     pub info: Color32,
-    /// Links (underlined, with an arrow).
+    /// Links (underlined, with an arrow; Akzent.Hell).
     pub link: Color32,
     /// The shadow of dialogs and menus.
     pub shadow: Color32,
+    /// Menus, the lists of combo boxes, tooltips, notices and dialogs (Hintergrund.Menue,
+    /// Hintergrund.Dialog).
+    pub menu: Color32,
 }
 
-/// The dark theme: the monochrome scheme.
+/// White with the opacity `alpha` (of 255), premultiplied as egui keeps colours.
+const fn white(alpha: u8) -> Color32 {
+    Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
+}
+
+/// The dark theme: Latinum Glas.
 pub(crate) const DARK: Palette = Palette {
     bg: Color32::from_rgb(0x16, 0x16, 0x16),
-    surface: Color32::from_rgb(0x1d, 0x1d, 0x1d),
-    surface_hover: Color32::from_rgb(0x24, 0x24, 0x24),
-    border: Color32::from_rgb(0x2a, 0x2a, 0x2a),
-    border_strong: Color32::from_rgb(0x33, 0x33, 0x33),
-    selected: Color32::from_rgb(0x24, 0x24, 0x24),
+    // `#B8161616`: 0x16 × 0xB8 / 0xFF = 16 (premultiplied).
+    veil: Color32::from_rgba_premultiplied(0x10, 0x10, 0x10, 0xb8),
+    surface: white(0x0a),
+    raised: white(0x14),
+    surface_hover: white(0x1f),
+    pressed: white(0x29),
+    border: white(0x1a),
+    border_fine: white(0x14),
+    border_strong: white(0x59),
+    selected: white(0x1f),
     accent: ACCENT,
     accent_fg: ACCENT,
     primary: ACCENT,
-    primary_hover: Color32::from_rgb(0xf5, 0xf5, 0xf5),
+    primary_hover: Color32::from_rgb(0xd9, 0xd9, 0xd9),
     on_accent: Color32::from_rgb(0x16, 0x16, 0x16),
-    text: Color32::from_rgb(0xed, 0xed, 0xed),
-    widget_text: Color32::from_rgb(0xed, 0xed, 0xed),
-    weak: Color32::from_rgb(0x9a, 0x9a, 0x9a),
-    unset: Color32::from_rgb(0x8b, 0x8b, 0x8b),
+    text: Color32::from_rgb(0xf2, 0xf2, 0xf2),
+    widget_text: Color32::from_rgb(0xf2, 0xf2, 0xf2),
+    weak: Color32::from_rgb(0xa6, 0xa6, 0xa6),
+    unset: Color32::from_rgb(0x9a, 0x9a, 0x9a),
     error: Color32::from_rgb(0xe0, 0x7a, 0x7a),
     warning: Color32::from_rgb(0xd6, 0xb2, 0x5e),
     ok: Color32::from_rgb(0x7f, 0xbf, 0x8f),
     info: Color32::from_rgb(0x8f, 0xa8, 0xc8),
-    link: Color32::from_rgb(0xd4, 0xd4, 0xd4),
-    shadow: Color32::from_black_alpha(140),
+    link: Color32::WHITE,
+    shadow: Color32::from_black_alpha(115),
+    // `#F20C0C0C`: 0x0C × 0xF2 / 0xFF = 11 (premultiplied).
+    menu: Color32::from_rgba_premultiplied(0x0b, 0x0b, 0x0b, 0xf2),
 };
 
-/// The light theme: the monochrome scheme mirrored (white cards on a light grey page, black as
+/// The light theme: the scheme mirrored and opaque (white cards on a light grey page, black as
 /// the accent).
 pub(crate) const LIGHT: Palette = Palette {
     bg: Color32::from_rgb(0xf5, 0xf5, 0xf5),
+    veil: Color32::from_rgb(0xf5, 0xf5, 0xf5),
     surface: Color32::WHITE,
+    raised: Color32::from_rgb(0xf0, 0xf0, 0xf0),
     surface_hover: Color32::from_rgb(0xee, 0xee, 0xee),
+    pressed: Color32::from_rgb(0xe3, 0xe3, 0xe3),
     border: Color32::from_rgb(0xe3, 0xe3, 0xe3),
-    border_strong: Color32::from_rgb(0xcc, 0xcc, 0xcc),
+    border_fine: Color32::from_rgb(0xe8, 0xe8, 0xe8),
+    border_strong: Color32::from_rgb(0x8a, 0x8a, 0x8a),
     selected: Color32::from_rgb(0xee, 0xee, 0xee),
     accent: Color32::from_rgb(0x1f, 0x1f, 0x1f),
     accent_fg: Color32::from_rgb(0x1f, 0x1f, 0x1f),
@@ -131,12 +175,13 @@ pub(crate) const LIGHT: Palette = Palette {
     warning: Color32::from_rgb(0x85, 0x60, 0x0e),
     ok: Color32::from_rgb(0x2e, 0x74, 0x42),
     info: Color32::from_rgb(0x3b, 0x5d, 0x8a),
-    link: Color32::from_rgb(0x2b, 0x2b, 0x2b),
+    link: Color32::from_rgb(0x16, 0x16, 0x16),
     shadow: Color32::from_black_alpha(40),
+    menu: Color32::WHITE,
 };
 
-/// The accent of the dark theme: white, slightly dimmed.
-pub(crate) const ACCENT: Color32 = Color32::from_rgb(0xe6, 0xe6, 0xe6);
+/// The accent of the dark theme: white (Akzent `#f2f2f2`), the only accent.
+pub(crate) const ACCENT: Color32 = Color32::from_rgb(0xf2, 0xf2, 0xf2);
 
 // ---------------------------------------------------------------------------------------------
 // Form elements: everything about text fields, combo boxes, buttons and check boxes is here.
@@ -145,29 +190,29 @@ pub(crate) const ACCENT: Color32 = Color32::from_rgb(0xe6, 0xe6, 0xe6);
 /// The colours of the form elements of one theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Form {
-    /// Text fields, combo boxes, buttons and the lists of combo boxes: opaque, so that a list
-    /// never shows through (`--field`, `--field-solid`).
+    /// Text fields, combo boxes and buttons (Hintergrund.Erhoeht, white at 8 %).
     pub fill: Color32,
-    /// The fill of a button or combo box under the pointer (Scry: `--surface-hover`).
+    /// The fill of a button or combo box under the pointer (white at 12 %).
     pub fill_hover: Color32,
-    /// The fill while it is pressed.
+    /// The fill while it is pressed (white at 16 %).
     pub fill_active: Color32,
-    /// The edge (`--field-border`).
+    /// The edge (Rand.Feld, white at 14 %).
     pub border: Color32,
-    /// The edge under the pointer (`--field-border-hover`).
+    /// The edge under the pointer and of boxes with a dashed edge.
     pub border_hover: Color32,
-    /// The arrow of a combo box (the stroke of `--chevron`).
+    /// The arrow of a combo box (Text.Gedimmt).
     pub chevron: Color32,
 }
 
-/// The form elements in the dark theme.
+/// The form elements in the dark theme. The design system names no edge under the pointer; it
+/// stays the edge of a field (the fill shows the pointer).
 pub(crate) const DARK_FORM: Form = Form {
-    fill: Color32::from_rgb(0x1a, 0x1a, 0x1a),
-    fill_hover: Color32::from_rgb(0x24, 0x24, 0x24),
-    fill_active: Color32::from_rgb(0x2c, 0x2c, 0x2c),
-    border: Color32::from_rgb(0x38, 0x38, 0x38),
-    border_hover: Color32::from_rgb(0x55, 0x55, 0x55),
-    chevron: Color32::from_rgb(0xb8, 0xb8, 0xb8),
+    fill: white(0x14),
+    fill_hover: white(0x1f),
+    fill_active: white(0x29),
+    border: white(0x24),
+    border_hover: white(0x24),
+    chevron: Color32::from_rgb(0xa6, 0xa6, 0xa6),
 };
 
 /// The form elements in the light theme.
@@ -181,67 +226,72 @@ pub(crate) const LIGHT_FORM: Form = Form {
 };
 
 /// The height of every input widget: combo boxes, text fields, drag values, sliders, buttons,
-/// check boxes (Scry: 32 px; compact 26–28 px).
+/// check boxes (Latinum Glas: 26 px).
 pub(crate) const INPUT_HEIGHT: f32 = 26.0;
 
-/// The space between the text of a button or combo box and its edge (Scry: 4 × 10 px; 3 px
+/// The space between the text of a button or combo box and its edge (12 px at the sides; 3 px
 /// above and below keep a button with Segoe UI at [`INPUT_HEIGHT`]).
-pub(crate) const BUTTON_PADDING: Vec2 = Vec2::new(10.0, 3.0);
+pub(crate) const BUTTON_PADDING: Vec2 = Vec2::new(12.0, 3.0);
 
-/// The space between the text of a text field and its edge (Scry: 0 × 10 px; egui's text field
+/// The space between the text of a text field and its edge (8 px at the sides; egui's text field
 /// needs 2 px above and below, the field is centred in [`INPUT_HEIGHT`]).
-pub(crate) const FIELD_MARGIN: Margin = Margin::symmetric(10, 2);
+pub(crate) const FIELD_MARGIN: Margin = Margin::symmetric(8, 2);
 
-/// The size of the box of a check box (Scry: a native 18 px check box in the accent colour).
-pub(crate) const CHECKBOX_SIZE: f32 = 18.0;
+/// The size of the box of a check box (16 px).
+pub(crate) const CHECKBOX_SIZE: f32 = 16.0;
 
-/// The corner radius of the box of a check box (as Windows draws one).
-pub(crate) const CHECKBOX_RADIUS: u8 = 4;
+/// The corner radius of the box of a check box.
+pub(crate) const CHECKBOX_RADIUS: u8 = RADIUS_SMALL;
 
-/// The width of the keyboard focus outline and its distance from the widget (Scry: a 2 px
-/// accent outline with a 1 px offset on `:focus-visible`). Text fields, buttons and combo boxes
-/// draw it on their edge (egui), check boxes, radio buttons, **Save** and navigation entries
-/// around it.
+/// The width of the keyboard focus outline and its distance from the widget (a 2 px accent
+/// outline with a 1 px offset). Text fields, buttons and combo boxes draw it on their edge
+/// (egui), check boxes, radio buttons, **Save** and navigation entries around it.
 pub(crate) const FOCUS_WIDTH: f32 = 2.0;
 pub(crate) const FOCUS_GAP: f32 = 1.0;
 
-/// The width of the arrow of a combo box (Scry: 12 px).
+/// The width of the arrow of a combo box.
 pub(crate) const CHEVRON_WIDTH: f32 = 9.0;
 
-/// The corner radius of widgets, cards and navigation entries (`--radius-sm`).
-pub(crate) const RADIUS: u8 = 8;
+/// The corner radius of widgets: buttons, fields, combo boxes, tabs (6 px).
+pub(crate) const RADIUS: u8 = 6;
+
+/// The small corner radius: check boxes, the entries of menus (4 px).
+pub(crate) const RADIUS_SMALL: u8 = 4;
+
+/// The corner radius of cards, tiles, menus, dialogs and the window (8 px).
+pub(crate) const RADIUS_CARD: u8 = 8;
 
 // ---------------------------------------------------------------------------------------------
 // Layout.
 // ---------------------------------------------------------------------------------------------
 
-/// The corner radius of dialogs (`--radius`).
-pub(crate) const RADIUS_LARGE: u8 = 12;
+/// The corner radius of dialogs (as cards: 8 px).
+pub(crate) const RADIUS_LARGE: u8 = RADIUS_CARD;
 
-/// The space between widgets (Scry: `--gap`, 8 px).
+/// The space between widgets.
 pub(crate) const ITEM_SPACING: Vec2 = Vec2::new(6.0, 4.0);
 
 /// The vertical space between the rows of a grid of fields, with the line between them in the
-/// middle: 3 px above and below the line, so that with [`INPUT_HEIGHT`] a row is 32 px (Scry:
-/// 8 px above and below, 52 px).
-pub(crate) const ROW_GAP: f32 = 6.0;
+/// middle: 7 px above and below the line, so that with [`INPUT_HEIGHT`] a row is 40 px (a
+/// settings row of Latinum Glas: at least 40 px, 6 px inside).
+pub(crate) const ROW_GAP: f32 = 14.0;
 
 /// The fixed heights of the rows of a grid of fields (without [`ROW_GAP`]), so that rows line up
 /// on every page: a single-line row is as high as an input widget, a row with a help line below
 /// the editor adds [`HELP_LINE_HEIGHT`]. Only exceptional editors (lists, nested conditions) are
-/// taller. The label sits in the first line of its row. With [`ROW_GAP`] rows are 32 px apart,
-/// with a help line 48 px.
+/// taller. The label sits in the first line of its row. With [`ROW_GAP`] rows are 40 px apart,
+/// with a help line 56 px.
 pub(crate) const ROW_HEIGHT: f32 = INPUT_HEIGHT;
 pub(crate) const HELP_LINE_HEIGHT: f32 = 16.0;
 pub(crate) const ROW_HELP_HEIGHT: f32 = ROW_HEIGHT + HELP_LINE_HEIGHT;
 
-/// The space between the label column and the editor column of a grid (Scry: 16 px).
+/// The space between the label column and the editor column of a grid.
 pub(crate) const COLUMN_GAP: f32 = 12.0;
 
-/// The width of the label column of a grid of fields (Scry: 240 px).
+/// The width of the label column of a grid of fields.
 pub(crate) const LABEL_WIDTH: f32 = 200.0;
 
-/// The space above a section title (Scry: 24 px between groups).
+/// The space above a section title (between cards: 12 px).
 pub(crate) const GROUP_GAP: f32 = 12.0;
 
 /// Smaller spaces between parts of a page (`ui.add_space`): below a title, between a row of
@@ -251,8 +301,8 @@ pub(crate) const GAP_S: f32 = 4.0;
 pub(crate) const GAP_M: f32 = 6.0;
 pub(crate) const GAP_L: f32 = 8.0;
 
-/// The space below a page header and between blocks of a page.
-pub(crate) const GAP_XL: f32 = 14.0;
+/// The space below a page header and between blocks of a page (12 px).
+pub(crate) const GAP_XL: f32 = 12.0;
 
 // ---------------------------------------------------------------------------------------------
 // The page layout (header, quick-choice tiles, tiles, cards) and the window chrome.
@@ -260,36 +310,42 @@ pub(crate) const GAP_XL: f32 = 14.0;
 
 /// The space around the text of a chip ("2 changed").
 pub(crate) const CHIP_PADDING: Vec2 = Vec2::new(8.0, 2.0);
-/// The space between tiles.
-pub(crate) const TILE_GAP: f32 = 6.0;
-/// The space inside a tile.
-pub(crate) const TILE_PADDING: Vec2 = Vec2::new(12.0, 10.0);
-/// The height of a tile that opens a subpage (title and summary in two lines).
-pub(crate) const TILE_HEIGHT: f32 = 54.0;
+/// The space between tiles (12 px between cards).
+pub(crate) const TILE_GAP: f32 = 12.0;
+/// The space inside a tile (14 × 12 px).
+pub(crate) const TILE_PADDING: Vec2 = Vec2::new(14.0, 12.0);
+/// The height of a tile that opens a subpage (title and summary in two lines next to the
+/// 32 px icon).
+pub(crate) const TILE_HEIGHT: f32 = 60.0;
 /// The square of the icon of a tile, and the size of its glyph.
 pub(crate) const TILE_ICON: f32 = 32.0;
 pub(crate) const TILE_ICON_SIZE: f32 = 16.0;
+/// The title of a tile (14 px, regular weight like the mockups).
+pub(crate) const TILE_TITLE_SIZE: f32 = 14.0;
 /// A quick-choice tile: at least this wide and high; the tiles of a row share its width up to
 /// [`CHOICE_MAX_WIDTH`] each and grow in height until every description fits.
 pub(crate) const CHOICE_WIDTH: f32 = 172.0;
 pub(crate) const CHOICE_MAX_WIDTH: f32 = 320.0;
 pub(crate) const CHOICE_HEIGHT: f32 = 76.0;
-/// The outline of a chosen quick-choice tile.
-pub(crate) const SELECTED_WIDTH: f32 = 1.5;
-/// A switch (on/off).
-pub(crate) const SWITCH_SIZE: Vec2 = Vec2::new(36.0, 20.0);
-/// The space inside the card of a section.
-pub(crate) const SECTION_MARGIN: Margin = Margin::symmetric(12, 6);
+/// The outline of a chosen quick-choice tile (2 px white).
+pub(crate) const SELECTED_WIDTH: f32 = 2.0;
+/// A switch (on/off): 32 × 18 px.
+pub(crate) const SWITCH_SIZE: Vec2 = Vec2::new(32.0, 18.0);
+/// The space inside the card of a section: 14 px at the sides, 7 px above the first and below
+/// the last row (with half of [`ROW_GAP`] a settings row has 6–7 px inside).
+pub(crate) const SECTION_MARGIN: Margin = Margin::symmetric(14, 7);
 /// The widest the content of a page gets (pages that need the room, like the rules or the
 /// canvas, use the whole width).
 pub(crate) const CONTENT_MAX_WIDTH: f32 = 880.0;
 /// The title bar (app icon, areas, search, status, window buttons) and the row of page tabs.
-pub(crate) const TITLE_BAR_HEIGHT: f32 = 40.0;
-pub(crate) const TAB_ROW_HEIGHT: f32 = 36.0;
-/// A window button of the title bar (minimize, maximize, close), as Windows 11 draws them.
-pub(crate) const WINDOW_BUTTON_WIDTH: f32 = 46.0;
+pub(crate) const TITLE_BAR_HEIGHT: f32 = 36.0;
+pub(crate) const TAB_ROW_HEIGHT: f32 = 30.0;
+/// A window button of the title bar (minimize, maximize, close): 44 × 36 px.
+pub(crate) const WINDOW_BUTTON_WIDTH: f32 = 44.0;
+/// The application icon at the left of the title bar.
+pub(crate) const APP_ICON_SIZE: f32 = 16.0;
 /// The width of the search field of the title bar.
-pub(crate) const SEARCH_WIDTH: f32 = 240.0;
+pub(crate) const SEARCH_WIDTH: f32 = 280.0;
 /// The underline of the open page tab.
 pub(crate) const TAB_UNDERLINE: f32 = 2.0;
 
@@ -303,39 +359,47 @@ pub(crate) const MENU_MIN_WIDTH: f32 = 160.0;
 /// The space below the end of a page (scrolled to the bottom).
 pub(crate) const PAGE_END: f32 = 2.0 * GROUP_GAP;
 
-/// The widest a help line below a field gets (one line, longer ones end in "…"; Scry: the rest
-/// of the row).
+/// The widest a help line below a field gets (one line, longer ones end in "…").
 pub(crate) const HELP_MAX_WIDTH: f32 = 560.0;
 
 /// The space between the window's left and right edges and what lines up along them: the page,
-/// the page tabs, the icon of the title bar and the status line (Scry: 28 px).
-pub(crate) const EDGE: f32 = 20.0;
+/// the page tabs, the icon of the title bar and the status line (Seitenrand 16 px).
+pub(crate) const EDGE: f32 = 16.0;
 
-/// The space between the page and the edge of the content area: [`EDGE`] at the sides (Scry:
-/// 18 × 28 px).
-pub(crate) const CONTENT_MARGIN: Margin = Margin::symmetric(EDGE as i8, 14);
+/// The space between the page and the edge of the content area: [`EDGE`] all around.
+pub(crate) const CONTENT_MARGIN: Margin = Margin::same(EDGE as i8);
 
-/// The indentation of nested content (Scry: the 14 px padding of a nested group).
+/// The height of the status line of problems at the bottom of the window (30 px).
+pub(crate) const STATUS_LINE_HEIGHT: f32 = 30.0;
+
+/// The space inside a notice (14 × 12 px) and the opacity of its edge in the colour of its kind.
+pub(crate) const NOTICE_MARGIN: Margin = Margin::symmetric(14, 12);
+pub(crate) const NOTICE_EDGE_ALPHA: f32 = 0.45;
+
+/// The space inside a dialog.
+pub(crate) const DIALOG_MARGIN: Margin = Margin::symmetric(22, 18);
+
+/// The indentation of nested content.
 pub(crate) const INDENT: f32 = 14.0;
 
-/// The space inside a card and a group (Scry: 10–16 px).
-pub(crate) const CARD_MARGIN: Margin = Margin::symmetric(8, 5);
+/// The space inside a card of a list and a group.
+pub(crate) const CARD_MARGIN: Margin = Margin::symmetric(10, 6);
 
-/// The space left and right of the text of a navigation entry (Scry: 12 px).
+/// The space left and right of the text of a navigation entry.
 pub(crate) const NAV_PADDING: f32 = 10.0;
 
 /// The space around the count in a pill of a page tab.
 pub(crate) const PILL_PADDING: Vec2 = Vec2::new(7.0, 1.0);
 
-/// Text sizes: body text and buttons (Scry: 14 px), help lines and small text (Scry: 0.82 em),
-/// badges (Scry: 0.75 em), monospace, the page title (Scry: 1.3 em) and section titles (Scry:
-/// 1.05 em).
-pub(crate) const BODY_SIZE: f32 = 14.0;
+/// Text sizes (Segoe UI Variable): body text and buttons 13 px, help lines and small text
+/// 12 px, badges 11 px, monospace 12 px, the page title 18/600 and section and card titles
+/// 14/600.
+pub(crate) const BODY_SIZE: f32 = 13.0;
 pub(crate) const SMALL_SIZE: f32 = 12.0;
-pub(crate) const BADGE_SIZE: f32 = 10.5;
-pub(crate) const MONOSPACE_SIZE: f32 = 13.0;
-pub(crate) const HEADING_SIZE: f32 = 20.0;
-pub(crate) const SECTION_SIZE: f32 = 15.0;
+pub(crate) const BADGE_SIZE: f32 = 11.0;
+pub(crate) const MONOSPACE_SIZE: f32 = 12.0;
+pub(crate) const HEADING_SIZE: f32 = 18.0;
+pub(crate) const SECTION_SIZE: f32 = 14.0;
 
 /// The title of a folding section (an accordion, a card of a list): as large as a section title
 /// and semibold, so that it stands out from the labels of the fields; its arrow
@@ -346,7 +410,7 @@ pub(crate) const ACCORDION_CHEVRON: f32 = 10.0;
 /// The required mark after the label of a field: a small "*" in the colour of errors.
 pub(crate) const REQUIRED_SIZE: f32 = SMALL_SIZE;
 
-/// The opacity of a disabled widget (Scry: 0.5).
+/// The opacity of a disabled widget (0.5: white text turns about as grey as Text.Deaktiviert).
 const DISABLED_ALPHA: f32 = 0.5;
 
 /// The colours of the TOML highlighter of the text editor.
@@ -359,11 +423,12 @@ pub(crate) struct Syntax {
     pub other: Color32,
 }
 
-/// The highlighter in the dark theme: muted, mostly grey.
+/// The highlighter in the dark theme: muted, mostly grey (comments in the grey of unset values,
+/// 5.2:1 on the field).
 const DARK_SYNTAX: Syntax = Syntax {
-    comment: Color32::from_rgb(0x8f, 0x8f, 0x8f),
+    comment: Color32::from_rgb(0x9a, 0x9a, 0x9a),
     header: Color32::from_rgb(0xa9, 0xbc, 0xd6),
-    key: Color32::from_rgb(0xed, 0xed, 0xed),
+    key: Color32::from_rgb(0xf2, 0xf2, 0xf2),
     string: Color32::from_rgb(0xb8, 0xc9, 0xa3),
     other: Color32::from_rgb(0xcf, 0xcf, 0xcf),
 };
@@ -385,6 +450,30 @@ pub(crate) const fn syntax(dark: bool) -> Syntax {
 thread_local! {
     /// The theme of the frame being drawn (egui's default theme is dark).
     static DARK_MODE: Cell<bool> = const { Cell::new(true) };
+    /// Whether the window has the acrylic backdrop ([`set_glass`]).
+    static GLASS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Records whether the window has glass (the acrylic backdrop of
+/// [`crate::platform::backdrop`]): the dark theme then paints the page with the veil
+/// ([`Palette::veil`]) instead of opaque. The light theme stays opaque.
+#[cfg_attr(not(windows), allow(dead_code))] // the window has glass only on Windows
+pub(crate) fn set_glass(ctx: &egui::Context, glass: bool) {
+    GLASS.with(|g| g.set(glass));
+    let fill = if glass { DARK.veil } else { DARK.bg };
+    ctx.style_mut_of(Theme::Dark, |style| style.visuals.panel_fill = fill);
+}
+
+/// Whether the frame being drawn shows the page through glass: the window has glass and the
+/// dark theme is shown.
+pub(crate) fn glass_shown() -> bool {
+    GLASS.with(Cell::get) && DARK_MODE.with(Cell::get)
+}
+
+/// The fill of the page, the title bar, the tab row and the status line: the veil while
+/// [`glass_shown`], else the opaque background of the theme.
+pub(crate) fn page_fill() -> Color32 {
+    if glass_shown() { DARK.veil } else { palette().bg }
 }
 
 /// The colours of the theme of the frame being drawn.
@@ -429,8 +518,16 @@ fn over(c: Color32, bg: Color32) -> Color32 {
     Color32::from_rgb(mix(c.r(), bg.r()), mix(c.g(), bg.g()), mix(c.b(), bg.b()))
 }
 
-/// The contrast ratio (WCAG 2) of `fg` drawn over the opaque `bg`.
+/// The opaque equivalent of a background: a translucent one (the white steps, the veil, menus)
+/// mixed over the window colour `#161616`, the deckende Entsprechung of the design system.
+pub(crate) fn opaque(bg: Color32) -> Color32 {
+    if bg.is_opaque() { bg } else { over(bg, DARK.bg) }
+}
+
+/// The contrast ratio (WCAG 2) of `fg` drawn over `bg` (a translucent `bg` counts as its
+/// [`opaque`] equivalent).
 pub(crate) fn contrast(fg: Color32, bg: Color32) -> f64 {
+    let bg = opaque(bg);
     let (a, b) = (luminance(over(fg, bg)), luminance(bg));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
@@ -439,7 +536,7 @@ pub(crate) fn contrast(fg: Color32, bg: Color32) -> f64 {
 /// `contrastText`, which picks by luminance and gives white 2.8:1 on the dark theme's error
 /// colour).
 pub(crate) fn text_on(fill: Color32) -> Color32 {
-    let dark = Color32::from_rgb(0x11, 0x11, 0x11);
+    let dark = Color32::from_rgb(0x16, 0x16, 0x16);
     if contrast(dark, fill) > contrast(Color32::WHITE, fill) { dark } else { Color32::WHITE }
 }
 
@@ -466,23 +563,26 @@ pub(crate) fn styled(mut style: Style, theme: Theme) -> Style {
     v.warn_fg_color = p.warning;
     v.hyperlink_color = p.link;
     v.disabled_alpha = DISABLED_ALPHA;
+    // Opaque until the window has glass ([`set_glass`]).
     v.panel_fill = p.bg;
-    v.window_fill = f.fill;
+    // Menus, the lists of combo boxes, tooltips and dialogs: `#0C0C0C` at 95 % with the edge
+    // of 10 % and corners of 8 px.
+    v.window_fill = p.menu;
     v.window_stroke = Stroke::new(1.0_f32, p.border);
     v.extreme_bg_color = f.fill;
     v.text_edit_bg_color = None;
     v.faint_bg_color = p.surface;
     v.code_bg_color = p.surface_hover;
     v.window_corner_radius = CornerRadius::same(RADIUS_LARGE);
-    v.menu_corner_radius = CornerRadius::same(RADIUS);
-    // Only floating windows have a shadow (Scry: `0 18px 48px`), weaker in egui: dialogs, and
-    // a smaller one for menus and the lists of combo boxes.
-    v.window_shadow = Shadow { offset: [0, 10], blur: 28, spread: 0, color: p.shadow };
-    v.popup_shadow = Shadow { offset: [0, 6], blur: 16, spread: 0, color: p.shadow };
+    v.menu_corner_radius = CornerRadius::same(RADIUS_CARD);
+    // Only floating windows have a shadow (Latinum Glas: dialogs `0 18px 48px`, menus
+    // `0 12px 32px`), weaker in egui.
+    v.window_shadow = Shadow { offset: [0, 12], blur: 32, spread: 0, color: p.shadow };
+    v.popup_shadow = Shadow { offset: [0, 8], blur: 20, spread: 0, color: p.shadow };
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
-    // The accent marks selected entries and the focus (Scry: a 2 px accent outline; egui draws
-    // it on the edge of a text field, without Scry's 1 px gap).
-    v.selection.bg_fill = p.border_strong;
+    // Selected entries are a step lighter; the accent marks the focus (a 2 px outline; egui
+    // draws it on the edge of a text field, without the 1 px gap).
+    v.selection.bg_fill = p.selected;
     v.selection.stroke = Stroke::new(2.0_f32, p.accent_fg);
     v.text_cursor.stroke = Stroke::new(2.0_f32, p.accent_fg);
     let w = &mut v.widgets;
@@ -490,7 +590,7 @@ pub(crate) fn styled(mut style: Style, theme: Theme) -> Style {
     w.noninteractive = egui::style::WidgetVisuals {
         bg_fill: p.bg,
         weak_bg_fill: p.surface,
-        bg_stroke: Stroke::new(1.0_f32, p.border),
+        bg_stroke: Stroke::new(1.0_f32, p.border_fine),
         corner_radius: CornerRadius::same(RADIUS),
         fg_stroke: Stroke::new(1.0_f32, p.text),
         expansion: 0.0,
@@ -516,7 +616,7 @@ pub(crate) fn styled(mut style: Style, theme: Theme) -> Style {
     s.icon_width_inner = BODY_SIZE / 2.0;
     s.icon_spacing = 6.0;
     s.menu_margin = Margin::same(4);
-    s.window_margin = Margin::same(10);
+    s.window_margin = Margin::same(12);
     let sizes = [
         (TextStyle::Small, SMALL_SIZE, FontFamily::Proportional),
         (TextStyle::Body, BODY_SIZE, FontFamily::Proportional),
@@ -844,8 +944,11 @@ mod tests {
             }
             // A ticked check box, the edge of an empty one and the focus outline stand out from
             // the page, a text field and a card (3:1, WCAG 1.4.11).
-            let marks =
-                [("ticked check box", p.accent), ("empty check box", p.weak), ("focus", v.selection.stroke.color)];
+            let marks = [
+                ("ticked check box", p.accent),
+                ("empty check box", p.border_strong),
+                ("focus", v.selection.stroke.color),
+            ];
             for (what, fg) in marks {
                 for (on, bg) in [("page", page), ("text field", field), ("card", p.surface)] {
                     let c = contrast(fg, bg);
@@ -928,23 +1031,25 @@ mod tests {
         }
     }
 
-    /// The spacing is compact: gaps of 4–6 px, rows of a grid of fields 30–36 px apart (Scry:
-    /// 8 px and 52 px), the corner radii and font sizes of Scry.
+    /// The sizes of Latinum Glas: gaps of 4–6 px between widgets, settings rows 40 px apart,
+    /// corners of 6 px on widgets and 8 px on dialogs, text of 13 px.
     #[test]
     fn spacing_is_compact() {
         for theme in [Theme::Dark, Theme::Light] {
             let style = style_of(theme);
             let s = &style.spacing;
             assert_eq!(s.item_spacing, Vec2::new(6.0, 4.0));
-            assert!((4.0..=6.0).contains(&ROW_GAP), "{ROW_GAP}");
+            assert_eq!(ROW_GAP, 14.0, "a settings row is 26 + 14 px");
             assert_eq!(s.interact_size.y, INPUT_HEIGHT);
             assert_eq!(s.button_padding, BUTTON_PADDING);
             assert_eq!(s.indent, INDENT);
             let v = &style.visuals;
-            assert_eq!(v.widgets.inactive.corner_radius, CornerRadius::same(8));
-            assert_eq!(v.window_corner_radius, CornerRadius::same(12));
+            assert_eq!(v.widgets.inactive.corner_radius, CornerRadius::same(6));
+            assert_eq!(v.window_corner_radius, CornerRadius::same(8));
+            assert_eq!(v.menu_corner_radius, CornerRadius::same(8));
             assert_eq!(v.widgets.hovered.expansion, 0.0, "widgets do not grow under the pointer");
-            assert_eq!(style.text_styles[&TextStyle::Body].size, 14.0);
+            assert_eq!(style.text_styles[&TextStyle::Body].size, 13.0);
+            assert_eq!(style.text_styles[&TextStyle::Heading].size, 18.0);
         }
         // Two rows of a grid of fields, measured.
         let ctx = egui::Context::default();
@@ -966,7 +1071,74 @@ mod tests {
             });
         }
         let pitch = tops[1] - tops[0];
-        assert!((30.0..=36.0).contains(&pitch), "a row of fields is {pitch} px high");
+        assert!((40.0 - pitch).abs() <= 0.5, "a row of fields is {pitch} px high");
+    }
+
+    /// The tokens of Latinum Glas, and the opaque equivalents over `#161616` the design system
+    /// lists (±1 per channel).
+    #[test]
+    fn the_dark_theme_is_latinum_glas() {
+        let hex = |hex: u32| Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+        let d = DARK;
+        assert_eq!(d.bg, hex(0x161616));
+        assert_eq!(d.veil, Color32::from_rgba_unmultiplied(0x16, 0x16, 0x16, 0xb8));
+        let close = |a: Color32, b: Color32| {
+            [a.r().abs_diff(b.r()), a.g().abs_diff(b.g()), a.b().abs_diff(b.b())].iter().all(|d| *d <= 1)
+        };
+        for (what, c, solid) in [
+            ("card 4 %", d.surface, 0x1f1f1f),
+            ("under the pointer 12 %", d.surface_hover, 0x323232),
+            ("edge 10 %", d.border, 0x2d2d2d),
+            ("menu", d.menu, 0x0d0d0d),
+            ("veil", d.veil, 0x161616),
+        ] {
+            assert!(close(opaque(c), hex(solid)), "{what}: {:?}", opaque(c));
+        }
+        for (c, alpha) in [
+            (d.surface, 0x0a),
+            (d.raised, 0x14),
+            (d.surface_hover, 0x1f),
+            (d.pressed, 0x29),
+            (d.border, 0x1a),
+            (d.border_fine, 0x14),
+            (d.border_strong, 0x59),
+            (DARK_FORM.fill, 0x14),
+            (DARK_FORM.border, 0x24),
+        ] {
+            assert_eq!(c, Color32::from_white_alpha(alpha));
+        }
+        assert_eq!((d.text, d.weak, d.link), (hex(0xf2f2f2), hex(0xa6a6a6), Color32::WHITE));
+        assert_eq!(
+            (d.accent, d.primary, d.primary_hover, d.on_accent),
+            (hex(0xf2f2f2), hex(0xf2f2f2), hex(0xd9d9d9), hex(0x161616))
+        );
+        assert_eq!((d.ok, d.info, d.warning, d.error), (hex(0x7fbf8f), hex(0x8fa8c8), hex(0xd6b25e), hex(0xe07a7a)));
+        // The light theme stays opaque.
+        for c in [LIGHT.bg, LIGHT.veil, LIGHT.surface, LIGHT.surface_hover, LIGHT.border, LIGHT.menu, LIGHT_FORM.fill] {
+            assert!(c.is_opaque(), "{c:?}");
+        }
+    }
+
+    /// With glass the dark theme paints the page with the veil, the light theme stays opaque;
+    /// without glass both are opaque.
+    #[test]
+    fn the_page_is_a_veil_only_with_glass_in_the_dark_theme() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        for (glass, theme, fill) in [
+            (false, Theme::Dark, DARK.bg),
+            (false, Theme::Light, LIGHT.bg),
+            (true, Theme::Dark, DARK.veil),
+            (true, Theme::Light, LIGHT.bg),
+        ] {
+            set_glass(&ctx, glass);
+            ctx.set_theme(theme);
+            let _ = ctx.run(egui::RawInput::default(), follow);
+            follow(&ctx);
+            assert_eq!(page_fill(), fill, "glass {glass}, {theme:?}");
+            assert_eq!(ctx.style().visuals.panel_fill, fill, "glass {glass}, {theme:?}");
+        }
+        set_glass(&ctx, false);
     }
 
     /// Where Windows has Segoe UI, egui reads it, and text fields, combo boxes and buttons keep
@@ -999,7 +1171,7 @@ mod tests {
         }
         assert!(heights.iter().all(|h| (h - INPUT_HEIGHT).abs() <= 0.5), "{heights:?}");
         let row = ctx.fonts_mut(|f| f.row_height(&FontId::proportional(BODY_SIZE)));
-        assert!(row > 17.0, "Segoe UI is taller than the built-in font: {row}");
+        assert!(row > 16.0, "Segoe UI is taller than the built-in font: {row}");
     }
 
     /// Without the Windows font the built-in fonts stay; a damaged file is skipped; a font is

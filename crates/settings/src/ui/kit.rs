@@ -421,28 +421,32 @@ fn choice_tile(ui: &mut Ui, size: Vec2, title: &str, description: &str, selected
     let enabled = ui.is_enabled();
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, enabled, selected, title));
     if ui.is_rect_visible(rect) {
-        let p = theme::palette();
+        let theme = theme::theme_of(ui.visuals());
+        let (p, f) = (theme::of(theme), theme::form_of(theme));
         let hovered = resp.hovered() && enabled;
-        let fill = if selected || hovered { p.surface_hover } else { p.surface };
+        // Latinum Glas: a card of white at 4 %, the chosen one a step lighter with a 2 px white
+        // outline.
+        let fill = if selected {
+            p.selected
+        } else if hovered {
+            p.surface_hover
+        } else {
+            p.surface
+        };
         let edge = if selected {
             egui::Stroke::new(theme::SELECTED_WIDTH, p.accent_fg)
         } else if hovered {
-            egui::Stroke::new(1.0_f32, p.border_strong)
+            egui::Stroke::new(1.0_f32, f.border)
         } else {
             egui::Stroke::new(1.0_f32, p.border)
         };
         let painter = ui.painter();
-        painter.rect(rect, theme::RADIUS, fill, edge, egui::StrokeKind::Inside);
+        painter.rect(rect, theme::RADIUS_CARD, fill, edge, egui::StrokeKind::Inside);
         let inner = rect.shrink2(theme::TILE_PADDING);
         let (title, description) = choice_text(ui, title, description, inner.width());
         let title_height = title.size().y;
         painter.galley(inner.left_top(), title, p.text);
         painter.galley(pos2(inner.left(), inner.top() + title_height + theme::GAP_S), description, p.weak);
-        if selected {
-            // A filled dot in the corner, like a chosen radio button.
-            let c = pos2(rect.right() - theme::TILE_PADDING.x - 4.0, rect.top() + theme::TILE_PADDING.y + 6.0);
-            painter.circle_filled(c, 4.0, p.accent);
-        }
         focus_ring(ui, &resp);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -552,15 +556,16 @@ fn tile(
         let p = theme::palette();
         let hovered = enabled && (resp.hovered() || switch_resp.as_ref().is_some_and(|(r, _)| r.hovered()));
         let painter = ui.painter();
+        // Latinum Glas: white at 4 % with an edge of 10 %, a step lighter under the pointer.
         let fill = if hovered { p.surface_hover } else { p.surface };
-        let edge = egui::Stroke::new(1.0_f32, if hovered { p.border_strong } else { p.border });
-        painter.rect(rect, theme::RADIUS, fill, edge, egui::StrokeKind::Inside);
+        let edge_color = if hovered { theme::form_of(theme::theme_of(ui.visuals())).border } else { p.border };
+        painter.rect(rect, theme::RADIUS_CARD, fill, egui::Stroke::new(1.0_f32, edge_color), egui::StrokeKind::Inside);
         // The icon in a square of its own.
         let icon_rect = egui::Rect::from_min_size(
             pos2(rect.left() + theme::TILE_PADDING.x, rect.center().y - theme::TILE_ICON / 2.0),
             vec2(theme::TILE_ICON, theme::TILE_ICON),
         );
-        painter.rect_filled(icon_rect, theme::RADIUS, p.bg);
+        painter.rect_filled(icon_rect, theme::RADIUS_CARD, p.raised);
         painter.text(
             icon_rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -589,7 +594,7 @@ fn tile(
             painter.galley(pos, galley, color);
         }
         let text_width = (right - text_left).max(40.0);
-        let title_font = egui::FontId::new(theme::BODY_SIZE, theme::title_family(ui));
+        let title_font = egui::FontId::proportional(theme::TILE_TITLE_SIZE);
         let mut title_job = egui::text::LayoutJob::simple_singleline(title.to_owned(), title_font, p.text);
         title_job.wrap.max_width = text_width;
         title_job.wrap.max_rows = 1;
@@ -662,8 +667,9 @@ pub(crate) fn switch(ui: &mut Ui, on: &mut bool) -> egui::Response {
     resp
 }
 
-/// Draws a switch into `rect` (the pointer and focus state from `resp`): on, a light track
-/// with a dark knob at the right; off, an outlined track with a grey knob at the left.
+/// Draws a switch into `rect` (the pointer and focus state from `resp`): on, a white track
+/// with a dark knob of 12 px at the right; off, a track outlined in the strong line colour with
+/// a grey knob of 10 px at the left (Latinum Glas).
 fn paint_switch(ui: &Ui, resp: &egui::Response, rect: egui::Rect, on: bool, enabled: bool) {
     let p = theme::palette();
     let how_on = ui.ctx().animate_bool_responsive(resp.id.with("on"), on);
@@ -674,7 +680,7 @@ fn paint_switch(ui: &Ui, resp: &egui::Response, rect: egui::Rect, on: bool, enab
     if on {
         painter.rect_filled(rect, egui::CornerRadius::same(u8::MAX), p.accent.gamma_multiply(alpha));
     } else {
-        let edge = if hovered { p.text } else { p.weak };
+        let edge = if hovered { p.weak } else { p.border_strong };
         painter.rect(
             rect,
             egui::CornerRadius::same(u8::MAX),
@@ -685,7 +691,8 @@ fn paint_switch(ui: &Ui, resp: &egui::Response, rect: egui::Rect, on: bool, enab
     }
     let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
     let knob = if on { p.on_accent } else { p.weak };
-    painter.circle_filled(pos2(x, rect.center().y), radius - 4.0, knob.gamma_multiply(alpha));
+    let knob_radius = egui::lerp((radius - 4.0)..=(radius - 3.0), how_on);
+    painter.circle_filled(pos2(x, rect.center().y), knob_radius, knob.gamma_multiply(alpha));
     if resp.has_focus() {
         let stroke = egui::Stroke::new(theme::FOCUS_WIDTH, p.accent_fg);
         painter.rect_stroke(
@@ -704,7 +711,7 @@ fn focus_ring(ui: &Ui, resp: &egui::Response) {
         let stroke = egui::Stroke::new(theme::FOCUS_WIDTH, p.accent_fg);
         ui.painter().rect_stroke(
             resp.rect.expand(theme::FOCUS_GAP),
-            theme::RADIUS + 1,
+            theme::RADIUS_CARD + 1,
             stroke,
             egui::StrokeKind::Outside,
         );
@@ -756,13 +763,13 @@ pub(crate) fn section_title(ui: &mut Ui, at: Option<(&mut Ctx<'_>, &KeyPath)>, t
     ui.add_space(theme::GAP_S);
 }
 
-/// A card: the rows of a section on the surface colour with a faint edge.
+/// A card: the rows of a section on white at 4 % with a fine edge (8 %) and corners of 8 px.
 pub(crate) fn card<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
     let p = theme::palette();
     egui::Frame::new()
         .fill(p.surface)
-        .stroke(egui::Stroke::new(1.0_f32, p.border))
-        .corner_radius(theme::RADIUS)
+        .stroke(egui::Stroke::new(1.0_f32, p.border_fine))
+        .corner_radius(theme::RADIUS_CARD)
         .inner_margin(theme::SECTION_MARGIN)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

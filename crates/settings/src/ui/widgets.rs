@@ -637,7 +637,7 @@ fn row_help_line(ui: &mut Ui, text: &str) {
 /// The line below a row of a [`grid`], in the middle of the gap to the next row.
 fn row_line(ui: &mut Ui) {
     let y = ui.cursor().top() - theme::ROW_GAP / 2.0;
-    let color = theme::of(theme::theme_of(ui.visuals())).border;
+    let color = theme::of(theme::theme_of(ui.visuals())).border_fine;
     ui.painter().hline(ui.max_rect().x_range(), y, egui::Stroke::new(1.0_f32, color));
 }
 
@@ -797,8 +797,9 @@ fn mark_box(ui: &mut Ui, on: &mut bool, text: egui::WidgetText, mark: Mark) -> e
         let (p, f) = (theme::of(theme), theme::form_of(theme));
         let size = egui::Vec2::splat(theme::CHECKBOX_SIZE);
         let square = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - size.y / 2.0), size);
-        // The edge of an empty one in the weak colour: 3:1 against the page (WCAG 1.4.11).
-        let edge = egui::Stroke::new(1.0_f32, if resp.hovered() { p.text } else { p.weak });
+        // The edge of an empty one in the strong line colour (white at 35 %): 3:1 against the
+        // page, a field and a card (WCAG 1.4.11).
+        let edge = egui::Stroke::new(1.0_f32, if resp.hovered() { p.weak } else { p.border_strong });
         let focus = egui::Stroke::new(theme::FOCUS_WIDTH, p.accent_fg);
         let painter = ui.painter();
         match mark {
@@ -850,14 +851,14 @@ fn focus_ring(ui: &Ui, resp: &egui::Response) {
     }
 }
 
-/// A card (Scry's `.card`): a list entry on a surface with an edge, with little space inside
-/// ([`theme::CARD_MARGIN`]).
+/// A card (`.card` of Latinum Glas): a list entry on white at 4 % with a fine edge, with little
+/// space inside ([`theme::CARD_MARGIN`]).
 pub(crate) fn card<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
     let p = theme::of(theme::theme_of(ui.visuals()));
     egui::Frame::new()
         .fill(p.surface)
-        .stroke(egui::Stroke::new(1.0_f32, p.border))
-        .corner_radius(theme::RADIUS)
+        .stroke(egui::Stroke::new(1.0_f32, p.border_fine))
+        .corner_radius(theme::RADIUS_CARD)
         .inner_margin(theme::CARD_MARGIN)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -871,7 +872,7 @@ pub(crate) fn group<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> egui::In
     let p = theme::of(theme::theme_of(ui.visuals()));
     egui::Frame::new()
         .stroke(egui::Stroke::new(1.0_f32, p.border))
-        .corner_radius(theme::RADIUS)
+        .corner_radius(theme::RADIUS_CARD)
         .inner_margin(theme::CARD_MARGIN)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1553,7 +1554,7 @@ mod tests {
         })
     }
 
-    /// A boolean setting is a switch: off an outlined track in the secondary colour, on a track
+    /// A boolean setting is a switch: off a track outlined in the strong line colour, on a track
     /// in the accent colour (white in the dark theme); a click switches it and writes the value.
     #[test]
     fn boolean_settings_are_switches() {
@@ -1571,7 +1572,7 @@ mod tests {
             };
             let _ = draw_bool(&egui_ctx, &mut doc, &mut state, &path, Vec::new());
             let off = track(&draw_bool(&egui_ctx, &mut doc, &mut state, &path, Vec::new())).unwrap();
-            assert_eq!((off.fill, off.stroke.color), (Color32::TRANSPARENT, p.weak), "{theme:?}: off");
+            assert_eq!((off.fill, off.stroke.color), (Color32::TRANSPARENT, p.border_strong), "{theme:?}: off");
             let [press, release] = t::click(off.rect.center());
             let _ = draw_bool(&egui_ctx, &mut doc, &mut state, &path, press);
             let _ = draw_bool(&egui_ctx, &mut doc, &mut state, &path, release);
