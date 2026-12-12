@@ -14,6 +14,8 @@ such as `-rc.1`.
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-12
+
 ### Configuration
 
 * `[[wallpaper.widgets]]`, kind `lyrics`: new key `last_word` (`"stay"`, the default, or

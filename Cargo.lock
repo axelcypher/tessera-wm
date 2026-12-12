@@ -3285,7 +3285,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-bar"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -3305,11 +3305,11 @@ dependencies = [
 
 [[package]]
 name = "tessera-build"
-version = "0.6.0"
+version = "0.7.0"
 
 [[package]]
 name = "tessera-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3325,7 +3325,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-common"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "png",
  "serde",
@@ -3340,7 +3340,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-config"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "notify",
@@ -3360,7 +3360,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "proptest",
  "regex",
@@ -3375,7 +3375,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-daemon"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "clap",
  "crossbeam-channel",
@@ -3398,7 +3398,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-fx"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -3423,7 +3423,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-homelab"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -3435,7 +3435,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-ipc"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3449,7 +3449,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-lyrics"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "crossbeam-channel",
  "serde_json",
@@ -3462,7 +3462,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-rgb"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3475,7 +3475,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-settings"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ab_glyph",
  "chrono",
@@ -3502,7 +3502,7 @@ dependencies = [
 
 [[package]]
 name = "tessera-streamdeck"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "crossbeam-channel",
