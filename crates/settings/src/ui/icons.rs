@@ -971,3 +971,7 @@ mod tests {
         assert!(shapes.iter().any(|s| matches!(s, egui::Shape::Circle(c) if c.fill == Color32::RED)));
     }
 }
+
+#[cfg(test)]
+#[path = "review_p6a20.rs"]
+mod review_p6a20;

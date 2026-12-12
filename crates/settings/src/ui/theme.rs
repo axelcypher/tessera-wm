@@ -24,8 +24,9 @@
 //! it is drawn on (the page, a card, a text field, a combo box or button, a tile under the
 //! pointer), and the text of a disabled widget at least 3:1 (the test
 //! `text_has_enough_contrast_in_both_themes`). Translucent backgrounds count as their opaque
-//! equivalent, mixed over `#161616` ([`opaque`]); the veil over a bright desktop is darker than
-//! that only where the blur lets it through, which the 72 % keep small.
+//! equivalent, mixed over `#161616` ([`opaque`]). Over a bright desktop the veil is lighter than
+//! that where the blurred desktop shows through (the 72 % keep this small); the placeholder
+//! colour has little headroom there.
 //!
 //! Combo boxes, text fields ([`super::widgets::field`]), drag values, sliders, buttons and
 //! check boxes have the same height ([`INPUT_HEIGHT`]).
@@ -255,7 +256,9 @@ pub(crate) const CHEVRON_WIDTH: f32 = 9.0;
 /// The corner radius of widgets: buttons, fields, combo boxes, tabs (6 px).
 pub(crate) const RADIUS: u8 = 6;
 
-/// The small corner radius: check boxes, the entries of menus (4 px).
+/// The small corner radius: check boxes (4 px). The entries of egui menus keep the widget radius
+/// and height ([`RADIUS`], [`INPUT_HEIGHT`]: 26 instead of the 28 of the design system), because
+/// egui styles menus only through the shared widget visuals.
 pub(crate) const RADIUS_SMALL: u8 = 4;
 
 /// The corner radius of cards, tiles, menus, dialogs and the window (8 px).
