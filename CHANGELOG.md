@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Kubernetes status tiles (desktop and Stream Deck plugin) showed *no answer* for a k3s API that
+  asks for a client certificate during the TLS handshake: requests now go without one instead of
+  failing before they are sent.
+
 ## [0.7.1] - 2026-12-12
 
 ### Changed
