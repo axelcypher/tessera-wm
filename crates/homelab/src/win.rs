@@ -17,10 +17,10 @@ use windows::Win32::Networking::WinHttp::{
     ERROR_WINHTTP_SECURE_CERT_REVOKED, ERROR_WINHTTP_SECURE_CERT_WRONG_USAGE, ERROR_WINHTTP_SECURE_FAILURE,
     ERROR_WINHTTP_SECURE_INVALID_CA, ERROR_WINHTTP_SECURE_INVALID_CERT, ERROR_WINHTTP_TIMEOUT,
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_COOKIES, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
-    WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
-    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
-    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
-    WinHttpSetTimeouts,
+    WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_CLIENT_CERT_CONTEXT, WINHTTP_OPTION_DISABLE_FEATURE,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
+    WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
 };
 use windows::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW};
 use windows::core::{PCWSTR, w};
@@ -192,6 +192,15 @@ impl Fetch for WinHttp {
         // SAFETY: valid request handle; the option takes a DWORD.
         unsafe { WinHttpSetOption(Some(handle.0.cast_const()), WINHTTP_OPTION_DISABLE_FEATURE, Some(&features)) }
             .map_err(|e| failure("options", &e))?;
+        if target.secure {
+            // No client certificate: a server that asks for one (the k3s API accepts them besides
+            // tokens) would otherwise end the request with ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED
+            // before anything is sent. An empty value is WINHTTP_NO_CLIENT_CERT_CONTEXT; on a plain
+            // http:// request WinHTTP refuses the option (ERROR_WINHTTP_INCORRECT_HANDLE_STATE).
+            // SAFETY: valid request handle; this option takes no buffer.
+            unsafe { WinHttpSetOption(Some(handle.0.cast_const()), WINHTTP_OPTION_CLIENT_CERT_CONTEXT, None) }
+                .map_err(|e| failure("options", &e))?;
+        }
         let headers = HeaderBlock::of(request);
         let body = request.body.as_deref().unwrap_or_default().as_bytes();
         let len = u32::try_from(body.len()).map_err(|_| FetchError::Other("the request is too large".into()))?;
